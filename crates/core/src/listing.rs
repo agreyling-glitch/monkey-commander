@@ -3,11 +3,11 @@
 //! older one obsolete, so a slow network folder never blocks the window or
 //! overwrites a folder the user has already moved on to.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use crate::ports::Services;
-use quokka_domain::entry::{self, Entry};
-use quokka_domain::paths::{parent_of, root_label};
-use quokka_domain::SortKey;
+use monkey_commander_domain::entry::{self, Entry};
+use monkey_commander_domain::paths::{parent_of, root_label};
+use monkey_commander_domain::SortKey;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
@@ -81,7 +81,7 @@ pub fn start(services: &Services, req: Request) -> Pending {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let (fs, waker, flag) = (services.fs.clone(), services.waker.clone(), cancel.clone());
-    let spawned = std::thread::Builder::new().name("quokka-list".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("monkey-commander-list".into()).spawn(move || {
         let t0 = Instant::now();
         let mut loaded = build(&*fs, &req, &flag);
         if flag.load(Ordering::Relaxed) {

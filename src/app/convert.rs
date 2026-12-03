@@ -2,13 +2,13 @@
 //! go (next to the originals with a name suffix, or into a folder)
 //! for the marked images and folders, with an estimate of the resulting size that is
 //! recomputed in the background whenever the settings change. The rules live in
-//! `quokka_domain::imgconv`, the conversion in `quokka_infra::imgconv`.
+//! `monkey_commander_domain::imgconv`, the conversion in `monkey_commander_infra::imgconv`.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use super::*;
-use quokka_domain::format::format_size;
-use quokka_domain::imgconv::{can_read, ConvertOptions, ImageFormat, PngLevel};
-use quokka_infra::imgconv::{estimate, Estimate};
+use monkey_commander_domain::format::format_size;
+use monkey_commander_domain::imgconv::{can_read, ConvertOptions, ImageFormat, PngLevel};
+use monkey_commander_infra::imgconv::{estimate, Estimate};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
@@ -16,11 +16,11 @@ use std::sync::mpsc;
 /// slider does not start a conversion per pixel.
 const ESTIMATE_DELAY: f64 = 0.35;
 
-/// Settings that change the size of the result (overwrite and dates do not).
-type SizeKey = (ImageFormat, u8, bool, PngLevel);
+/// Encoding settings that affect the output size.
+type SizeKey = (ImageFormat, u8, bool, PngLevel, bool);
 
 fn size_key(o: &ConvertOptions) -> SizeKey {
-    (o.format, o.quality(), o.lossless, o.png)
+    (o.format, o.quality(), o.lossless, o.png, o.keep_exif && o.format.supports_exif())
 }
 
 struct EstimateRun {
@@ -84,7 +84,7 @@ impl ConvertDialog {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (sources, opts, flag, repaint) = (self.sources.clone(), self.opts.clone(), cancel.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("quokka-img-estimate".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("monkey-commander-img-estimate".into()).spawn(move || {
             let r = estimate(&sources, &opts, &flag);
             let _ = tx.send(r);
             repaint.request_repaint();
@@ -138,20 +138,20 @@ fn section(ui: &mut Ui, text: &str) {
 fn format_tile(ui: &mut Ui, f: ImageFormat, selected: bool, width: f32) -> Response {
     let (r, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
     let (fill, stroke) = if selected {
-        (BLUE_SOFT(), BLUE)
+        (BLUE_SOFT(), BLUE())
     } else if resp.hovered() {
-        (HOVER(), mix(BORDER(), BLUE, 0.4))
+        (HOVER(), mix(BORDER(), BLUE(), 0.4))
     } else {
         (INPUT_BG(), BORDER())
     };
     let p = ui.painter();
     p.rect(r, rad(8.0), fill, Stroke::new(1.0, stroke), eframe::egui::StrokeKind::Middle);
-    let g = p.layout_no_wrap(f.label().to_string(), semibold(13.5), if selected { BLUE } else { TEXT() });
+    let g = p.layout_no_wrap(f.label().to_string(), semibold(13.5), if selected { BLUE() } else { TEXT() });
     p.galley(r.center() - g.size() / 2.0, g, TEXT());
     resp.on_hover_text(f.hint()).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-impl QuokkaApp {
+impl MonkeyCommanderApp {
     pub(super) fn open_convert(&mut self, ctx: &egui::Context) {
         let sources: Vec<PathBuf> = self.ap_ref().targets().into_iter().filter(|p| p.is_dir() || can_read(p)).collect();
         if sources.is_empty() {
@@ -294,7 +294,16 @@ impl QuokkaApp {
                 ui.label(RichText::new(warn).size(12.5).color(ORANGE));
             }
             ui.checkbox(&mut d.opts.overwrite, tr!("Заменять существующие файлы", "Overwrite existing files"));
-            ui.checkbox(&mut d.opts.keep_time, tr!("Сохранять дату изменения", "Keep date modified"));
+            ui.checkbox(&mut d.opts.keep_time, tr!("Сохранять дату изменения файла", "Keep file modification date"));
+            if f.supports_exif() {
+                ui.checkbox(&mut d.opts.keep_exif, tr!(
+                    "Сохранять исходные данные EXIF (дата съёмки и координаты GPS)",
+                    "Keep original EXIF (date taken and GPS location)"
+                )).on_hover_text(tr!(
+                    "Копирует в изображение данные EXIF исходной фотографии, включая настройки камеры.",
+                    "Copies the photo’s embedded metadata, including camera settings, into the exported image."
+                ));
+            }
             ui.add_space(10.0);
             buttons_row(ui, |ui| {
                 if btn(ui, tr!("Конвертировать", "Convert"), PURPLE, Color32::WHITE).clicked() {
@@ -341,5 +350,21 @@ impl QuokkaApp {
         }
         self.enqueue(OpSpec::ConvertImages { sources: std::mem::take(&mut d.sources), dest: Some(dest), options: d.opts.clone() });
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exif_changes_the_size_estimate_only_for_jpeg_and_png() {
+        for format in ImageFormat::ALL {
+            let mut options = ConvertOptions { format, ..Default::default() };
+            assert!(!options.keep_exif);
+            let before = size_key(&options);
+            options.keep_exif = true;
+            assert_eq!(before != size_key(&options), matches!(format, ImageFormat::Jpeg | ImageFormat::Png));
+        }
     }
 }

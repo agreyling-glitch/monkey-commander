@@ -2,7 +2,7 @@
 //! from them. Ctrl — copy, Shift — move, no key — move within one drive and copy
 //! between drives (as in Explorer).
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use super::*;
 use crate::dnd;
 use eframe::egui::{CursorIcon, LayerId, Order, Pos2};
@@ -46,7 +46,7 @@ fn what(sources: &[PathBuf]) -> String {
     }
 }
 
-impl QuokkaApp {
+impl MonkeyCommanderApp {
     pub(super) fn drag_and_drop(&mut self, ctx: &egui::Context) {
         self.internal_drag(ctx);
         self.external_drop(ctx);
@@ -60,17 +60,17 @@ impl QuokkaApp {
             }
             // a folder row — except one of the dragged folders, which falls through to the pane
             if let Some((r, p)) = z.rows.iter().find(|(r, p)| r.contains(pos) && !sources.contains(p)) {
-                return Some(Target { side, dest: p.clone(), highlight: *r, ok: quokka_infra::archive::location(p).is_none() && dnd::can_drop(sources, p) });
+                return Some(Target { side, dest: p.clone(), highlight: *r, ok: monkey_commander_infra::archive::location(p).is_none() && dnd::can_drop(sources, p) });
             }
             let dest = z.folder.clone().unwrap_or_default();
-            let ok = quokka_infra::archive::location(&dest).is_none() && dnd::can_drop(sources, &dest);
+            let ok = monkey_commander_infra::archive::location(&dest).is_none() && dnd::can_drop(sources, &dest);
             return Some(Target { side, dest, highlight: z.area, ok });
         }
         None
     }
 
     fn drop_files(&mut self, sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool) {
-        let mv = !sources.iter().any(|s| quokka_infra::archive::is_member(s)) && dnd::is_move(ctrl, shift, &sources, &dest);
+        let mv = !sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)) && dnd::is_move(ctrl, shift, &sources, &dest);
         let overwrite = false;
         self.enqueue(if mv { OpSpec::Move { sources, dest, overwrite } } else { OpSpec::Copy { sources, dest, overwrite } });
     }
@@ -89,11 +89,11 @@ impl QuokkaApp {
             let outside = pos.map_or(true, |p| !ctx.content_rect().shrink(6.0).contains(p));
             if outside && self.hwnd != 0 && cfg!(windows) {
                 let d = self.file_drag.take().expect("checked above");
-                if d.sources.iter().any(|s| quokka_infra::archive::is_member(s)) {
+                if d.sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)) {
                     self.toast(tr!("Сначала извлеките файлы из архива через F5", "Extract files with F5 before dragging to another app"), false);
                     return;
                 }
-                if d.sources.iter().any(|s| quokka_domain::remote::is_remote(s)) {
+                if d.sources.iter().any(|s| monkey_commander_domain::remote::is_remote(s)) {
                     self.toast(tr!("Файлы с сервера сначала скопируйте на диск (F5)", "Copy server files to a local disk first (F5)"), false);
                     return;
                 }
@@ -105,7 +105,7 @@ impl QuokkaApp {
             }
             if let Some(pos) = pos {
                 let t = self.drop_target(pos, &d.sources);
-                let mv = t.as_ref().map(|t| !d.sources.iter().any(|s| quokka_infra::archive::is_member(s)) && dnd::is_move(mods.command, mods.shift, &d.sources, &t.dest));
+                let mv = t.as_ref().map(|t| !d.sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)) && dnd::is_move(mods.command, mods.shift, &d.sources, &t.dest));
                 ctx.set_cursor_icon(match (&t, mv) {
                     (Some(t), Some(true)) if t.ok => CursorIcon::Move,
                     (Some(t), Some(false)) if t.ok => CursorIcon::Copy,
@@ -174,8 +174,8 @@ fn paint(ctx: &egui::Context, pos: Pos2, sources: &[PathBuf], target: Option<&Ta
         p.rect(
             t.highlight.shrink(1.0),
             rad(8.0),
-            Color32::from_rgba_unmultiplied(22, 119, 255, 22),
-            Stroke::new(2.0, BLUE), eframe::egui::StrokeKind::Middle,
+            BLUE().gamma_multiply(22.0 / 255.0),
+            Stroke::new(2.0, BLUE()), eframe::egui::StrokeKind::Middle,
         );
     }
     if sources.is_empty() {
@@ -199,7 +199,7 @@ fn paint(ctx: &egui::Context, pos: Pos2, sources: &[PathBuf], target: Option<&Ta
     at.y = at.y.min(screen.bottom() - h - 4.0);
     let r = Rect::from_min_size(at, vec2(w, h));
     p.rect(r.translate(vec2(0.0, 2.0)), rad(9.0), Color32::from_black_alpha(18), Stroke::NONE, eframe::egui::StrokeKind::Middle);
-    p.rect(r, rad(9.0), CARD(), Stroke::new(1.0, if ok { BLUE } else { BORDER() }), eframe::egui::StrokeKind::Middle);
+    p.rect(r, rad(9.0), CARD(), Stroke::new(1.0, if ok { BLUE() } else { BORDER() }), eframe::egui::StrokeKind::Middle);
     let y2 = r.top() + 8.0 + g1.size().y + 4.0;
     p.galley(r.min + vec2(12.0, 8.0), g1, TEXT());
     p.galley(pos2(r.left() + 12.0, y2), g2, MUTED());

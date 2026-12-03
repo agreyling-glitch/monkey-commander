@@ -1,7 +1,7 @@
 //! Application menu bar (Файл, Правка, Вид, Переход, Сервис, Справка) that lists every
 //! command with its shortcut, and the «О программе» dialog.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use super::*;
 
 const BAR_H: f32 = 30.0;
@@ -44,7 +44,7 @@ fn top_menu(ui: &mut Ui, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
     });
 }
 
-impl QuokkaApp {
+impl MonkeyCommanderApp {
     pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
         let (has_cur, has_targets, marked, is_pc, can_back, can_fwd, can_up, tabs, sort, asc, sizing) = {
@@ -65,7 +65,9 @@ impl QuokkaApp {
             )
         };
         let has_undo = self.undo.is_some();
-        let on_server = quokka_domain::remote::is_remote(&self.ap_ref().path) && !quokka_domain::remote::is_device(&self.ap_ref().path);
+        let browsing_shares = is_smb_server(&self.ap_ref().path);
+        let folder_actions = !is_pc && !browsing_shares;
+        let on_server = monkey_commander_domain::remote::is_remote(&self.ap_ref().path) && !monkey_commander_domain::remote::is_device(&self.ap_ref().path);
         let on_sftp = super::remote::is_sftp(&self.ap_ref().path);
         let (dual, hidden, queue_open) = (self.settings.dual, self.settings.show_hidden, self.queue_open);
         let quick_view = self.quick_view.is_some();
@@ -109,8 +111,8 @@ impl QuokkaApp {
                         out.item(ui, Some(Glyph::Pencil), tr!("Правка во внешнем редакторе", "Edit in external editor"), "F4", has_cur, Action::Edit);
                         out.item(ui, None, tr!("Правка во встроенном редакторе", "Edit in built-in editor"), "Shift+F4", has_cur, Action::EditBuiltin);
                         menu_sep(ui);
-                        out.item(ui, Some(Glyph::FolderPlus), tr!("Новая папка", "New folder"), "F7", !is_pc, Action::MkDir);
-                        out.item(ui, Some(Glyph::Document), tr!("Новый файл", "New file"), "F9", !is_pc, Action::NewFile);
+                        out.item(ui, Some(Glyph::FolderPlus), tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
+                        out.item(ui, Some(Glyph::Document), tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
                         menu_sep(ui);
                         out.item(ui, None, tr!("Переименовать", "Rename"), "F2", has_cur, Action::Rename);
                         out.item(ui, None, tr!("Групповое переименование…", "Multi-rename…"), "Ctrl+M", has_targets, Action::MultiRename);
@@ -138,7 +140,7 @@ impl QuokkaApp {
                         menu_sep(ui);
                         out.item(ui, Some(Glyph::Copy), tr!("Копировать", "Copy"), "Ctrl+C", has_targets, Action::ClipboardCopy);
                         out.item(ui, Some(Glyph::Scissors), tr!("Вырезать", "Cut"), "Ctrl+X", has_targets, Action::ClipboardCut);
-                        out.item(ui, Some(Glyph::Clipboard), tr!("Вставить", "Paste"), "Ctrl+V", !is_pc, Action::ClipboardPaste);
+                        out.item(ui, Some(Glyph::Clipboard), tr!("Вставить", "Paste"), "Ctrl+V", folder_actions, Action::ClipboardPaste);
                         menu_sep(ui);
                         out.item(ui, None, tr!("Отметить", "Mark"), "Space", has_cur, Action::Mark);
                         out.item(ui, None, tr!("Отметить и вниз", "Mark and move down"), "Insert", has_cur, Action::MarkMove);
@@ -158,7 +160,7 @@ impl QuokkaApp {
                             out.toggle_regex = true;
                             ui.close();
                         }
-                        out.item(ui, Some(Glyph::Search), tr!("Найти файлы…", "Find files…"), "Alt+F7", true, Action::FindFiles);
+                        out.item(ui, Some(Glyph::Search), tr!("Найти файлы…", "Find files…"), "Alt+F7", !browsing_shares, Action::FindFiles);
                     });
 
                     top_menu(ui, tr!("Вид", "View"), 270.0, |ui| {
@@ -188,8 +190,8 @@ impl QuokkaApp {
                             }
                         });
                         menu_sep(ui);
-                        out.item(ui, Some(Glyph::Drive), tr!("Размер выбранных папок", "Size of selected folders"), "Alt+Enter", !is_pc, Action::CalculateSizes);
-                        out.item(ui, None, tr!("Размеры всех папок", "Sizes of all folders"), "", !is_pc, Action::CalculateAllSizes);
+                        out.item(ui, Some(Glyph::Drive), tr!("Размер выбранных папок", "Size of selected folders"), "Alt+Enter", folder_actions, Action::CalculateSizes);
+                        out.item(ui, None, tr!("Размеры всех папок", "Sizes of all folders"), "", folder_actions, Action::CalculateAllSizes);
                         out.item(ui, None, tr!("Отменить расчёт размеров", "Cancel size calculation"), "", sizing, Action::CancelSizes);
                         menu_sep(ui);
                         out.item(ui, Some(Glyph::Refresh), tr!("Обновить", "Refresh"), "Ctrl+R", true, Action::Refresh);
@@ -209,16 +211,17 @@ impl QuokkaApp {
                     });
 
                     top_menu(ui, tr!("Сервис", "Tools"), 280.0, |ui| {
-                        out.item(ui, Some(Glyph::Cloud), tr!("Подключение к серверу (SFTP, FTP)…", "Connect to a server (SFTP, FTP)…"), "Ctrl+K", true, Action::Connect);
+                        out.item(ui, Some(Glyph::Cloud), tr!("Подключение к серверу…", "Connect to a server…"), "Ctrl+K", true, Action::Connect);
                         out.item(ui, None, tr!("Отключиться от сервера", "Disconnect from server"), "", on_server, Action::Disconnect);
                         menu_sep(ui);
                         if on_sftp {
                             out.item(ui, Some(Glyph::Terminal), tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)"), "Ctrl+Shift+P", true, Action::OpenTerminal);
                         } else {
-                            out.item(ui, None, tr!("Открыть PowerShell / Terminal", "Open PowerShell / Terminal"), "Ctrl+Shift+P", !is_pc && !on_server, Action::OpenTerminal);
+                            out.item(ui, None, tr!("Открыть PowerShell / Terminal", "Open PowerShell / Terminal"), "Ctrl+Shift+P", folder_actions && !on_server, Action::OpenTerminal);
                         }
                         menu_sep(ui);
-                        out.item(ui, Some(Glyph::Search), tr!("Найти файлы…", "Find files…"), "Alt+F7", true, Action::FindFiles);
+                        out.item(ui, Some(Glyph::Search), tr!("Найти файлы…", "Find files…"), "Alt+F7", !browsing_shares, Action::FindFiles);
+                        out.item(ui, Some(Glyph::Copy), tr!("Найти дубликаты фото и видео…", "Find duplicate photos and videos…"), "", true, Action::FindDuplicates);
                         out.item(ui, Some(Glyph::Download), tr!("Очередь операций", "Operation queue"), "Ctrl+J", true, Action::ToggleQueue);
                         menu_sep(ui);
                         out.item(ui, Some(Glyph::Gear), tr!("Настройки…", "Settings…"), "", true, Action::Settings);
@@ -227,8 +230,7 @@ impl QuokkaApp {
                     top_menu(ui, tr!("Справка", "Help"), 230.0, |ui| {
                         out.item(ui, Some(Glyph::Question), tr!("Горячие клавиши", "Keyboard shortcuts"), "F1", true, Action::Help);
                         menu_sep(ui);
-                        out.item(ui, Some(Glyph::Download), tr!("Проверить обновления…", "Check for updates…"), "", true, Action::CheckUpdates);
-                        out.item(ui, None, tr!("О программе Quokka", "About Quokka"), "", true, Action::About);
+                        out.item(ui, None, tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
                     });
                     });
                 });
@@ -303,7 +305,7 @@ impl QuokkaApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Rust · egui · Windows").size(12.5).color(MUTED()));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn(ui, tr!("Закрыть", "Close"), BLUE, Color32::WHITE).clicked() {
+                        if btn(ui, tr!("Закрыть", "Close"), BLUE(), Color32::WHITE).clicked() {
                             close = true;
                         }
                     });
@@ -324,7 +326,7 @@ fn hero(ui: &mut Ui, logo: Option<egui::TextureId>) {
     let p = ui.painter().with_clip_rect(r);
     p.rect_filled(r, CornerRadius { nw: rad_u8(FLAT_R as u8), ne: rad_u8(FLAT_R as u8), ..Default::default() }, BLUE_SOFT());
     let soft = |c: Color32, k: f32| mix(c, BLUE_SOFT(), k);
-    p.circle_filled(pos2(r.left() + 40.0, r.top() + 10.0), 90.0, soft(BLUE, 0.88));
+    p.circle_filled(pos2(r.left() + 40.0, r.top() + 10.0), 90.0, soft(BLUE(), 0.88));
     p.circle_filled(pos2(r.right() - 30.0, r.bottom() - 6.0), 110.0, soft(PURPLE, 0.9));
     p.circle_filled(pos2(r.right() - 150.0, r.top() + 26.0), 26.0, soft(TEAL, 0.86));
     p.circle_filled(pos2(r.left() + 150.0, r.bottom() - 24.0), 14.0, soft(ORANGE, 0.8));
@@ -337,18 +339,18 @@ fn hero(ui: &mut Ui, logo: Option<egui::TextureId>) {
         let img = Rect::from_center_size(c, vec2(66.0, 66.0));
         p.image(id, img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
-    p.text(pos2(r.center().x, r.top() + 134.0), Align2::CENTER_CENTER, "Quokka", semibold(26.0), TEXT());
+    p.text(pos2(r.center().x, r.top() + 134.0), Align2::CENTER_CENTER, "Monkey Commander", semibold(26.0), TEXT());
 
     let ver = trf!("Версия {}", "Version {}", env!("CARGO_PKG_VERSION"));
     let tag = tr!("Двухпанельный файловый менеджер", "Dual-pane file manager");
-    let vg = p.layout_no_wrap(ver, semibold(12.5), BLUE);
+    let vg = p.layout_no_wrap(ver, semibold(12.5), BLUE());
     let tg = p.layout_no_wrap(tag.into(), regular(13.0), TEXT_SOFT());
     let pill_w = vg.size().x + 20.0;
     let total = pill_w + 10.0 + tg.size().x;
     let y = r.top() + 168.0;
     let pill = Rect::from_min_size(pos2(r.center().x - total / 2.0, y - 11.0), vec2(pill_w, 22.0));
-    p.rect(pill, rad(11.0), CARD(), Stroke::new(1.0, mix(BLUE, CARD(), 0.6)), eframe::egui::StrokeKind::Middle);
-    p.galley(pill.center() - vg.size() / 2.0, vg, BLUE);
+    p.rect(pill, rad(11.0), CARD(), Stroke::new(1.0, mix(BLUE(), CARD(), 0.6)), eframe::egui::StrokeKind::Middle);
+    p.galley(pill.center() - vg.size() / 2.0, vg, BLUE());
     p.galley(pos2(pill.right() + 10.0, y - tg.size().y / 2.0), tg, TEXT_SOFT());
 }
 
@@ -397,7 +399,7 @@ fn release_ui(ui: &mut Ui, rel: &Release) {
 fn section_color(name: &str) -> Color32 {
     match name {
         "Added" => GREEN,
-        "Changed" => BLUE,
+        "Changed" => BLUE(),
         "Fixed" => ORANGE,
         "Removed" => RED,
         _ => SLATE(),

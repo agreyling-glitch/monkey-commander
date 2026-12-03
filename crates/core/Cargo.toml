@@ -1,8 +1,8 @@
 [package]
-name = "quokka-core"
-version = "0.4.0"
+name = "monkey-commander-core"
+version = "0.4.1"
 edition = "2024"
-description = "Quokka application layer: use cases (tabs, operation queue, folder sizes) and the ports adapters implement."
+description = "Monkey Commander application layer: use cases (tabs, operation queue, folder sizes) and the ports adapters implement."
 
 [dependencies]
-quokka-domain = { path = "../domain" }
+monkey-commander-domain = { path = "../domain" }

@@ -1,9 +1,9 @@
-//! The Quokka logo (assets/quokka.svg, recoloured to the app palette) rasterised with resvg.
+//! The Monkey Commander logo used for the window, tray and About dialog.
 
 use eframe::egui;
 use resvg::{tiny_skia, usvg};
 
-const SVG: &str = include_str!("../assets/quokka.svg");
+const SVG: &str = include_str!("../assets/monkey-commander.svg");
 
 /// Premultiplied RGBA of the logo centred in a `size`×`size` square.
 fn rasterize(size: u32) -> Option<tiny_skia::Pixmap> {
@@ -35,5 +35,5 @@ pub fn icon_data(size: u32) -> egui::IconData {
 pub fn texture(ctx: &egui::Context, size: u32) -> Option<egui::TextureHandle> {
     let p = rasterize(size)?;
     let img = egui::ColorImage::from_rgba_premultiplied([size as usize, size as usize], p.data());
-    Some(ctx.load_texture("quokka-logo", img, egui::TextureOptions::LINEAR))
+    Some(ctx.load_texture("monkey-commander-logo", img, egui::TextureOptions::LINEAR))
 }

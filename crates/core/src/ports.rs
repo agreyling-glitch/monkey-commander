@@ -1,10 +1,10 @@
 //! Ports: what the application layer needs from the outside world. Adapters in
-//! `quokka-infra` implement them; tests use in-memory fakes.
+//! `monkey-commander-infra` implement them; tests use in-memory fakes.
 
 use crate::job::Job;
 use crate::Waker;
-use quokka_domain::entry::Meta;
-use quokka_domain::{Entry, OpSpec};
+use monkey_commander_domain::entry::Meta;
+use monkey_commander_domain::{Entry, OpSpec};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;

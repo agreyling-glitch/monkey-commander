@@ -2,8 +2,42 @@
 
 use std::path::{Path, PathBuf};
 
+/// A bare UNC server names the Windows share browser, not a filesystem directory.
+pub fn is_smb_server(path: &Path) -> bool {
+    cfg!(windows) && crate::remote::smb_server(path).is_some()
+}
+
+#[cfg(windows)]
+fn unc_share_root(path: &Path) -> Option<(&std::ffi::OsStr, &std::ffi::OsStr)> {
+    use std::path::{Component, Prefix};
+    if path.parent().is_some() { return None; }
+    let Component::Prefix(prefix) = path.components().next()? else { return None };
+    match prefix.kind() {
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share)
+            if !server.is_empty() && !share.is_empty() => Some((server, share)),
+        _ => None,
+    }
+}
+
+/// The server above an exact UNC share root. Native Windows Path::parent stops at the share.
+pub fn smb_share_server(path: &Path) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let (host, _) = unc_share_root(path)?;
+        let mut server = std::ffi::OsString::from(r"\\");
+        server.push(host);
+        Some(PathBuf::from(server))
+    }
+    #[cfg(not(windows))]
+    { let _ = path; None }
+}
+
 /// Short label for a root such as `C:\` → `C:`.
 pub fn root_label(p: &Path) -> String {
+    #[cfg(windows)]
+    if let Some((_, share)) = unc_share_root(p) {
+        return share.to_string_lossy().into_owned();
+    }
     if crate::remote::is_device(p) {
         if let Some((site, _)) = crate::remote::split(p) {
             return site.host;
@@ -23,6 +57,12 @@ pub fn parent_of(path: &Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty() {
         return None;
     }
+    if is_smb_server(path) {
+        return Some(PathBuf::new());
+    }
+    if let Some(server) = smb_share_server(path) {
+        return Some(server);
+    }
     if crate::remote::is_remote(path) {
         // above the server root is "This PC", like above a drive
         return Some(crate::remote::parent(path).unwrap_or_default());
@@ -31,5 +71,23 @@ pub fn parent_of(path: &Path) -> Option<PathBuf> {
         Some(p) => Some(p.to_path_buf()),
         None if cfg!(windows) => Some(PathBuf::new()),
         None => None,
+    }
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unc_share_navigation_has_a_server_between_the_share_and_this_pc() {
+        let host = Path::new(r"\\nas4");
+        let share = Path::new(r"\\nas4\Team files");
+        assert_eq!(parent_of(share), Some(host.to_owned()));
+        assert_eq!(parent_of(host), Some(PathBuf::new()));
+        assert_eq!(parent_of(&share.join("folder")).as_deref(), Some(share));
+        assert_eq!(root_label(share), "Team files");
+        assert_eq!(smb_share_server(Path::new(r"\\?\UNC\nas4\Team files")), Some(host.to_owned()));
+        assert!(smb_share_server(&share.join("folder")).is_none());
+        assert!(smb_share_server(Path::new(r"C:\")).is_none());
     }
 }

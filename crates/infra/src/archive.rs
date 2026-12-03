@@ -1,8 +1,8 @@
 //! Read-only ZIP folders. Virtual paths are `archive.zip/member/path`;
 //! only the central directory is read for navigation, never the file payloads.
 use crate::zip::ZipReader;
-use quokka_core::job::Reporter;
-use quokka_domain::{entry::Meta, tr, Entry};
+use monkey_commander_core::job::Reporter;
+use monkey_commander_domain::{entry::Meta, tr, Entry};
 use std::{
     collections::BTreeMap,
     fs,
@@ -200,26 +200,42 @@ pub fn size(path: &Path) -> io::Result<u64> {
         .sum())
 }
 
-/// Do not follow existing links/junctions when writing archive contents.
-fn check_target(path: &Path) -> io::Result<()> {
-    for parent in path.ancestors() {
-        if let Ok(meta) = fs::symlink_metadata(parent) {
-            #[cfg(windows)]
-            let link = {
-                use std::os::windows::fs::MetadataExt;
-                meta.file_attributes() & 0x400 != 0
-            };
-            #[cfg(not(windows))]
-            let link = meta.file_type().is_symlink();
-            if link {
-                return Err(io::Error::other(tr!(
-                    "Распаковка через ссылки запрещена",
-                    "Cannot extract through links"
-                )));
-            }
-        }
+/// Returns true when a file was written. Directories and skipped conflicts count separately.
+pub(crate) fn extract_entry(
+    reader: &mut ZipReader,
+    index: usize,
+    target: &Path,
+    overwrite: bool,
+    rep: &mut Reporter,
+) -> io::Result<bool> {
+    let entry = &reader.entries[index];
+    crate::safe_write::check_target(target)?;
+    if entry.dir {
+        fs::create_dir_all(target)?;
+        return Ok(false);
     }
-    Ok(())
+    rep.current = entry.name.clone();
+    rep.tick(false);
+    if !overwrite && target.try_exists()? {
+        rep.skipped += 1;
+        rep.done += entry.size;
+        rep.tick(false);
+        return Ok(false);
+    }
+    let modified = entry.modified();
+    crate::safe_write::write_staged(target, overwrite, |output, _| {
+        reader.extract(index, output, |n| {
+            rep.check()?;
+            rep.done += n;
+            rep.tick(false);
+            Ok(())
+        })?;
+        if let Some(time) = modified {
+            let _ = output.set_modified(time);
+        }
+        rep.check()
+    })?;
+    Ok(true)
 }
 
 pub fn extract_to(
@@ -245,80 +261,7 @@ pub fn extract_to(
             continue;
         };
         found = true;
-        check_target(&target)?;
-        if e.dir {
-            fs::create_dir_all(&target)?;
-            continue;
-        }
-        rep.current = e.name.clone();
-        if target.exists() && !overwrite {
-            rep.skipped += 1;
-            rep.done += e.size;
-            rep.tick(false);
-            continue;
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        // A staging file keeps the destination intact if CRC validation or
-        // cancellation fails. create_new also prevents following a planted link.
-        let parent = target.parent().ok_or_else(missing)?;
-        let mut attempt = 0u64;
-        let (staging, mut output) = loop {
-            rep.check()?;
-            let name = parent.join(format!(
-                ".quokka-extract-{}-{attempt}.tmp",
-                std::process::id()
-            ));
-            match fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&name)
-            {
-                Ok(file) => break (name, file),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
-                Err(e) => return Err(e),
-            }
-        };
-        let result = reader.extract(i, &mut output, |n| {
-            rep.check()?;
-            rep.done += n;
-            rep.tick(false);
-            Ok(())
-        });
-        let result = result.and_then(|_| output.flush());
-        drop(output);
-        let result = result.and_then(|_| {
-            rep.check()?;
-            check_target(&target)?;
-            #[cfg(windows)]
-            {
-                use std::os::windows::ffi::OsStrExt;
-                let from: Vec<u16> = staging.as_os_str().encode_wide().chain(Some(0)).collect();
-                let to: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
-                if unsafe {
-                    windows_sys::Win32::Storage::FileSystem::MoveFileExW(
-                        from.as_ptr(),
-                        to.as_ptr(),
-                        if overwrite { 1 } else { 0 },
-                    )
-                } == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            }
-            #[cfg(not(windows))]
-            {
-                if overwrite {
-                    fs::rename(&staging, &target)
-                } else {
-                    fs::hard_link(&staging, &target)
-                }
-            }
-        });
-        let _ = fs::remove_file(&staging);
-        result?;
+        extract_entry(&mut reader, i, &target, overwrite, rep)?;
     }
     if !found {
         return Err(missing());
@@ -330,8 +273,8 @@ pub fn extract_to(
 mod tests {
     use super::*;
     use crate::{fsops::StdFileOps, zip::ZipWriter};
-    use quokka_core::{panel::Panel, ports::FileOps, Waker};
-    use quokka_domain::OpSpec;
+    use monkey_commander_core::{panel::Panel, ports::FileOps, Waker};
+    use monkey_commander_domain::OpSpec;
 
     struct Fixture {
         root: PathBuf,
@@ -340,7 +283,7 @@ mod tests {
     impl Fixture {
         fn new(label: &str) -> Self {
             let root =
-                std::env::temp_dir().join(format!("quokka-archive-{label}-{}", std::process::id()));
+                std::env::temp_dir().join(format!("monkey-commander-archive-{label}-{}", std::process::id()));
             fs::create_dir_all(&root).unwrap();
             let zip = root.join("test.zip");
             let mut writer = ZipWriter::create(&zip).unwrap();
@@ -372,14 +315,10 @@ mod tests {
             dest: PathBuf,
             overwrite: bool,
         ) -> Result<String, String> {
-            let mut job = StdFileOps.start(
-                &OpSpec::Copy {
-                    sources,
-                    dest,
-                    overwrite,
-                },
-                Waker::noop(),
-            );
+            self.run(OpSpec::Copy { sources, dest, overwrite })
+        }
+        fn run(&self, operation: OpSpec) -> Result<String, String> {
+            let mut job = StdFileOps.start(&operation, Waker::noop());
             for _ in 0..500 {
                 job.poll();
                 if let Some(result) = job.finished.take() {
@@ -502,10 +441,42 @@ mod tests {
             .copy(vec![f.zip.join("docs/nested/a.txt")], dest.clone(), true)
             .is_err());
         assert_eq!(fs::read(dest).unwrap(), b"keep");
-        assert!(fs::read_dir(&f.root).unwrap().all(|e| !e
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".quokka-extract")));
+        assert_eq!(fs::read_dir(&f.root).unwrap().count(), 2);
+
+        let out = f.root.join("out");
+        let nested = out.join("docs/nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("a.txt"), b"original").unwrap();
+        assert!(f.run(OpSpec::Unzip { archive: f.zip.clone(), dest: out, overwrite: true }).is_err());
+        assert_eq!(fs::read(nested.join("a.txt")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(nested).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn full_extraction_rejects_a_linked_directory_before_writing() {
+        let f = Fixture::new("link");
+        let out = f.root.join("out");
+        let outside = f.root.join("outside");
+        fs::create_dir(&out).unwrap();
+        fs::create_dir(&outside).unwrap();
+        let link = out.join("docs");
+        #[cfg(windows)]
+        {
+            // A junction works without the Windows developer-mode symlink privilege.
+            let result = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command",
+                    "New-Item -ErrorAction Stop -ItemType Junction -Path $env:MONKEY_COMMANDER_LINK -Target $env:MONKEY_COMMANDER_TARGET | Out-Null"])
+                .env("MONKEY_COMMANDER_LINK", &link)
+                .env("MONKEY_COMMANDER_TARGET", &outside)
+                .output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        for dest in [&out, &link.join("new-root")] {
+            assert!(f.run(OpSpec::Unzip { archive: f.zip.clone(), dest: dest.clone(), overwrite: true }).is_err());
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        }
     }
 }

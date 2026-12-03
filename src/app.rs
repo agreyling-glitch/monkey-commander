@@ -1,19 +1,20 @@
 //! Main window: menu bar, icon sidebar, two tabbed panes, F1–F12 key bar, dialogs.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use crate::config::{self, Place, Settings};
-use quokka_domain::lang::Lang;
+use monkey_commander_domain::lang::Lang;
 use crate::fsops;
 use crate::queue::{OpKind, OpSpec, Queue, State, Task};
 use crate::icons::{self, Glyph};
 use crate::iconsrc;
 use crate::logo;
 use crate::panel::{parent_of, root_label, Panel, SortKey};
-use quokka_core::ports::Services;
-use quokka_core::Waker;
-use quokka_infra::fsops::StdFileOps;
-use quokka_infra::xfer;
-use quokka_domain::remote::{is_device, is_remote};
+use monkey_commander_core::ports::Services;
+use monkey_commander_core::Waker;
+use monkey_commander_infra::fsops::StdFileOps;
+use monkey_commander_infra::xfer;
+use monkey_commander_domain::remote::{is_device, is_remote};
+use monkey_commander_domain::paths::is_smb_server;
 use crate::theme::{self, *};
 use crate::util::*;
 use eframe::egui::{
@@ -24,17 +25,17 @@ use std::fs;
 use std::io::Read;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use quokka_infra::drives::{DriveInfo, DriveKind};
+use monkey_commander_infra::drives::{DriveInfo, DriveKind};
 use std::sync::{Arc, Mutex};
 
 mod drag;
+mod duplicates;
 mod find;
 mod menubar;
 mod rename;
 mod preview;
 mod columns;
 mod remote;
-mod updates;
 mod convert;
 mod hotkeys;
 mod quickview;
@@ -178,6 +179,7 @@ pub enum Action {
     AddCurrentFavorite,
     UndoDelete,
     FindFiles,
+    FindDuplicates,
     MultiRename,
     CalculateSizes,
     CalculateAllSizes,
@@ -190,7 +192,6 @@ pub enum Action {
     TabClosed(PathBuf),
     /// Show this folder in the current tab of the pane opposite to the given one.
     OpenInOtherPane(usize, PathBuf),
-    CheckUpdates,
     ConvertImages,
     /// Regular expressions in the name filter on / off (Alt+R).
     ToggleRegex,
@@ -215,7 +216,7 @@ fn fkeys() -> [(Key, &'static str, Action); 12] {
 
 fn fkey_color(i: usize) -> Color32 {
     match i {
-        4 => BLUE,
+        4 => BLUE(),
         5 => GREEN,
         7 => RED,
         9 => ORANGE,
@@ -236,7 +237,7 @@ enum Modal {
     Help,
     About,
     Filter { first: bool },
-    Settings { group: SettingsGroup, filter: String },
+    Settings { group: SettingsGroup, filter: String, duplicate_folder_name: String },
     PlaceEdit(Box<PlaceEditor>),
     Columns(columns::ColumnsDialog),
     Input { kind: InputKind, title: String, label: String, text: String, first: bool, error: Option<String> },
@@ -248,9 +249,9 @@ enum Modal {
     Unzip { archives: Vec<PathBuf>, dest: String, subfolder: bool, overwrite: bool, first: bool },
     ConfirmQuit,
     Find(Box<find::FindDialog>),
+    Duplicates(Box<duplicates::DuplicateDialog>),
     MultiRename(Box<rename::RenameDialog>),
     Connect(Box<remote::ConnectDialog>),
-    Update(Box<updates::UpdateDialog>),
     Convert(Box<convert::ConvertDialog>),
 }
 
@@ -311,8 +312,8 @@ impl SettingsGroup {
         let words = match self {
             SettingsGroup::Keys => return hotkeys::matches(q),
             SettingsGroup::View => tr!("колонки столбцы состав порядок расположение язык интерфейса english русский вид и файлы скрытые файлы иконки значки связанных приложений окно две панели внешний редактор команда f4 f11 f12 трей область уведомлений значок закрытии скрывать сворачивать несколько окон экземпляров запуск сеанс сессия вкладки восстанавливать", "columns visibility order arrangement interface language english russian view and files hidden files icons associated applications window two panes dual external editor command f4 f11 f12 tray notification area icon close hide minimize multiple windows instances startup session tabs restore"),
-            SettingsGroup::Appearance => tr!("оформление внешний вид шрифт скругление углов радиус тема светлая тёмная темная", "appearance look font typeface rounding corners radius theme light dark"),
-            SettingsGroup::Search => tr!("поиск фильтр по имени регулярные выражения regex регистр букв ctrl+f alt+r", "search filter by name regular expressions regex case sensitive letters ctrl+f alt+r"),
+            SettingsGroup::Appearance => tr!("оформление внешний вид шрифт скругление углов радиус тема светлая тёмная темная цвета пресет акцент палитра", "appearance look font typeface rounding corners radius theme light dark colours colors preset accent palette"),
+            SettingsGroup::Search => tr!("поиск фильтр по имени регулярные выражения regex регистр букв ctrl+f alt+r дубликаты медиафайлов имя папки дубликатов архив фото видео", "search filter by name regular expressions regex case sensitive letters ctrl+f alt+r duplicate media duplicate folder name duplicates archive photos videos"),
             SettingsGroup::Sidebar => tr!("избранное и меню боковое меню подписи диски закладки порядок восстановить", "favorites and menu sidebar labels drives bookmarks order restore"),
         };
         words.contains(q)
@@ -480,7 +481,7 @@ struct PaneOut {
     cols_changed: bool,
 }
 
-pub struct QuokkaApp {
+pub struct MonkeyCommanderApp {
     sides: [Side; 2],
     active: usize,
     /// Screen rects of the panes drawn last frame (`None` when a pane is hidden),
@@ -501,7 +502,7 @@ pub struct QuokkaApp {
     open_after: Vec<PathBuf>,
     /// Servers whose last tab was closed; their connection is closed once the
     /// queue no longer uses them (see `release_idle_sites`).
-    idle_sites: Vec<quokka_domain::remote::Site>,
+    idle_sites: Vec<monkey_commander_domain::remote::Site>,
     drives: Vec<PathBuf>,
     /// Kind, label and (total, free) bytes per drive, read in the background for the
     /// sidebar (a disconnected network drive can take seconds to answer).
@@ -511,7 +512,7 @@ pub struct QuokkaApp {
     /// When each drive was last read (the hovered one is re-read every second).
     drive_read_at: HashMap<PathBuf, std::time::Instant>,
     /// Notices drives being plugged in or removed.
-    drive_watch: Option<quokka_infra::drives::DriveWatch>,
+    drive_watch: Option<monkey_commander_infra::drives::DriveWatch>,
     /// The infrastructure adapters every tab works with.
     services: Services,
     actions: Vec<Action>,
@@ -543,10 +544,6 @@ pub struct QuokkaApp {
     tray_ready: bool,
     /// The user asked to quit (F10, tray «Выход»): closing must not just hide to the tray.
     exit_requested: bool,
-    /// Results of the update check and download threads.
-    update_inbox: updates::Inbox,
-    /// A newer release found by the start-up check, shown when no dialog is open.
-    update_offer: Option<quokka_infra::update::Release>,
 }
 
 /// The UI's implementation of the core "redraw" signal.
@@ -658,13 +655,13 @@ fn clipboard_operation(files: crate::clipboard::Files, dest: &std::path::Path) -
     })
 }
 
-impl QuokkaApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, updated: bool) -> Self {
+impl MonkeyCommanderApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
         let home = config::home();
         let settings = Settings::load();
         theme::apply(&cc.egui_ctx, &settings.appearance);
         hotkeys::install(hotkeys::Keymap::with_overrides(&settings.hotkeys));
-        let services = quokka_infra::services(waker(&cc.egui_ctx));
+        let services = monkey_commander_infra::services(waker(&cc.egui_ctx));
         let drives = services.fs.drives();
         let right_start = drives.first().cloned().unwrap_or_else(|| home.clone());
         let mk = |path: PathBuf| {
@@ -693,7 +690,7 @@ impl QuokkaApp {
             side.cur = side.tabs.len() - 1;
             active = 0;
         }
-        let mut app = QuokkaApp {
+        let mut app = MonkeyCommanderApp {
             sides,
             active,
             pane_rects: [None, None],
@@ -707,7 +704,7 @@ impl QuokkaApp {
             toast: None,
             undo: None,
             open_after: Vec::new(),
-            drive_watch: Some(quokka_infra::drives::DriveWatch::start(std::time::Duration::from_millis(700), {
+            drive_watch: Some(monkey_commander_infra::drives::DriveWatch::start(std::time::Duration::from_millis(700), {
                 let waker = services.waker.clone();
                 move || waker.wake()
             })),
@@ -733,14 +730,8 @@ impl QuokkaApp {
             paste_latch: None,
             tray_ready: false,
             exit_requested: false,
-            update_inbox: Default::default(),
-            update_offer: None,
         };
         app.refresh_drive_space();
-        if updated {
-            app.toast(trf!("Quokka обновлена до версии {}", "Quokka has been updated to version {}", env!("CARGO_PKG_VERSION")), false);
-        }
-        app.auto_check_updates();
         app
     }
 
@@ -760,7 +751,7 @@ impl QuokkaApp {
         self.drive_read_at.insert(d.to_path_buf(), std::time::Instant::now());
         let (d, out, busy, waker) = (d.to_path_buf(), self.drive_info.clone(), self.drive_busy.clone(), self.services.waker.clone());
         std::thread::spawn(move || {
-            let info = quokka_infra::drives::info(&d);
+            let info = monkey_commander_infra::drives::info(&d);
             let changed = {
                 let mut map = out.lock().unwrap_or_else(|e| e.into_inner());
                 map.insert(d.clone(), info.clone()) != Some(info)
@@ -786,7 +777,7 @@ impl QuokkaApp {
         match self.drive(d) {
             Some(i) if !i.label.is_empty() => format!("{} ({letter})", i.label),
             Some(i) => format!("{} ({letter})", drive_kind_name(i.kind)),
-            None => format!("{} ({letter})", drive_kind_name(quokka_infra::drives::kind(d))),
+            None => format!("{} ({letter})", drive_kind_name(monkey_commander_infra::drives::kind(d))),
         }
     }
 
@@ -813,13 +804,13 @@ impl QuokkaApp {
         }
         self.reload_dirs(&[]);
         if change.initial {
-            // devices that were already there when Quokka started
+            // devices that were already there when Monkey Commander started
         } else if let Some(d) = change.added.first() {
             // the label is not known yet: name the device by its kind and letter
             let text = if is_device(d) {
                 trf!("Подключено устройство: {}", "Device connected: {}", root_label(d))
             } else {
-                let kind = drive_kind_name(quokka_infra::drives::kind(d));
+                let kind = drive_kind_name(monkey_commander_infra::drives::kind(d));
                 trf!("Подключено устройство: {} ({})", "Device connected: {} ({})", kind, root_label(d))
             };
             self.toast = Some(Toast { button: Some((tr!("Открыть", "Open").into(), Action::GoTo(d.clone()))), ..Toast::new(text, false) });
@@ -848,7 +839,8 @@ impl QuokkaApp {
     }
 
     fn other_path(&self) -> PathBuf {
-        self.sides[1 - self.active].panel().path.clone()
+        let panel = self.sides[1 - self.active].panel();
+        if panel.lists_roots() { PathBuf::new() } else { panel.path.clone() }
     }
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
@@ -974,10 +966,45 @@ impl QuokkaApp {
         }
     }
 
+    fn open_settings(&mut self, group: SettingsGroup) {
+        self.modal = Modal::Settings {
+            group,
+            filter: String::new(),
+            duplicate_folder_name: self.settings.duplicate_folder_name.clone(),
+        };
+    }
+
     fn save_settings(&mut self) {
         if let Err(e) = self.settings.save() {
             self.toast(trf!("Не удалось сохранить настройки: {e}", "Failed to save settings: {e}"), true);
         }
+    }
+
+    fn export_settings(&mut self) {
+        let Some(path) = monkey_commander_infra::pick::settings_save(self.hwnd) else { return };
+        match self.settings.export(&path) {
+            Ok(()) => self.toast(trf!("Настройки сохранены в {}", "Settings saved to {}", path.display()), false),
+            Err(e) => self.toast(trf!("Не удалось экспортировать настройки: {e}", "Failed to export settings: {e}"), true),
+        }
+    }
+
+    fn import_settings(&mut self) -> bool {
+        let Some(path) = monkey_commander_infra::pick::settings_open(self.hwnd) else { return false };
+        if let Err(e) = self.settings.import(&path) {
+            self.toast(trf!("Не удалось загрузить настройки: {e}", "Failed to load settings: {e}"), true);
+            return false;
+        }
+        let n = self.settings.connections.len();
+        let message = if n > 0 {
+            trf!(
+                "Настройки загружены. Подключений к серверам: {n}. Если потребуется пароль, введите его при подключении.",
+                "Settings loaded with {n} saved server connections. Enter any required password when connecting."
+            )
+        } else {
+            tr!("Настройки загружены", "Settings loaded").into()
+        };
+        self.toast(message, false);
+        true
     }
 
     /// Push hidden-files and search options from the settings into every tab.
@@ -1132,25 +1159,32 @@ impl QuokkaApp {
     // ───────────────────────────── actions ─────────────────────────────
 
     fn run(&mut self, a: Action, ctx: &egui::Context) {
+        if is_smb_server(&self.ap_ref().path) && matches!(a,
+            Action::MkDir | Action::NewFile | Action::CreateWindows | Action::ClipboardPaste |
+            Action::OpenTerminal | Action::FindFiles | Action::CalculateSizes | Action::CalculateAllSizes |
+            Action::WindowsMenu | Action::FolderWindowsMenu | Action::FolderProperties) {
+            self.toast(tr!("Сначала откройте общую папку", "Open a shared folder first"), true);
+            return;
+        }
         if is_remote(&self.ap_ref().path) && remote::local_only(&a) {
             self.toast(tr!("На сервере это действие недоступно", "This action is not available on a server"), true);
             return;
         }
         // a server folder we are not logged in to (favorite, typed path, history): log in first
         if let Action::GoTo(p) = &a {
-            if let Some((site, _)) = quokka_domain::remote::split(p).filter(|_| is_device(p)) {
-                if !quokka_infra::net::is_connected(&site) {
+            if let Some((site, _)) = monkey_commander_domain::remote::split(p).filter(|_| is_device(p)) {
+                if !monkey_commander_infra::net::is_connected(&site) {
                     self.toast(trf!("Устройство «{}» не подключено", "Device “{}” is not connected", site.host), true);
                     return;
                 }
             }
-            if quokka_domain::remote::split(p).is_some_and(|(site, _)| !quokka_infra::net::is_connected(&site)) {
+            if monkey_commander_domain::remote::split(p).is_some_and(|(site, _)| !monkey_commander_infra::net::is_connected(&site)) {
                 let p = p.clone();
                 self.open_connect(Some(&p));
                 return;
             }
         }
-        if quokka_infra::archive::location(&self.ap_ref().path).is_some() && matches!(a,
+        if monkey_commander_infra::archive::location(&self.ap_ref().path).is_some() && matches!(a,
             Action::Rename | Action::MultiRename | Action::Move | Action::Delete | Action::DeletePermanent |
             Action::Edit | Action::EditBuiltin | Action::MkDir | Action::NewFile | Action::CreateWindows |
             Action::ClipboardCut | Action::ClipboardCopy | Action::ClipboardPaste | Action::Zip | Action::Unzip | Action::FindFiles | Action::ConvertImages |
@@ -1161,7 +1195,7 @@ impl QuokkaApp {
         match a {
             Action::OpenTerminal => {
                 let path = self.ap_ref().path.clone();
-                if let Some((site, dir)) = quokka_domain::remote::split(&path) {
+                if let Some((site, dir)) = monkey_commander_domain::remote::split(&path) {
                     self.open_ssh_terminal(&site, Some(&dir));
                 } else if let Err(e) = fsops::open_terminal(&path) {
                     self.toast(e.to_string(), true);
@@ -1183,13 +1217,17 @@ impl QuokkaApp {
             }
             Action::CancelSizes => self.ap().folder_sizes.stop(),
             Action::Help => self.modal = Modal::Help,
-            Action::Connect => self.open_connect(None),
+            Action::Connect => {
+                let server = is_smb_server(&self.ap_ref().path).then(|| self.ap_ref().path.clone());
+                self.open_connect(server.as_deref());
+            }
             Action::Disconnect => self.disconnect_current(),
             Action::DisconnectFrom(path) => self.disconnect_from(&path),
             Action::TabClosed(path) => self.tab_closed(&path),
             Action::OpenInOtherPane(from, path) => self.open_in_other_pane(from, path),
             Action::About => self.modal = Modal::About,
             Action::FindFiles => self.open_find(),
+            Action::FindDuplicates => self.open_duplicates(),
             Action::UndoDelete => match self.undo.take() {
                 Some(Undo::Recycle(originals)) => {
                     self.toast = None;
@@ -1204,7 +1242,7 @@ impl QuokkaApp {
                     self.toast = None;
                     let back: Vec<(PathBuf, PathBuf)> = pairs.into_iter().map(|(old, new)| (new, old)).collect();
                     let dirs: Vec<PathBuf> = back.iter().filter_map(|(_, p)| p.parent().map(PathBuf::from)).collect();
-                    match quokka_infra::rename::rename_batch(&back) {
+                    match monkey_commander_infra::rename::rename_batch(&back) {
                         Ok(done) => self.toast(trf!("Переименование отменено: {}", "Rename undone: {}", items_text(done.len() as u64)), false),
                         Err(e) => self.toast(e, true),
                     }
@@ -1217,7 +1255,7 @@ impl QuokkaApp {
             Action::ConfigureColumns(pane) => {
                 self.modal = Modal::Columns(columns::ColumnsDialog::new(pane, self.settings.columns[pane].clone(), false));
             }
-            Action::Settings => self.modal = Modal::Settings { group: SettingsGroup::View, filter: String::new() },
+            Action::Settings => self.open_settings(SettingsGroup::View),
             // with quick view on, the other pane is the preview: there is nothing to switch to
             Action::SwitchPanel if self.quick_view.is_some() => {}
             Action::SwitchPanel => self.active = 1 - self.active,
@@ -1313,7 +1351,6 @@ impl QuokkaApp {
                     self.toast(trf!("Не удалось открыть Проводник: {e}", "Failed to open Explorer: {e}"), true);
                 }
             }
-            Action::CheckUpdates => self.check_updates_now(),
             Action::ToggleRegex => {
                 self.settings.regex = !self.settings.regex;
                 self.sync_settings();
@@ -1332,19 +1369,19 @@ impl QuokkaApp {
                 if paths.is_empty() {
                     return;
                 }
-                if paths.iter().any(|path| quokka_infra::archive::is_member(path)) {
+                if paths.iter().any(|path| monkey_commander_infra::archive::is_member(path)) {
                     self.toast(tr!("Свойства недоступны внутри архива", "Properties are not available inside an archive"), true);
                     return;
                 }
-                if let Err(e) = quokka_infra::shell_props::show(&paths) {
+                if let Err(e) = monkey_commander_infra::shell_props::show(&paths) {
                     self.toast(trf!("Не удалось открыть свойства: {e}", "Could not open properties: {e}"), true);
                 }
             }
             Action::WindowsMenuOf(path) => {
                 let path = shell_name(&path);
                 #[cfg(windows)]
-                match quokka_infra::shell_menu::show(self.hwnd, &[path.clone()], &path) {
-                    Ok(quokka_infra::shell_menu::Picked::Done) => self.refresh_drive_space(),
+                match monkey_commander_infra::shell_menu::show(self.hwnd, &[path.clone()], &path) {
+                    Ok(monkey_commander_infra::shell_menu::Picked::Done) => self.refresh_drive_space(),
                     Ok(_) => {}
                     Err(e) => self.toast(trf!("Не удалось показать меню Windows: {e}", "Could not show the Windows menu: {e}"), true),
                 }
@@ -1352,7 +1389,7 @@ impl QuokkaApp {
                 let _ = path;
             }
             Action::PropertiesOf(path) => {
-                if let Err(e) = quokka_infra::shell_props::show(&[shell_name(&path)]) {
+                if let Err(e) = monkey_commander_infra::shell_props::show(&[shell_name(&path)]) {
                     self.toast(trf!("Не удалось открыть свойства: {e}", "Could not open properties: {e}"), true);
                 }
             }
@@ -1366,7 +1403,7 @@ impl QuokkaApp {
                     }
                 }
                 #[cfg(windows)]
-                if let Err(e) = quokka_infra::shell_menu::invoke_verb(self.hwnd, &path, "eject") {
+                if let Err(e) = monkey_commander_infra::shell_menu::invoke_verb(self.hwnd, &path, "eject") {
                     self.toast(trf!("Не удалось извлечь {}: {e}", "Could not eject {}: {e}", root_label(&path)), true);
                 }
             }
@@ -1389,14 +1426,14 @@ impl QuokkaApp {
                         return;
                     }
                     let folder = p.path.clone();
-                    match quokka_infra::shell_menu::show(self.hwnd, &items, &folder) {
-                        Ok(quokka_infra::shell_menu::Picked::Rename) => self.run(Action::Rename, ctx),
-                        Ok(quokka_infra::shell_menu::Picked::Done) => {
+                    match monkey_commander_infra::shell_menu::show(self.hwnd, &items, &folder) {
+                        Ok(monkey_commander_infra::shell_menu::Picked::Rename) => self.run(Action::Rename, ctx),
+                        Ok(monkey_commander_infra::shell_menu::Picked::Done) => {
                             if !folder.as_os_str().is_empty() {
                                 self.reload_dirs(&[folder]);
                             }
                         }
-                        Ok(quokka_infra::shell_menu::Picked::None) => {}
+                        Ok(monkey_commander_infra::shell_menu::Picked::None) => {}
                         Err(e) => self.toast(trf!("Не удалось показать меню Windows: {e}", "Could not show the Windows menu: {e}"), true),
                     }
                 }
@@ -1480,7 +1517,7 @@ impl QuokkaApp {
                 #[cfg(windows)]
                 if !self.ap_ref().is_pc() {
                     let path = self.ap_ref().path.clone();
-                    match quokka_infra::shell_new::show(self.hwnd, &path) {
+                    match monkey_commander_infra::shell_new::show(self.hwnd, &path) {
                         Ok(Some(created)) => {
                             let name = created.file_name().unwrap_or_default().to_string_lossy().into_owned();
                             self.modal = Modal::Input {
@@ -1538,7 +1575,7 @@ impl QuokkaApp {
                     return;
                 }
                 let mut other = self.other_path();
-                if quokka_infra::archive::location(&other).is_some() { other = PathBuf::new(); }
+                if monkey_commander_infra::archive::location(&other).is_some() { other = PathBuf::new(); }
                 let dest = if other.as_os_str().is_empty() { String::new() } else { remote::shown(&other) };
                 self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, overwrite: false, first: true };
             }
@@ -1595,19 +1632,19 @@ impl QuokkaApp {
 
     fn open_current(&mut self) {
         let Some(e) = self.ap_ref().current().cloned() else { return };
-        if e.is_dir || (is_zip(&e.path) && !quokka_infra::archive::is_member(&e.path)) {
+        if e.is_dir || (is_zip(&e.path) && !monkey_commander_infra::archive::is_member(&e.path)) {
             let r = self.ap().navigate(e.path);
             self.report(r);
-        } else if quokka_infra::archive::is_member(&e.path) {
+        } else if monkey_commander_infra::archive::is_member(&e.path) {
             self.modal = load_viewer(e.path);
         } else if is_remote(&e.path) {
-            let dir = remote::temp_copy_dir(&e.path);
-            if let Err(err) = fs::create_dir_all(&dir) {
-                self.toast(err.to_string(), true);
-                return;
+            match xfer::prepare_open_copy(&std::env::temp_dir(), &e.name) {
+                Ok(dest) => {
+                    self.open_after.push(dest.clone());
+                    self.enqueue(OpSpec::Copy { sources: vec![e.path], dest, overwrite: true });
+                }
+                Err(err) => self.toast(err.to_string(), true),
             }
-            self.open_after.push(dir.join(&e.name));
-            self.enqueue(OpSpec::Copy { sources: vec![e.path], dest: dir, overwrite: true });
         } else if let Err(err) = fsops::open_external(&e.path) {
             self.toast(trf!("Не удалось открыть «{}»: {}", "Failed to open “{}”: {}", e.name, err), true);
         } else {
@@ -1650,7 +1687,7 @@ impl QuokkaApp {
                     return Err(tr!("Имя не может содержать косую черту", "Name cannot contain a slash").into());
                 }
                 if is_remote(old) {
-                    let new = quokka_domain::remote::parent(old).and_then(|d| quokka_domain::remote::join(&d, name)).unwrap_or_default();
+                    let new = monkey_commander_domain::remote::parent(old).and_then(|d| monkey_commander_domain::remote::join(&d, name)).unwrap_or_default();
                     // names on a server are case-sensitive
                     if xfer::exists(&new) {
                         return Err(trf!("«{name}» уже существует", "“{name}” already exists"));
@@ -1671,7 +1708,7 @@ impl QuokkaApp {
             InputKind::MkDir if is_remote(&dir) => {
                 let mut p = dir.clone();
                 for seg in name.split(['/', '\\']).filter(|s| !s.is_empty()) {
-                    p = quokka_domain::remote::join(&p, seg).unwrap_or_default();
+                    p = monkey_commander_domain::remote::join(&p, seg).unwrap_or_default();
                 }
                 if xfer::exists(&p) {
                     return Err(trf!("«{name}» уже существует", "“{name}” already exists"));
@@ -1692,7 +1729,7 @@ impl QuokkaApp {
                     return Err(tr!("Имя не может содержать косую черту", "Name cannot contain a slash").into());
                 }
                 if is_remote(&dir) {
-                    let p = quokka_domain::remote::join(&dir, name).unwrap_or_default();
+                    let p = monkey_commander_domain::remote::join(&dir, name).unwrap_or_default();
                     xfer::create_file(&p).map_err(|e| e.to_string())?;
                 } else {
                     fs::OpenOptions::new()
@@ -1733,16 +1770,16 @@ impl QuokkaApp {
         let dirs: Vec<PathBuf> = finished.iter().flat_map(|f| f.spec.touched_dirs()).collect();
         self.reload_dirs(&dirs);
         for f in &finished {
-            if let (OpSpec::Copy { sources, dest, .. }, Ok(_)) = (&f.spec, &f.result) {
-                for s in sources {
-                    let local = dest.join(quokka_domain::remote::file_name(s).unwrap_or_default());
-                    if let Some(i) = self.open_after.iter().position(|p| *p == local) {
-                        self.open_after.remove(i);
-                        if let Err(err) = fsops::open_external(&local) {
-                            self.toast(err.to_string(), true);
-                        }
-                    }
-                }
+            let OpSpec::Copy { sources, dest, .. } = &f.spec else { continue };
+            let Some(i) = self.open_after.iter().position(|p| p == dest) else { continue };
+            self.open_after.remove(i);
+            if f.result.is_err() {
+                if let Some(empty_dir) = dest.parent() { let _ = fs::remove_dir(empty_dir); }
+                continue;
+            }
+            if let [source] = sources.as_slice()
+                && let Err(err) = xfer::open_downloaded(source, dest) {
+                self.toast(err.to_string(), true);
             }
         }
         for f in finished {
@@ -1820,7 +1857,7 @@ impl QuokkaApp {
                         TEXT(),
                     );
                     if on == Some(true) {
-                        painter.circle_filled(pos2(r.right() - 7.0, r.center().y), 3.0, BLUE);
+                        painter.circle_filled(pos2(r.right() - 7.0, r.center().y), 3.0, BLUE());
                     }
                     if resp.clicked() {
                         self.actions.push(a);
@@ -1915,7 +1952,7 @@ impl QuokkaApp {
                             if target != from && target != from + 1 {
                                 let y = if target < n { rects[target].top() - 3.0 } else { rects[n - 1].bottom() + 3.0 };
                                 let (x0, x1) = (rects[0].left() - 2.0, rects[0].left() + w + 2.0);
-                                ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(3.0, BLUE));
+                                ui.painter().line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(3.0, BLUE()));
                             }
                             if let Some(p) = pos {
                                 let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique("side-ghost"));
@@ -1923,8 +1960,8 @@ impl QuokkaApp {
                                 let place = &self.settings.places[from];
                                 let galley = gp.layout_no_wrap(place.name.clone(), regular(13.5), TEXT());
                                 let gr = Rect::from_min_size(p + vec2(14.0, -16.0), vec2(galley.size().x + 46.0, 32.0));
-                                gp.rect(gr, rad(8.0), CARD(), Stroke::new(1.0, BLUE), eframe::egui::StrokeKind::Middle);
-                                draw_look(&gp, Rect::from_center_size(pos2(gr.left() + 18.0, gr.center().y), vec2(18.0, 18.0)), looks[from], BLUE);
+                                gp.rect(gr, rad(8.0), CARD(), Stroke::new(1.0, BLUE()), eframe::egui::StrokeKind::Middle);
+                                draw_look(&gp, Rect::from_center_size(pos2(gr.left() + 18.0, gr.center().y), vec2(18.0, 18.0)), looks[from], BLUE());
                                 gp.galley(pos2(gr.left() + 34.0, gr.center().y - galley.size().y / 2.0), galley, TEXT());
                             }
                         } else {
@@ -1948,7 +1985,7 @@ impl QuokkaApp {
                         for d in self.drives.clone() {
                             let info = self.drive(&d);
                             let title = self.drive_title(&d);
-                            let kind = info.as_ref().map_or_else(|| quokka_infra::drives::kind(&d), |i| i.kind);
+                            let kind = info.as_ref().map_or_else(|| monkey_commander_infra::drives::kind(&d), |i| i.kind);
                             let removable = matches!(kind, DriveKind::Removable | DriveKind::Optical);
                             let glyph = match kind {
                                 DriveKind::Removable => Glyph::Usb,
@@ -1972,7 +2009,7 @@ impl QuokkaApp {
                                     Align2::RIGHT_BOTTOM,
                                     root_label(&d).trim_end_matches(':'),
                                     semibold(10.0),
-                                    if cur == d { BLUE } else { TEXT_SOFT() },
+                                    if cur == d { BLUE() } else { TEXT_SOFT() },
                                 );
                             }
                             if resp.hovered() {
@@ -2105,7 +2142,7 @@ impl QuokkaApp {
                     regex = !regex;
                 }
                 dialog(ctx, "filter", 540.0_f32.min(ctx.content_rect().width() - 64.0), |ui| {
-                    dialog_header(ui, Glyph::Search, BLUE, tr!("Поиск по имени", "Search by name"), Some(tr!("В текущей папке · Ctrl+F", "In the current folder · Ctrl+F")));
+                    dialog_header(ui, Glyph::Search, BLUE(), tr!("Поиск по имени", "Search by name"), Some(tr!("В текущей папке · Ctrl+F", "In the current folder · Ctrl+F")));
                     let id = self.search_id;
                     let p = self.ap();
                     let (out, _) = jb_field(ui, id, &mut p.filter,
@@ -2133,7 +2170,7 @@ impl QuokkaApp {
                     }
                     ui.add_space(14.0);
                     buttons_row(ui, |ui| {
-                        if btn(ui, tr!("Готово", "Done"), BLUE, Color32::WHITE).clicked() || enter {
+                        if btn(ui, tr!("Готово", "Done"), BLUE(), Color32::WHITE).clicked() || enter {
                             close = true;
                         }
                         if btn(ui, tr!("Сбросить", "Clear"), INPUT_BG(), TEXT()).clicked() {
@@ -2159,7 +2196,7 @@ impl QuokkaApp {
                 let list_h = (screen.height() - 290.0).max(120.0);
                 let width = 640.0_f32.min(screen.width() - 80.0).max(280.0);
                 dialog(ctx, "help", width, |ui| {
-                    dialog_header(ui, Glyph::Question, BLUE, tr!("Горячие клавиши", "Keyboard shortcuts"), Some(tr!("Quokka полностью управляется с клавиатуры", "Quokka can be fully controlled from the keyboard")));
+                    dialog_header(ui, Glyph::Question, BLUE(), tr!("Горячие клавиши", "Keyboard shortcuts"), Some(tr!("Monkey Commander полностью управляется с клавиатуры", "Monkey Commander can be fully controlled from the keyboard")));
                     // on a small screen the list scrolls instead of running off the window
                     egui::ScrollArea::vertical().id_salt("help-scroll").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
                         egui::Grid::new("help-grid").num_columns(4).spacing(vec2(10.0, 7.0)).show(ui, |ui| {
@@ -2202,7 +2239,7 @@ impl QuokkaApp {
                     ui.label(RichText::new(tr!("Мышь: Ctrl+клик / Shift+клик — отметить, протянуть рамку с пустого места или со строки — выделить несколько, щелчок по пустому месту — снять выделение, двойной клик — открыть, правый клик — меню.", "Mouse: Ctrl+click / Shift+click — mark, drag a frame from an empty spot or from a row — select several, click on an empty spot — clear selection, double-click — open, right-click — menu.")).size(12.5).color(MUTED()));
                     ui.add_space(10.0);
                     buttons_row(ui, |ui| {
-                        if btn(ui, tr!("Закрыть", "Close"), BLUE, Color32::WHITE).clicked() {
+                        if btn(ui, tr!("Закрыть", "Close"), BLUE(), Color32::WHITE).clicked() {
                             close = true;
                         }
                         if btn(ui, tr!("Изменить сочетания…", "Change shortcuts…"), INPUT_BG(), TEXT()).clicked() {
@@ -2211,7 +2248,7 @@ impl QuokkaApp {
                     });
                 });
                 if edit_keys {
-                    self.modal = Modal::Settings { group: SettingsGroup::Keys, filter: String::new() };
+                    self.open_settings(SettingsGroup::Keys);
                     return;
                 }
                 !close
@@ -2223,13 +2260,17 @@ impl QuokkaApp {
                     self.save_settings();
                 }
                 if outcome != columns::Outcome::Open && editor.from_settings {
-                    self.modal = Modal::Settings { group: SettingsGroup::View, filter: String::new() };
+                    self.open_settings(SettingsGroup::View);
                 }
                 outcome == columns::Outcome::Open
             }
             Modal::About => self.about_ui(ctx, esc || enter),
-            Modal::Settings { group, filter } => {
+            Modal::Settings { group, filter, duplicate_folder_name } => {
+                enum Transfer { Import, Export }
+                let mut transfer = None;
                 let mut close = esc;
+                let mut finish_folder_name = false;
+                let mut invalid_folder_name = false;
                 let hk_id = Id::unique("hotkeys-edit");
                 let mut hk: hotkeys::EditState = ctx.data(|d| d.get_temp(hk_id)).unwrap_or_default();
                 if hk.capturing() {
@@ -2250,7 +2291,6 @@ impl QuokkaApp {
                 let mut op = None;
                 let mut reset = false;
                 let mut edit_columns = None;
-                let mut check_now = false;
                 let looks: Vec<Look> = self.settings.places.clone().iter().map(|pl| place_look(&mut self.icon_cache, ctx, pl)).collect();
                 let screen = ctx.content_rect();
                 let width = 920.0_f32.min(screen.width() - 60.0);
@@ -2341,17 +2381,14 @@ impl QuokkaApp {
                                         jb_group(ui, tr!("Окно", "Window"));
                                         jb_option(ui, &mut st.dual, tr!("Две панели", "Two panes"), tr!("Показывать две файловые панели рядом. Клавиша F12.", "Show two file panes side by side. Key F12."), &q);
                                         jb_option(ui, &mut st.restore_session, tr!("Открывать папки прошлого сеанса", "Reopen folders from the last session"), tr!("При запуске вернуть вкладки обеих панелей и активную панель, как было при выходе.", "On startup, restore the tabs of both panes and the active pane as they were on exit."), &q);
-                                        jb_option(ui, &mut st.multi_instance, tr!("Разрешить несколько окон Quokka", "Allow multiple Quokka windows"), tr!("Если выключено, повторный запуск не открывает второе окно, а показывает уже запущенное (папка из командной строки откроется в нём новой вкладкой).", "When off, launching again does not open a second window but shows the running one (a folder from the command line opens there in a new tab)."), &q);
+                                        jb_option(ui, &mut st.multi_instance, tr!("Разрешить несколько окон Monkey Commander", "Allow multiple Monkey Commander windows"), tr!("Если выключено, повторный запуск не открывает второе окно, а показывает уже запущенное (папка из командной строки откроется в нём новой вкладкой).", "When off, launching again does not open a second window but shows the running one (a folder from the command line opens there in a new tab)."), &q);
                                         if cfg!(windows) {
                                             jb_group(ui, tr!("Область уведомлений (трей)", "Notification area (tray)"));
                                             jb_option(ui, &mut st.tray_icon, tr!("Значок в трее", "Tray icon"), tr!("Щелчок по значку показывает окно, правый щелчок — меню с выходом.", "Clicking the icon shows the window, right-clicking opens a menu with Exit."), &q);
-                                            jb_option(ui, &mut st.close_to_tray, tr!("Скрывать в трей при закрытии", "Hide to tray on close"), tr!("Крестик окна прячет Quokka в трей, а не завершает работу; фоновые операции продолжаются. Выход — F10 или «Выход» в меню значка. Значок в трее при этом показывается всегда.", "The window’s close button hides Quokka to the tray instead of quitting; background operations continue. Exit — F10 or “Exit” in the icon menu. The tray icon is always shown in this case."), &q);
+                                            jb_option(ui, &mut st.close_to_tray, tr!("Скрывать в трей при закрытии", "Hide to tray on close"), tr!("Крестик окна прячет Monkey Commander в трей, а не завершает работу; фоновые операции продолжаются. Выход — F10 или «Выход» в меню значка. Значок в трее при этом показывается всегда.", "The window’s close button hides Monkey Commander to the tray instead of quitting; background operations continue. Exit — F10 or “Exit” in the icon menu. The tray icon is always shown in this case."), &q);
                                         }
                                         jb_group(ui, tr!("Обновления", "Updates"));
-                                        jb_option(ui, &mut st.check_updates, tr!("Проверять обновления при запуске", "Check for updates at startup"), tr!("Раз в сутки Quokka спрашивает GitHub о новой версии и предлагает обновиться. Ничего не скачивается без вашего согласия.", "Once a day Quokka asks GitHub for a new version and offers to update. Nothing is downloaded without your consent."), &q);
-                                        if jb_btn(ui, tr!("Проверить сейчас", "Check now"), false).clicked() {
-                                            check_now = true;
-                                        }
+                                        jb_comment(ui, 0.0, tr!("Проверка обновлений отключена. В будущем Monkey Commander будет получать обновления через Cloudflare.", "Update checks are disabled. A future version of Monkey Commander will deliver updates through Cloudflare."));
                                         ui.add_space(10.0);
                                         jb_group(ui, tr!("Внешний редактор", "External editor"));
                                         ui.horizontal(|ui| {
@@ -2366,6 +2403,18 @@ impl QuokkaApp {
                                     }
                                     SettingsGroup::Appearance => appearance_page(ui, &mut st.appearance),
                                     SettingsGroup::Search => {
+                                        jb_group(ui, tr!("Дубликаты медиафайлов", "Duplicate media"));
+                                        let label = ui.label(tr!("Имя папки дубликатов", "Duplicate folder name"));
+                                        let name = ui.add(egui::TextEdit::singleline(duplicate_folder_name).desired_width(300.0))
+                                            .labelled_by(label.id);
+                                        finish_folder_name = name.lost_focus() && !esc;
+                                        match monkey_commander_infra::duplicates::validate_archive_name(duplicate_folder_name) {
+                                            Ok(()) => jb_comment(ui, 0.0, tr!("Лишние копии перемещаются в эту подпапку выбранной папки.", "Extra copies are moved into this subfolder of the folder you scan.")),
+                                            Err(reason) => {
+                                                invalid_folder_name = true;
+                                                ui.colored_label(RED, reason);
+                                            }
+                                        }
                                         jb_group(ui, tr!("Фильтр по имени (Ctrl+F)", "Filter by name (Ctrl+F)"));
                                         jb_option(
                                             ui,
@@ -2438,7 +2487,7 @@ impl QuokkaApp {
                                         });
                                         jb_comment(ui, 0.0, tr!("Порядок можно менять и перетаскиванием прямо в боковом меню. Двойной щелчок — изменить.", "The order can also be changed by dragging right in the sidebar. Double-click — edit."));
                                         ui.add_space(4.0);
-                                        if ui.link(RichText::new(tr!("Восстановить избранное по умолчанию", "Restore default favorites")).size(13.0).color(BLUE)).clicked() {
+                                        if ui.link(RichText::new(tr!("Восстановить избранное по умолчанию", "Restore default favorites")).size(13.0).color(BLUE())).clicked() {
                                             reset = true;
                                         }
                                     }
@@ -2454,12 +2503,44 @@ impl QuokkaApp {
                         ui.add_space(26.0);
                         ui.label(RichText::new(tr!("Изменения применяются и сохраняются сразу", "Changes are applied and saved immediately")).size(12.5).color(MUTED()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if jb_btn(ui, tr!("Готово", "Done"), true).clicked() {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if ui.add_enabled_ui(!invalid_folder_name, |ui| jb_btn(ui, tr!("Готово", "Done"), true)).inner.clicked() {
                                 close = true;
+                            }
+                            if ui.add_enabled_ui(!invalid_folder_name, |ui| jb_btn(ui, tr!("Экспорт…", "Export…"), false)).inner
+                                .on_hover_text(tr!("Сохранить настройки в файл для переноса на другой компьютер. Пароли остаются в диспетчере учётных данных Windows.", "Save settings to a file for another computer. Passwords stay in Windows Credential Manager."))
+                                .clicked()
+                            {
+                                transfer = Some(Transfer::Export);
+                            }
+                            if jb_btn(ui, tr!("Импорт…", "Import…"), false)
+                                .on_hover_text(tr!("Загрузить настройки из файла, сохранив открытые вкладки", "Load settings from a file and keep the open tabs"))
+                                .clicked()
+                            {
+                                transfer = Some(Transfer::Import);
                             }
                         });
                     });
                 });
+                let left_name_page = *group != SettingsGroup::Search || visible.is_empty();
+                if !esc && (finish_folder_name || close || left_name_page || matches!(transfer, Some(Transfer::Export))) && *duplicate_folder_name != self.settings.duplicate_folder_name {
+                    if monkey_commander_infra::duplicates::validate_archive_name(duplicate_folder_name).is_ok() {
+                        self.settings.duplicate_folder_name.clone_from(duplicate_folder_name);
+                    } else if left_name_page {
+                        duplicate_folder_name.clone_from(&self.settings.duplicate_folder_name);
+                    }
+                }
+                match transfer {
+                    Some(Transfer::Import) => {
+                        if self.import_settings() {
+                            duplicate_folder_name.clone_from(&self.settings.duplicate_folder_name);
+                            hk = hotkeys::EditState::default();
+                            place_sel = 0;
+                        }
+                    }
+                    Some(Transfer::Export) => self.export_settings(),
+                    None => {}
+                }
                 ctx.data_mut(|d| d.insert_temp(sel_id, place_sel));
                 if close || *group != SettingsGroup::Keys {
                     hk = hotkeys::EditState::default();
@@ -2478,7 +2559,7 @@ impl QuokkaApp {
                     theme::apply_style(ctx, &self.settings.appearance);
                 }
                 if self.settings.language != before.language {
-                    quokka_domain::lang::set(self.settings.language);
+                    monkey_commander_domain::lang::set(self.settings.language);
                     config::relabel_standard_places(&mut self.settings.places);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Title(crate::title().into()));
                     // file type names are made while listing a folder
@@ -2490,10 +2571,6 @@ impl QuokkaApp {
                 }
                 if let Some(pane) = edit_columns {
                     self.modal = Modal::Columns(columns::ColumnsDialog::new(pane, self.settings.columns[pane].clone(), true));
-                    return;
-                }
-                if check_now {
-                    self.check_updates_now();
                     return;
                 }
                 if let Some(op) = op {
@@ -2593,7 +2670,7 @@ impl QuokkaApp {
                                             }
                                         }
                                         if on {
-                                            p.circle_stroke(r.center(), 13.5, Stroke::new(2.0, BLUE));
+                                            p.circle_stroke(r.center(), 13.5, Stroke::new(2.0, BLUE()));
                                         } else if resp.hovered() {
                                             p.circle_stroke(r.center(), 13.5, Stroke::new(1.5, BORDER()));
                                         }
@@ -2677,7 +2754,7 @@ impl QuokkaApp {
                     }
                     ui.add_space(14.0);
                     buttons_row(ui, |ui| {
-                        if btn(ui, tr!("Сохранить", "Save"), BLUE, Color32::WHITE).clicked() {
+                        if btn(ui, tr!("Сохранить", "Save"), BLUE(), Color32::WHITE).clicked() {
                             submit = true;
                         }
                         if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() {
@@ -2709,7 +2786,7 @@ impl QuokkaApp {
                     }
                 }
                 if done && ed.from_settings {
-                    self.modal = Modal::Settings { group: SettingsGroup::Sidebar, filter: String::new() };
+                    self.open_settings(SettingsGroup::Sidebar);
                 }
                 !done
             }
@@ -2717,11 +2794,11 @@ impl QuokkaApp {
                 let mut submit = false;
                 let mut cancel = esc;
                 let (glyph, color) = match kind {
-                    InputKind::Selection(_) => (Glyph::Check, BLUE),
+                    InputKind::Selection(_) => (Glyph::Check, BLUE()),
                     InputKind::Zip(_) => (Glyph::Archive, ORANGE),
-                    InputKind::Rename(_) => (Glyph::Pencil, BLUE),
+                    InputKind::Rename(_) => (Glyph::Pencil, BLUE()),
                     InputKind::MkDir => (Glyph::FolderPlus, GREEN),
-                    InputKind::NewFile => (Glyph::Plus, BLUE),
+                    InputKind::NewFile => (Glyph::Plus, BLUE()),
                 };
                 dialog(ctx, "input", 440.0, |ui| {
                     dialog_header(ui, glyph, color, title, Some(label));
@@ -2758,7 +2835,7 @@ impl QuokkaApp {
                     }
                     ui.add_space(14.0);
                     buttons_row(ui, |ui| {
-                        if btn(ui, tr!("ОК", "OK"), BLUE, Color32::WHITE).clicked() {
+                        if btn(ui, tr!("ОК", "OK"), BLUE(), Color32::WHITE).clicked() {
                             submit = true;
                         }
                         if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() {
@@ -2786,8 +2863,8 @@ impl QuokkaApp {
                 } else {
                     items_text(sources.len() as u64)
                 };
-                let extracting = sources.iter().any(|s| quokka_infra::archive::is_member(s));
-                let (title, glyph, color) = if extracting { (tr!("Извлечь", "Extract"), Glyph::Unpack, BLUE) } else if *mv { (tr!("Переместить", "Move"), Glyph::ArrowRight, GREEN) } else { (tr!("Копировать", "Copy"), Glyph::Copy, BLUE) };
+                let extracting = sources.iter().any(|s| monkey_commander_infra::archive::is_member(s));
+                let (title, glyph, color) = if extracting { (tr!("Извлечь", "Extract"), Glyph::Unpack, BLUE()) } else if *mv { (tr!("Переместить", "Move"), Glyph::ArrowRight, GREEN) } else { (tr!("Копировать", "Copy"), Glyph::Copy, BLUE()) };
                 dialog(ctx, "transfer", 520.0, |ui| {
                     dialog_header(ui, glyph, color, &format!("{title} {what}"), Some(tr!("Папка назначения", "Destination folder")));
                     let r = ui.add(egui::TextEdit::singleline(dest).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)).font(regular(15.0)));
@@ -2812,7 +2889,7 @@ impl QuokkaApp {
                 });
                 if submit {
                     let mut d = PathBuf::from(dest.trim());
-                    if quokka_infra::archive::location(&d).is_some() {
+                    if monkey_commander_infra::archive::location(&d).is_some() {
                         self.toast(tr!("Выберите обычную папку назначения вне архива", "Choose a regular destination folder outside the archive"), true);
                         true
                     } else if d.as_os_str().is_empty() {
@@ -2820,9 +2897,9 @@ impl QuokkaApp {
                         true
                     } else {
                         if is_remote(&d) {
-                            d = quokka_domain::remote::normalize(&d).unwrap_or(d);
+                            d = monkey_commander_domain::remote::normalize(&d).unwrap_or(d);
                         } else if d.is_relative() {
-                            d = match quokka_domain::remote::join(&self.ap_ref().path, &d.to_string_lossy()) {
+                            d = match monkey_commander_domain::remote::join(&self.ap_ref().path, &d.to_string_lossy()) {
                                 Some(r) => r,
                                 None => self.ap_ref().path.join(d),
                             };
@@ -2895,7 +2972,7 @@ impl QuokkaApp {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let sub = if dirty { tr!("Изменён — Ctrl+S, чтобы сохранить", "Modified — Ctrl+S to save").to_string() } else { remote::shown(path) };
                 dialog(ctx, "editor", (screen.width() * 0.8).min(1200.0), |ui| {
-                    dialog_header(ui, Glyph::Pencil, if dirty { ORANGE } else { BLUE }, &name, Some(&sub));
+                    dialog_header(ui, Glyph::Pencil, if dirty { ORANGE } else { BLUE() }, &name, Some(&sub));
                     egui::Frame::NONE.fill(INPUT_BG()).corner_radius(rad(10.0)).inner_margin(Margin::same(10)).show(ui, |ui| {
                         egui::ScrollArea::both().max_height(screen.height() * 0.6).auto_shrink([false, false]).show(ui, |ui| {
                             ui.add(
@@ -2911,7 +2988,7 @@ impl QuokkaApp {
                     ui.add_space(12.0);
                     buttons_row(ui, |ui| {
                         if *confirm_close {
-                            if btn(ui, tr!("Сохранить и закрыть", "Save and close"), BLUE, Color32::WHITE).clicked() {
+                            if btn(ui, tr!("Сохранить и закрыть", "Save and close"), BLUE(), Color32::WHITE).clicked() {
                                 save = true;
                                 discard = true;
                             }
@@ -2927,7 +3004,7 @@ impl QuokkaApp {
                             if btn(ui, tr!("Закрыть", "Close"), INPUT_BG(), TEXT()).clicked() {
                                 close = true;
                             }
-                            if btn(ui, tr!("Сохранить", "Save"), BLUE, Color32::WHITE).clicked() {
+                            if btn(ui, tr!("Сохранить", "Save"), BLUE(), Color32::WHITE).clicked() {
                                 save = true;
                             }
                         }
@@ -2935,7 +3012,7 @@ impl QuokkaApp {
                 });
                 let mut keep = true;
                 if save {
-                    match quokka_infra::xfer::write_all(&*path, text.as_bytes()) {
+                    match monkey_commander_infra::xfer::write_all(&*path, text.as_bytes()) {
                         Ok(()) => {
                             *original = text.clone();
                             self.toast(trf!("Сохранено: {name}", "Saved: {name}"), false);
@@ -3039,9 +3116,9 @@ impl QuokkaApp {
                 }
             }
             Modal::Find(fd) => self.find_ui(ctx, fd, esc, x_close, enter),
+            Modal::Duplicates(d) => self.duplicates_ui(ctx, d, esc, x_close),
             Modal::MultiRename(d) => self.multi_rename_ui(ctx, d, esc, enter),
             Modal::Connect(d) => self.connect_ui(ctx, d, esc, enter),
-            Modal::Update(d) => self.update_ui(ctx, d, esc),
             Modal::Convert(d) => self.convert_ui(ctx, d, esc, enter),
             Modal::Message { title, text } => {
                 let mut close = esc || enter;
@@ -3050,7 +3127,7 @@ impl QuokkaApp {
                     ui.label(RichText::new(text.as_str()).color(TEXT()));
                     ui.add_space(14.0);
                     buttons_row(ui, |ui| {
-                        if btn(ui, tr!("ОК", "OK"), BLUE, Color32::WHITE).clicked() {
+                        if btn(ui, tr!("ОК", "OK"), BLUE(), Color32::WHITE).clicked() {
                             close = true;
                         }
                     });
@@ -3176,7 +3253,7 @@ impl QuokkaApp {
     }
 }
 
-impl eframe::App for QuokkaApp {
+impl eframe::App for MonkeyCommanderApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // egui-winit swallows Ctrl+V when the native clipboard has files but no
         // text. Recover it from the native key state. Key-up also catches taps
@@ -3212,6 +3289,9 @@ impl eframe::App for QuokkaApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.save_session();
             crate::tray::hide_window();
+        } else if close && matches!(&self.modal, Modal::Duplicates(d) if d.app_close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.toast(tr!("Дождитесь завершения операции с дубликатами перед выходом", "Wait for the duplicate operation to finish before exiting"), false);
         } else if close && !self.allow_close && self.queue.is_active() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if matches!(self.modal, Modal::None) {
@@ -3224,7 +3304,6 @@ impl eframe::App for QuokkaApp {
             self.exit_requested = false;
         }
         self.poll_queue(ctx);
-        self.poll_updates();
         self.poll_drives();
         let opening = ctx.data(|d| d.get_temp::<OpenFeedback>(open_feedback_id()));
         if let Some(opening) = opening {
@@ -3284,10 +3363,10 @@ impl eframe::App for QuokkaApp {
 /// Folder to reopen for a saved tab: the nearest one that still exists. Network paths
 /// are kept as they are — checking a dead share could hang the start.
 fn restorable(path: &std::path::Path) -> PathBuf {
-    if path.as_os_str().is_empty() || path.to_string_lossy().starts_with(r"\\") {
+    if path.as_os_str().is_empty() || path.to_string_lossy().starts_with(r"\\") || is_smb_server(path) {
         return path.to_path_buf();
     }
-    if quokka_infra::archive::location(path).is_some() { return path.to_path_buf(); }
+    if monkey_commander_infra::archive::location(path).is_some() { return path.to_path_buf(); }
     if is_remote(path) { return PathBuf::new(); }
     path.ancestors().find(|p| p.is_dir()).map(PathBuf::from).unwrap_or_default()
 }
@@ -3462,7 +3541,7 @@ fn tab_strip(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, rect: Rect,
                 duplicate = Some(i);
                 ui.close();
             }
-            if let Some((site, _)) = quokka_domain::remote::split(&path) {
+            if let Some((site, _)) = monkey_commander_domain::remote::split(&path) {
                 menu_sep(ui);
                 let text = if is_device(&path) {
                     trf!("Отключить {}", "Disconnect {}", site.host)
@@ -3593,7 +3672,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut Pan
 
     let crumb_r = Rect::from_min_max(pos2(x, cy - 18.0), pos2(rr.left() - 8.0, cy + 18.0));
     let editing = panel.editing_path.is_some();
-    p.rect(crumb_r, rad(8.0), CARD(), Stroke::new(if editing { 1.5 } else { 1.0 }, if editing { BLUE } else { BORDER() }), eframe::egui::StrokeKind::Middle);
+    p.rect(crumb_r, rad(8.0), CARD(), Stroke::new(if editing { 1.5 } else { 1.0 }, if editing { BLUE() } else { BORDER() }), eframe::egui::StrokeKind::Middle);
 
     if let Some(text) = panel.editing_path.as_mut() {
         let tr = crumb_r.shrink2(vec2(12.0, 6.0));
@@ -3630,7 +3709,9 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut Pan
     if let Some(c) = remote::crumbs(&panel.path) {
         segs.extend(c);
     } else if !panel.is_pc() {
-        let mut anc: Vec<PathBuf> = panel.path.ancestors().map(|a| a.to_path_buf()).collect();
+        let mut anc: Vec<PathBuf> = std::iter::successors(Some(panel.path.clone()), |p|
+            parent_of(p).filter(|parent| !parent.as_os_str().is_empty())
+        ).collect();
         anc.reverse();
         for a in anc {
             let label = a.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root_label(&a));
@@ -3647,7 +3728,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut Pan
     while start + 1 < segs.len() && total(start) > avail {
         start += 1;
     }
-    icons::glyph(&p, Rect::from_center_size(pos2(crumb_r.left() + 20.0, cy), vec2(20.0, 20.0)), Glyph::Desktop, BLUE);
+    icons::glyph(&p, Rect::from_center_size(pos2(crumb_r.left() + 20.0, cy), vec2(20.0, 20.0)), Glyph::Desktop, BLUE());
     let clip = crumb_r.shrink2(vec2(4.0, 0.0));
     let pc = p.with_clip_rect(Rect::from_min_max(clip.min, pos2(crumb_r.right() - 34.0, clip.max.y)));
     let mut sx = crumb_r.left() + icon_w + 8.0;
@@ -3662,7 +3743,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut Pan
         if resp.hovered() {
             pc.rect_filled(gr, rad(6.0), HOVER());
         }
-        let color = if i == last { TEXT() } else if resp.hovered() { BLUE } else { TEXT_SOFT() };
+        let color = if i == last { TEXT() } else if resp.hovered() { BLUE() } else { TEXT_SOFT() };
         pc.galley(pos2(sx, cy - g.size().y / 2.0), g.clone(), color);
         if resp.clicked() && i != last {
             out.actions.push(Action::GoTo(path.clone()));
@@ -3800,10 +3881,10 @@ fn menu_item_icon(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, 
             };
             p.rect_filled(rect, rad(4.0), fill.gamma_multiply(t));
         }
-        let col = if enabled && resp.hovered() && !danger { BLUE } else { text_col };
+        let col = if enabled && resp.hovered() && !danger { BLUE() } else { text_col };
         if let Some(g) = icon {
             let ic = Rect::from_center_size(pos2(rect.left() + MENU_ICON_X + 8.0, rect.center().y), vec2(16.0, 16.0));
-            let icol = if !enabled { GRAY } else if danger { RED } else if resp.hovered() { BLUE } else { TEXT_SOFT() };
+            let icol = if !enabled { GRAY } else if danger { RED } else if resp.hovered() { BLUE() } else { TEXT_SOFT() };
             icons::glyph(p, ic, g, icol);
         }
         let ty = rect.center().y - galley.size().y / 2.0;
@@ -3827,6 +3908,7 @@ fn empty_menu(resp: Response, panel: &mut Panel, out: &mut PaneOut) {
 }
 
 fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bool) {
+    let folder_actions = !panel.lists_roots();
     {
         let mut item = |ui: &mut Ui, g: Glyph, text: &str, key: &str, enabled: bool, a: Action| {
             let key = hotkeys::menu_key(&a, key);
@@ -3836,14 +3918,14 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
                 ui.close();
             }
         };
-        item(ui, Glyph::FolderPlus, tr!("Новая папка", "New folder"), "F7", !is_pc, Action::MkDir);
-        item(ui, Glyph::Document, tr!("Новый файл", "New file"), "F9", !is_pc, Action::NewFile);
+        item(ui, Glyph::FolderPlus, tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
+        item(ui, Glyph::Document, tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
         if cfg!(windows) {
-            item(ui, Glyph::Plus, tr!("Создать", "New"), "›", !is_pc, Action::CreateWindows);
+            item(ui, Glyph::Plus, tr!("Создать", "New"), "›", folder_actions, Action::CreateWindows);
         }
-        item(ui, Glyph::Clipboard, tr!("Вставить", "Paste"), "Ctrl+V", !is_pc, Action::ClipboardPaste);
+        item(ui, Glyph::Clipboard, tr!("Вставить", "Paste"), "Ctrl+V", folder_actions, Action::ClipboardPaste);
         menu_sep(ui);
-        item(ui, Glyph::Drive, tr!("Размеры всех папок", "Sizes of all folders"), "", !is_pc, Action::CalculateAllSizes);
+        item(ui, Glyph::Drive, tr!("Размеры всех папок", "Sizes of all folders"), "", folder_actions, Action::CalculateAllSizes);
         item(ui, Glyph::Close, tr!("Отменить расчёт размеров", "Cancel size calculation"), "", !panel.folder_sizes.pending.is_empty(), Action::CancelSizes);
         menu_sep(ui);
         item(ui, Glyph::Check, tr!("Выделить всё", "Select all"), "Ctrl+A", true, Action::MarkAll);
@@ -3870,7 +3952,10 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
                 }
             }
         });
-        item(ui, Glyph::Search, tr!("Найти файлы…", "Find files…"), "Alt+F7", true, Action::FindFiles);
+        item(ui, Glyph::Search, tr!("Найти файлы…", "Find files…"), "Alt+F7", !is_smb_server(&panel.path), Action::FindFiles);
+        if is_smb_server(&panel.path) {
+            item(ui, Glyph::Folder, tr!("Подключиться к серверу…", "Connect to server…"), "Ctrl+K", true, Action::Connect);
+        }
         item(ui, Glyph::Refresh, tr!("Обновить", "Refresh"), "Ctrl+R", true, Action::Refresh);
         item(ui, Glyph::Eye, if panel.show_hidden { tr!("Не показывать скрытые", "Don’t show hidden") } else { tr!("Показывать скрытые", "Show hidden") }, "F11", true, Action::ToggleHidden);
         menu_sep(ui);
@@ -3882,8 +3967,8 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
         }
         if cfg!(windows) {
             menu_sep(ui);
-            item(ui, Glyph::Windows, tr!("Показать меню Windows", "Show Windows menu"), "", !is_pc, Action::FolderWindowsMenu);
-            item(ui, Glyph::Info, tr!("Свойства папки", "Folder properties"), "", !is_pc, Action::FolderProperties);
+            item(ui, Glyph::Windows, tr!("Показать меню Windows", "Show Windows menu"), "", folder_actions, Action::FolderWindowsMenu);
+            item(ui, Glyph::Info, tr!("Свойства папки", "Folder properties"), "", folder_actions, Action::FolderProperties);
         }
     }
 }
@@ -3891,7 +3976,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
 /// Whether `path` is the drive (or device) `root` or lies on it.
 fn on_drive(path: &Path, root: &Path) -> bool {
     if is_remote(root) {
-        quokka_domain::remote::starts_with(path, root)
+        monkey_commander_domain::remote::starts_with(path, root)
     } else {
         path.starts_with(root)
     }
@@ -3901,7 +3986,7 @@ fn on_drive(path: &Path, root: &Path) -> bool {
 /// parsing name, everything else is its own.
 fn shell_name(path: &Path) -> PathBuf {
     if is_device(path) {
-        if let Some(p) = quokka_infra::mtp::shell_path(path) {
+        if let Some(p) = monkey_commander_infra::mtp::shell_path(path) {
             return p;
         }
     }
@@ -3922,7 +4007,7 @@ fn drive_kind_name(kind: DriveKind) -> &'static str {
 
 /// Colour of a drive usage bar: blue, orange from 85 %, red from 95 % (as Explorer).
 fn usage_color(frac: f32) -> Color32 {
-    if frac >= 0.95 { RED } else if frac >= 0.85 { ORANGE } else { BLUE }
+    if frac >= 0.95 { RED } else if frac >= 0.85 { ORANGE } else { BLUE() }
 }
 
 /// Tooltip of a drive: name, a usage bar and used / free / total.
@@ -3942,13 +4027,13 @@ fn drive_tooltip(ui: &mut Ui, title: &str, info: Option<&DriveInfo>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(format_size(used)).font(semibold(12.0)).color(RED)).on_hover_text(tr!("Занято", "Used"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format_size(free)).font(semibold(12.0)).color(BLUE)).on_hover_text(tr!("Свободно", "Free"));
+            ui.label(RichText::new(format_size(free)).font(semibold(12.0)).color(BLUE())).on_hover_text(tr!("Свободно", "Free"));
         });
     });
     let (r, _) = ui.allocate_exact_size(vec2(W, 8.0), Sense::hover());
     let p = ui.painter();
     let round = rad(r.height() / 2.0);
-    p.rect_filled(r, round, BLUE);
+    p.rect_filled(r, round, BLUE());
     if frac > 0.0 {
         let split = r.left() + (r.width() * frac).max(round);
         let used_r = Rect::from_min_max(r.min, pos2(split.min(r.right()), r.bottom()));
@@ -4127,15 +4212,15 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
         let resp = ui.interact(cr, Id::unique(("head", idx, k)), Sense::click());
         if k > 0 {
             let col = id.checked_sub(1);
-            let (h, c) = if col.is_some_and(grip_hot) { (13.0, BLUE) } else { (9.0, BORDER()) };
-            p.line_segment([pos2(x0, head.center().y - h), pos2(x0, head.center().y + h)], Stroke::new(if c == BLUE { 2.0 } else { 1.0 }, c));
+            let (h, c) = if col.is_some_and(grip_hot) { (13.0, BLUE()) } else { (9.0, BORDER()) };
+            p.line_segment([pos2(x0, head.center().y - h), pos2(x0, head.center().y + h)], Stroke::new(if c == BLUE() { 2.0 } else { 1.0 }, c));
         }
         let tx = if k == 0 { x0 + 11.0 } else { x0 + 12.0 };
         let hp = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(pos2(x0, head.top()), pos2(x1, head.bottom()))));
         let sorted = panel.sort == key;
         let available = (x1 - tx - 8.0 - if sorted { 18.0 } else { 0.0 }).max(0.0);
         let shown = elide_with_suffix(&hp, label, &regular(11.5), available, "...");
-        hp.text(pos2(tx, head.center().y), Align2::LEFT_CENTER, &shown, regular(11.5), if resp.hovered() { BLUE } else { TEXT_SOFT() });
+        hp.text(pos2(tx, head.center().y), Align2::LEFT_CENTER, &shown, regular(11.5), if resp.hovered() { BLUE() } else { TEXT_SOFT() });
         if shown != label { resp.clone().on_hover_text(label); }
         if sorted {
             sort_arrow(&hp, pos2(x1 - 12.0, head.center().y), panel.asc);
@@ -4147,14 +4232,19 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
     }
 
     let rows_r = Rect::from_min_max(pos2(rect.left(), head.bottom() + 4.0), rect.max);
-    out.zone.folder = if panel.results.is_some() { None } else { Some(panel.path.clone()).filter(|p| !p.as_os_str().is_empty()) };
+    let browsing_shares = is_smb_server(&panel.path);
+    out.zone.folder = (panel.results.is_none() && !panel.lists_roots()).then(|| panel.path.clone());
     let n = panel.visible.len();
-    if n == 0 || panel.error.is_some() {
+    let empty_server = browsing_shares && panel.dirs == 0 && panel.files == 0;
+    if n == 0 || panel.error.is_some() || empty_server {
         let msg = match &panel.error {
+            Some(e) if browsing_shares => trf!("Не удалось получить список общих папок: {e}. Ctrl+K — подключиться с другой учётной записью.",
+                "Could not list shares: {e}. Press Ctrl+K to connect with credentials."),
             Some(e) => trf!("Не удалось прочитать папку: {e}", "Failed to read the folder: {e}"),
             None if panel.is_loading() => tr!("Загрузка…", "Loading…").into(),
             None if panel.filter_error.is_some() => panel.filter_error.clone().unwrap_or_default(),
             None if !panel.filter.is_empty() => tr!("Ничего не найдено", "Nothing found").into(),
+            None if browsing_shares => tr!("Нет видимых общих папок", "No visible shared folders").into(),
             None => tr!("Папка пуста", "Folder is empty").into(),
         };
         p.text(
@@ -4239,7 +4329,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                 for i in range {
                     let e = panel.all[panel.visible[i]].clone();
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click_and_drag());
-                    if e.is_dir {
+                    if e.is_dir && !is_smb_server(&e.path) {
                         out.zone.rows.push((rect.intersect(rows_r).intersect(ui.clip_rect()), e.path.clone()));
                     }
                     let pr = ui.painter();
@@ -4261,9 +4351,9 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                     });
                     if let Some(age) = open_age {
                         let pulse = (1.0 - age / OPEN_FEEDBACK_SECS as f32).powi(2);
-                        pr.rect_filled(bg, rad(6.0), BLUE.gamma_multiply(0.16 * pulse));
+                        pr.rect_filled(bg, rad(6.0), BLUE().gamma_multiply(0.16 * pulse));
                         let stripe = Rect::from_min_size(bg.min + vec2(2.0, 4.0), vec2(3.0, bg.height() - 8.0));
-                        pr.rect_filled(stripe, rad(2.0), BLUE.gamma_multiply(open_fade));
+                        pr.rect_filled(stripe, rad(2.0), BLUE().gamma_multiply(open_fade));
                     }
                     if !is_cur {
                         pr.line_segment(
@@ -4298,10 +4388,10 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                             let angle = age * 8.0 + step as f32 / 20.0 * std::f32::consts::PI * 1.5;
                             center + vec2(angle.cos(), angle.sin()) * radius
                         }).collect();
-                        status.add(egui::Shape::line(points, Stroke::new(1.7, BLUE.gamma_multiply(open_fade))));
+                        status.add(egui::Shape::line(points, Stroke::new(1.7, BLUE().gamma_multiply(open_fade))));
                         if show_open_status {
                             status.text(pos2(center.x + 11.0, cy), Align2::LEFT_CENTER,
-                                tr!("Открывается…", "Opening…"), regular(11.0), BLUE.gamma_multiply(open_fade));
+                                tr!("Открывается…", "Opening…"), regular(11.0), BLUE().gamma_multiply(open_fade));
                         }
                     }
                     let name_color = if is_marked {
@@ -4311,7 +4401,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                     } else {
                         TEXT()
                     };
-                    let label = if e.is_drive { trf!("Локальный диск ({})", "Local Disk ({})", e.name) } else { e.name.clone() };
+                    let label = if e.is_drive && !browsing_shares { trf!("Локальный диск ({})", "Local Disk ({})", e.name) } else { e.name.clone() };
                     let name_font = if is_marked { semibold(12.0) } else { regular(12.0) };
                     let name_x = cols.name.0 + 36.0;
                     let shown = elide_right(pr, &label, &name_font, name_clip.right() - name_x);
@@ -4346,7 +4436,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                         pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom()))))
                             .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, t, regular(11.5), TEXT_SOFT());
                     }
-                    let size_txt = if e.is_parent {
+                    let size_txt = if e.is_parent || browsing_shares {
                         String::new()
                     } else if e.is_dir && !e.is_drive {
                         if panel.folder_sizes.pending.contains(&e.path) {
@@ -4449,11 +4539,15 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                         if !panel.folder_sizes.pending.is_empty() {
                             items.push((tr!("Отменить расчёт размеров", "Cancel size calculation"), Glyph::Close, Action::CancelSizes));
                         }
-                        if cfg!(windows) && !is_remote(&panel.path) && quokka_infra::archive::location(&panel.path).is_none() {
+                        if cfg!(windows) && !is_remote(&panel.path) && monkey_commander_infra::archive::location(&panel.path).is_none() {
                             items.push((tr!("Показать меню Windows", "Show Windows menu"), Glyph::Windows, Action::WindowsMenu));
                         }
                         if cfg!(windows) {
                             items.push((tr!("Свойства	Ctrl+Alt+Enter", "Properties	Ctrl+Alt+Enter"), Glyph::Info, Action::Properties));
+                        }
+                        if browsing_shares {
+                            items.retain(|(_, _, action)| matches!(action, Action::Open | Action::AddFavorite)
+                                || (*action == Action::Properties && !e.is_parent));
                         }
                         // a long menu in a small window scrolls instead of being cut off
                         menu_scroll(ui, |ui| for (label, g, a) in items {
@@ -4481,7 +4575,8 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
     if let Some((y0, y1)) = band {
         let r = Rect::from_min_max(pos2(rows_r.left() + 2.0, y0.min(y1)), pos2(rows_r.right() - 2.0, y0.max(y1)));
         let p = ui.painter().with_clip_rect(rows_r.intersect(ui.clip_rect()));
-        p.rect(r, rad(6.0), Color32::from_rgba_unmultiplied(22, 119, 255, 28), Stroke::new(1.0, Color32::from_rgba_unmultiplied(22, 119, 255, 140)), eframe::egui::StrokeKind::Middle);
+        let accent = BLUE();
+        p.rect(r, rad(6.0), accent.gamma_multiply(28.0 / 255.0), Stroke::new(1.0, accent.gamma_multiply(140.0 / 255.0)), eframe::egui::StrokeKind::Middle);
     }
 }
 
@@ -4510,14 +4605,14 @@ fn footer(ui: &mut Ui, panel: &Panel, rect: Rect) {
     }
     let _ = x;
     let mut rx = rect.right() - 16.0;
-    if !panel.is_pc() {
+    if !panel.lists_roots() {
         let r = p.text(pos2(rx, cy), Align2::RIGHT_CENTER, trf!("Всего {}", "Total {}", format_size(panel.bytes)), regular(14.0), TEXT_SOFT());
         rx = r.left() - 12.0;
         if let Some((total, free)) = panel.disk {
             p.line_segment([pos2(rx, cy - 9.0), pos2(rx, cy + 9.0)], Stroke::new(1.0, BORDER()));
             let used = 1.0 - free as f32 / total.max(1) as f32;
             let br = Rect::from_min_size(pos2(rx - 12.0 - 60.0, cy - 3.0), vec2(60.0, 6.0));
-            icons::bar(&p, br, used, if used > 0.9 { RED } else { BLUE });
+            icons::bar(&p, br, used, if used > 0.9 { RED } else { BLUE() });
             p.text(pos2(br.left() - 8.0, cy), Align2::RIGHT_CENTER, trf!("Свободно {}", "{} free", format_size(free)), regular(14.0), TEXT_SOFT());
         }
     }
@@ -4538,7 +4633,7 @@ fn side_btn(ui: &mut Ui, look: Look, active: bool, label: Option<&str>, width: f
     } else if resp.hovered() {
         p.rect_filled(r, rad(10.0), HOVER());
     }
-    let color = if active { BLUE } else { SLATE() };
+    let color = if active { BLUE() } else { SLATE() };
     match label {
         Some(text) => {
             let ir = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(22.0, 22.0));
@@ -4548,7 +4643,7 @@ fn side_btn(ui: &mut Ui, look: Look, active: bool, label: Option<&str>, width: f
                 Align2::LEFT_CENTER,
                 text,
                 if active { semibold(14.0) } else { regular(14.0) },
-                if active { BLUE } else { TEXT() },
+                if active { BLUE() } else { TEXT() },
             );
         }
         None => draw_look(p, r.shrink(11.0), look, color),
@@ -4568,11 +4663,11 @@ fn icon_picker(ui: &mut Ui, current: &mut Glyph, tint: Option<Color32>, selected
                 let on = selected && *current == *g;
                 let p = ui.painter();
                 if on {
-                    p.rect(r, rad(8.0), CARD(), Stroke::new(1.5, BLUE), eframe::egui::StrokeKind::Middle);
+                    p.rect(r, rad(8.0), CARD(), Stroke::new(1.5, BLUE()), eframe::egui::StrokeKind::Middle);
                 } else if resp.hovered() {
                     p.rect_filled(r, rad(8.0), CARD());
                 }
-                icons::glyph(p, r.shrink(8.0), *g, tint.unwrap_or(if on { BLUE } else { SLATE() }));
+                icons::glyph(p, r.shrink(8.0), *g, tint.unwrap_or(if on { BLUE() } else { SLATE() }));
                 if resp.clicked() {
                     *current = *g;
                     clicked = true;
@@ -4610,7 +4705,7 @@ fn resource_grid(ui: &mut Ui, cache: &mut IconCache, ctx: &egui::Context, ed: &m
                 let on = chosen.as_ref().is_some_and(|(f, n)| *n == i as i32 && f == &ed.lib);
                 let p = ui.painter();
                 if on {
-                    p.rect(r, rad(8.0), CARD(), Stroke::new(1.5, BLUE), eframe::egui::StrokeKind::Middle);
+                    p.rect(r, rad(8.0), CARD(), Stroke::new(1.5, BLUE()), eframe::egui::StrokeKind::Middle);
                 } else if resp.hovered() {
                     p.rect_filled(r, rad(8.0), CARD());
                 }
@@ -4640,7 +4735,7 @@ fn resource_grid(ui: &mut Ui, cache: &mut IconCache, ctx: &egui::Context, ed: &m
 
 /// Small rounded toggle button.
 fn pill(ui: &mut Ui, text: &str, on: bool) -> Response {
-    let (fill, fg, stroke) = if on { (BLUE_SOFT(), BLUE, Stroke::new(1.0, BLUE)) } else { (INPUT_BG(), TEXT(), Stroke::new(1.0, BORDER())) };
+    let (fill, fg, stroke) = if on { (BLUE_SOFT(), BLUE(), Stroke::new(1.0, BLUE())) } else { (INPUT_BG(), TEXT(), Stroke::new(1.0, BORDER())) };
     let pad = ui.spacing().button_padding;
     paint_btn(ui, text, regular(13.5), fill, fg, stroke, rad(16.0), vec2(0.0, 30.0), pad)
 }
@@ -4675,7 +4770,7 @@ fn settings_nav(ui: &mut Ui, group: &mut SettingsGroup, visible: &[SettingsGroup
         } else if resp.hovered() {
             p.rect_filled(r, rad(5.0), TRACK());
         }
-        icons::glyph(p, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(16.0, 16.0)), glyph, if on { BLUE } else { SLATE() });
+        icons::glyph(p, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(16.0, 16.0)), glyph, if on { BLUE() } else { SLATE() });
         p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, name, regular(13.5), TEXT());
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
         if resp.clicked() {
@@ -4702,7 +4797,7 @@ fn appearance_page(ui: &mut Ui, look: &mut theme::Appearance) {
             });
     });
     ui.spacing_mut().item_spacing.y = 2.0;
-    jb_comment(ui, 0.0, tr!("Montserrat встроен в Quokka; остальные шрифты берутся из Windows и показываются, только если установлены.", "Montserrat is built into Quokka; the other fonts come from Windows and are listed only when installed."));
+    jb_comment(ui, 0.0, tr!("Montserrat встроен в Monkey Commander; остальные шрифты берутся из Windows и показываются, только если установлены.", "Montserrat is built into Monkey Commander; the other fonts come from Windows and are listed only when installed."));
     ui.spacing_mut().item_spacing.y = 6.0;
 
     jb_group(ui, tr!("Скругление углов", "Corner rounding"));
@@ -4720,14 +4815,67 @@ fn appearance_page(ui: &mut Ui, look: &mut theme::Appearance) {
 
     jb_group(ui, tr!("Тема", "Theme"));
     ui.horizontal(|ui| {
-        for (mode, name) in [(theme::ThemeMode::Light, tr!("Светлая", "Light")), (theme::ThemeMode::Dark, tr!("Тёмная", "Dark"))] {
-            ui.radio_value(&mut look.theme, mode, RichText::new(name).size(13.5).color(TEXT()));
-            ui.add_space(12.0);
-        }
+        ui.label(RichText::new(tr!("Тема оформления:", "Colour theme:")).size(13.5).color(TEXT()));
+        ui.add_space(8.0);
+        let dark = look.theme == theme::ThemeMode::Dark;
+        egui::ComboBox::from_id_salt("settings-theme")
+            .selected_text(theme_name(dark, look.preset()))
+            .width(240.0)
+            .height(560.0)
+            .show_ui(ui, |ui| {
+                for (dark, title) in [(false, tr!("Светлые", "Light")), (true, tr!("Тёмные", "Dark"))] {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(title).font(semibold(12.0)).color(MUTED()));
+                    for preset in theme::ColorPreset::ALL {
+                        let on = (look.theme == theme::ThemeMode::Dark) == dark && look.preset() == preset;
+                        if theme_item(ui, dark, preset, on).clicked() {
+                            if dark {
+                                look.theme = theme::ThemeMode::Dark;
+                                look.dark_preset = preset;
+                            } else {
+                                look.theme = theme::ThemeMode::Light;
+                                look.light_preset = preset;
+                            }
+                        }
+                    }
+                }
+            });
+        let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+        theme_swatch(ui.painter(), r, dark, look.preset());
     });
     ui.spacing_mut().item_spacing.y = 2.0;
-    jb_comment(ui, 0.0, tr!("Применяется сразу ко всем окнам Quokka.", "Applied immediately to all Quokka windows."));
+    jb_comment(ui, 0.0, tr!("Светлый или тёмный вариант с акцентным цветом и оттенком фона. Применяется сразу ко всем окнам Monkey Commander.", "A light or dark variant with its accent colour and background tint. Applied immediately to all Monkey Commander windows."));
     ui.spacing_mut().item_spacing.y = 6.0;
+}
+
+/// «Светлая · Океан» — name of a theme in the theme list.
+fn theme_name(dark: bool, preset: theme::ColorPreset) -> String {
+    let mode = if dark { tr!("Тёмная", "Dark") } else { tr!("Светлая", "Light") };
+    format!("{mode} · {}", preset.name())
+}
+
+/// Small preview of a theme: its background with the accent dot.
+fn theme_swatch(p: &egui::Painter, r: Rect, dark: bool, preset: theme::ColorPreset) {
+    let accent = preset.accent(dark);
+    let base = preset.background(dark);
+    p.rect(r, rad(5.0), base, Stroke::new(1.0, mix(base, accent, 0.45)), egui::StrokeKind::Inside);
+    p.circle_filled(r.center(), r.width() * 0.25, accent);
+}
+
+/// One row of the theme list: swatch and name, highlighted when chosen.
+fn theme_item(ui: &mut Ui, dark: bool, preset: theme::ColorPreset, on: bool) -> Response {
+    let name = theme_name(dark, preset);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(220.0), 28.0), Sense::click());
+    let p = ui.painter();
+    if on {
+        p.rect_filled(r, rad(6.0), SEL_ACTIVE());
+    } else if resp.hovered() {
+        p.rect_filled(r, rad(6.0), HOVER());
+    }
+    theme_swatch(p, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(18.0, 18.0)), dark, preset);
+    p.text(pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, &name, regular(13.5), TEXT());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, on, &name));
+    resp
 }
 
 /// Lay out `add` inside an area the caller has already allocated. Unlike `allocate_new_ui`
@@ -4777,7 +4925,7 @@ fn jb_option(ui: &mut Ui, value: &mut bool, label: &str, hint: &str, query: &str
 /// Compact dialog button: blue primary or bordered secondary.
 fn jb_btn(ui: &mut Ui, text: &str, primary: bool) -> Response {
     let (fill, fg, stroke) = if primary {
-        (BLUE, Color32::WHITE, Stroke::NONE)
+        (BLUE(), Color32::WHITE, Stroke::NONE)
     } else {
         (CARD(), TEXT(), Stroke::new(1.0, FIELD_BORDER()))
     };
@@ -4794,6 +4942,7 @@ fn sized_btn(ui: &mut Ui, text: &str, fill: Color32, fg: Color32, stroke: Stroke
 /// reacts to the pointer: a tint on hover, a stronger one while pressed.
 #[allow(clippy::too_many_arguments)]
 fn paint_btn(ui: &mut Ui, text: &str, font: egui::FontId, fill: Color32, fg: Color32, stroke: Stroke, radius: f32, min: egui::Vec2, pad: egui::Vec2) -> Response {
+    let fg = if fill == BLUE() && fg == Color32::WHITE { theme::on_accent(fill) } else { fg };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, fg);
     let size = (galley.size() + pad * 2.0).max(min);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -4808,7 +4957,7 @@ fn paint_btn(ui: &mut Ui, text: &str, font: egui::FontId, fill: Color32, fg: Col
             p.rect_filled(r, radius, tint.gamma_multiply(t));
         }
         if resp.has_focus() {
-            p.rect_stroke(r.expand(2.0), radius + 2.0, Stroke::new(1.5, BLUE), eframe::egui::StrokeKind::Inside);
+            p.rect_stroke(r.expand(2.0), radius + 2.0, Stroke::new(1.5, BLUE()), eframe::egui::StrokeKind::Inside);
         }
         p.galley(r.center() - galley.size() / 2.0, galley, fg);
     }
@@ -4828,12 +4977,12 @@ fn jb_tool(ui: &mut Ui, g: Glyph, enabled: bool, tip: &str) -> Response {
 /// Option toggle that lives inside a search field («Aa», «W», «.*»).
 fn field_toggle(ui: &mut Ui, label: &str, on: bool, tip: &str) -> Response {
     let font = if label == ".*" { mono(13.0) } else { semibold(12.0) };
-    let col = if on { BLUE } else { TEXT_SOFT() };
+    let col = if on { BLUE() } else { TEXT_SOFT() };
     let g = ui.painter().layout_no_wrap(label.to_string(), font, col);
     let (r, resp) = ui.allocate_exact_size(vec2((g.size().x + 10.0).max(24.0), 22.0), Sense::click());
     let p = ui.painter();
     if on {
-        p.rect(r, rad(4.0), BLUE_SOFT(), Stroke::new(1.0, BLUE), eframe::egui::StrokeKind::Middle);
+        p.rect(r, rad(4.0), BLUE_SOFT(), Stroke::new(1.0, BLUE()), eframe::egui::StrokeKind::Middle);
     } else if resp.hovered() {
         p.rect_filled(r, rad(4.0), TRACK());
     }
@@ -4860,7 +5009,7 @@ fn jb_field(
     let enabled = ui.is_enabled();
     let out = egui::Frame::NONE
         .fill(CARD())
-        .stroke(if focused { Stroke::new(1.5, BLUE) } else { Stroke::new(1.0, FIELD_BORDER()) })
+        .stroke(if focused { Stroke::new(1.5, BLUE()) } else { Stroke::new(1.0, FIELD_BORDER()) })
         .corner_radius(rad(5.0))
         .inner_margin(Margin { left: 8, right: 6, top: 3, bottom: 3 })
         .show(ui, |ui| {
@@ -4874,7 +5023,7 @@ fn jb_field(
                     ui.painter().rect_filled(r, rad(4.0), TRACK());
                 }
                 let gr = Rect::from_center_size(pos2(r.left() + 11.0, r.center().y), vec2(15.0, 15.0));
-                icons::glyph(ui.painter(), gr, glyph, if focused { BLUE } else { SLATE() });
+                icons::glyph(ui.painter(), gr, glyph, if focused { BLUE() } else { SLATE() });
                 if has_hist {
                     let cr = Rect::from_center_size(pos2(r.right() - 6.0, r.center().y + 1.0), vec2(9.0, 9.0));
                     icons::glyph(ui.painter(), cr, Glyph::ChevronDown, SLATE());
@@ -4930,11 +5079,11 @@ fn segmented(ui: &mut Ui, items: &[&str], sel: usize) -> Option<usize> {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (i, it) in items.iter().enumerate() {
                 let on = i == sel;
-                let col = if on { BLUE } else { TEXT() };
+                let col = if on { BLUE() } else { TEXT() };
                 let g = ui.painter().layout_no_wrap(it.to_string(), regular(13.0), col);
                 let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 24.0), Sense::click());
                 if on {
-                    ui.painter().rect(r, rad(4.0), BLUE_SOFT(), Stroke::new(1.0, BLUE.gamma_multiply(0.5)), eframe::egui::StrokeKind::Middle);
+                    ui.painter().rect(r, rad(4.0), BLUE_SOFT(), Stroke::new(1.0, BLUE().gamma_multiply(0.5)), eframe::egui::StrokeKind::Middle);
                 } else if resp.hovered() {
                     ui.painter().rect_filled(r, rad(4.0), TRACK());
                 }
@@ -4995,10 +5144,10 @@ fn elide_with_suffix(p: &egui::Painter, s: &str, font: &egui::FontId, max_w: f32
 }
 
 fn kbd(ui: &mut Ui, k: &str) {
-    let g = ui.painter().layout_no_wrap(k.to_string(), semibold(12.5), BLUE);
+    let g = ui.painter().layout_no_wrap(k.to_string(), semibold(12.5), BLUE());
     let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 24.0), Sense::hover());
     ui.painter().rect_filled(r, rad(6.0), BLUE_SOFT());
-    ui.painter().galley(r.center() - g.size() / 2.0, g, BLUE);
+    ui.painter().galley(r.center() - g.size() / 2.0, g, BLUE());
 }
 
 fn btn(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) -> Response {
@@ -5050,7 +5199,7 @@ fn file_stem_of(p: &std::path::Path) -> String {
 
 fn kind_look(k: OpKind) -> (Glyph, Color32) {
     match k {
-        OpKind::Copy => (Glyph::Copy, BLUE),
+        OpKind::Copy => (Glyph::Copy, BLUE()),
         OpKind::Move => (Glyph::ArrowRight, GREEN),
         OpKind::Delete => (Glyph::Trash, RED),
         OpKind::Archive => (Glyph::Archive, ORANGE),
@@ -5136,7 +5285,7 @@ fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, ops
                     if icon_btn(ui, Glyph::Close, MUTED(), tr!("Убрать из списка", "Remove from list")).clicked() {
                         ops.push(QueueOp::Remove(t.id));
                     }
-                    if icon_btn(ui, Glyph::Refresh, BLUE, tr!("Повторить", "Retry")).clicked() {
+                    if icon_btn(ui, Glyph::Refresh, BLUE(), tr!("Повторить", "Retry")).clicked() {
                         ops.push(QueueOp::Retry(t.id));
                     }
                 }
@@ -5164,7 +5313,7 @@ fn queue_full(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
                 ops.push(QueueOp::Close);
             }
             if q.paused || pending > 0 {
-                let (label, fg) = if q.paused { (tr!("Продолжить", "Resume"), BLUE) } else { (tr!("Пауза", "Pause"), TEXT_SOFT()) };
+                let (label, fg) = if q.paused { (tr!("Продолжить", "Resume"), BLUE()) } else { (tr!("Пауза", "Pause"), TEXT_SOFT()) };
                 if small_btn(ui, label, fg).on_hover_text(tr!("Текущая операция доработает, следующие не начнутся", "The current operation will finish, the next ones won’t start")).clicked() {
                     ops.push(QueueOp::Pause);
                 }
@@ -5210,7 +5359,7 @@ fn queue_compact(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
         };
         ui.label(RichText::new(note).size(12.0).color(MUTED()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if small_btn(ui, tr!("Вся очередь", "Whole queue"), BLUE).on_hover_text("Ctrl+J").clicked() {
+            if small_btn(ui, tr!("Вся очередь", "Whole queue"), BLUE()).on_hover_text("Ctrl+J").clicked() {
                 ops.push(QueueOp::Open);
             }
         });
@@ -5366,7 +5515,7 @@ fn load_editor(path: PathBuf) -> Modal {
     const LIMIT: u64 = 4 * 1024 * 1024;
     let too_big = || Modal::Message { title: tr!("Файл слишком большой", "File is too large").into(), text: tr!("Встроенный редактор открывает файлы до 4 МБ.", "The built-in editor opens files up to 4 MB.").into() };
     let read = if is_remote(&path) {
-        match quokka_infra::xfer::read_limited(&path, LIMIT as usize + 1) {
+        match monkey_commander_infra::xfer::read_limited(&path, LIMIT as usize + 1) {
             Ok((_, total)) if total > LIMIT => return too_big(),
             r => r.map(|(data, _)| data),
         }
@@ -5453,7 +5602,7 @@ mod clipboard_tests {
 
     #[test]
     fn paste_targets_current_folder_and_keeps_sources_until_execution() {
-        let root = std::env::temp_dir().join(format!("quokka-clipboard-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("monkey-commander-clipboard-{}", std::process::id()));
         fs::create_dir_all(root.join("source/папка/child")).unwrap();
         fs::create_dir_all(root.join("dest")).unwrap();
         let source = root.join("source/файл.txt");
@@ -5491,6 +5640,56 @@ mod clipboard_tests {
         assert_eq!(fs::read_to_string(root.join("dest/файл.txt")).unwrap(), "данные");
         assert_eq!(fs::read_to_string(root.join("moved/файл.txt")).unwrap(), "данные");
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod appearance_tests {
+    use super::*;
+    use theme::{ColorPreset, ThemeMode};
+
+    #[test]
+    fn selecting_a_theme_swatch_changes_mode_and_keeps_the_other_preset() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(semibold(12.0).family, fonts.families[&egui::FontFamily::Proportional].clone());
+        ctx.set_fonts(fonts);
+        let mut look = theme::Appearance {
+            theme: ThemeMode::Dark, dark_preset: ColorPreset::Nordic, ..Default::default()
+        };
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 1000.0))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| appearance_page(ui, &mut look));
+            out.textures_delta.clear();
+            out.shapes
+        };
+        let label_center = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+            shapes.iter().find_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape && t.galley.job.text == text {
+                    let r = Rect::from_min_size(t.pos, t.galley.size());
+                    return s.clip_rect.contains_rect(r).then_some(r.center());
+                }
+                None
+            }).unwrap_or_else(|| panic!("Expected visible theme label {text}"))
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+        };
+        frame(vec![]);
+        let menu = label_center(&frame(vec![]), &theme_name(true, ColorPreset::Nordic));
+        frame(vec![egui::Event::PointerMoved(menu), button(menu, true)]);
+        frame(vec![button(menu, false)]);
+        frame(vec![]);
+        let ocean = label_center(&frame(vec![]), &theme_name(false, ColorPreset::Ocean));
+        frame(vec![egui::Event::PointerMoved(ocean), button(ocean, true)]);
+        frame(vec![button(ocean, false)]);
+        assert_eq!(look.theme, ThemeMode::Light);
+        assert_eq!(look.light_preset, ColorPreset::Ocean);
+        assert_eq!(look.dark_preset, ColorPreset::Nordic);
     }
 }
 
@@ -5684,7 +5883,7 @@ mod column_tests {
     fn overflowing_columns_stay_within_table_viewport() {
         let ctx = egui::Context::default();
         theme::apply(&ctx, &theme::Appearance::default());
-        let services = Services { fs: Arc::new(quokka_infra::stdfs::StdFs), watcher: None, waker: Waker::noop() };
+        let services = Services { fs: Arc::new(monkey_commander_infra::stdfs::StdFs), watcher: None, waker: Waker::noop() };
         let mut panel = Panel::new(std::env::current_dir().unwrap(), false, services);
         panel.wait_loaded();
         let mut widths = config::DEFAULT_COL_WIDTHS;

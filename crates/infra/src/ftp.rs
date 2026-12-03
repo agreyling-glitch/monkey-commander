@@ -4,8 +4,8 @@
 //! own SChannel (native-tls), with the usual certificate checks.
 
 use crate::net::{child_path as child, not_connected, ConnectError, Login, RemoteWriter, Stat};
-use quokka_domain::remote::{Protocol, Site};
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::remote::{Protocol, Site};
+use monkey_commander_domain::{tr, trf};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::ToSocketAddrs;

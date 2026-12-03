@@ -1,5 +1,5 @@
 //! Native file clipboard, shared with Windows Explorer (CF_HDROP).
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use std::path::PathBuf;
 
 #[derive(Debug, PartialEq)]

@@ -53,7 +53,7 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Kind of the drive at `root` ("E:\"). Cheap: does not touch the media.
 pub fn kind(root: &Path) -> DriveKind {
-    if quokka_domain::remote::is_device(root) {
+    if monkey_commander_domain::remote::is_device(root) {
         return DriveKind::Device;
     }
     #[cfg(windows)]
@@ -111,8 +111,8 @@ pub fn label(root: &Path) -> String {
 
 /// Everything about one drive. Blocking (see [`label`]).
 pub fn info(root: &Path) -> DriveInfo {
-    if quokka_domain::remote::is_device(root) {
-        return DriveInfo { kind: DriveKind::Device, label: quokka_domain::paths::root_label(root), space: crate::mtp::space(root) };
+    if monkey_commander_domain::remote::is_device(root) {
+        return DriveInfo { kind: DriveKind::Device, label: monkey_commander_domain::paths::root_label(root), space: crate::mtp::space(root) };
     }
     let space = match (fs2::total_space(root), fs2::available_space(root)) {
         (Ok(t), Ok(f)) => Some((t, f)),

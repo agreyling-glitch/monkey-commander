@@ -6,7 +6,7 @@
 //! * `C:\…\shell32.dll,4`  — icon #4 from a resource file (exe, dll, ico, cpl, …)
 //! * `C:\…\picture.png`    — an image file
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use std::path::{Path, PathBuf};
 
 pub const SHELL: &str = "shell";

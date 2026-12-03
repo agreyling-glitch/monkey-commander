@@ -1,7 +1,7 @@
 //! A real FTP server for tests (libunftp serving a local folder; any user and
 //! password are accepted).
 
-use quokka_domain::remote::{Protocol, Site};
+use monkey_commander_domain::remote::{Protocol, Site};
 use std::path::PathBuf;
 
 /// Start a server for `root` on a free local port; returns the port.
@@ -9,7 +9,7 @@ pub fn start(root: PathBuf) -> u16 {
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let rt = crate::sftp::test_runtime();
     let server = libunftp::ServerBuilder::new(Box::new(move || unftp_sbe_fs::Filesystem::new(root.clone()).unwrap()))
-        .greeting("quokka test")
+        .greeting("monkey-commander test")
         .build()
         .unwrap();
     rt.spawn(async move {
@@ -27,7 +27,7 @@ pub fn start(root: PathBuf) -> u16 {
 
 /// A served temp folder (with `home/`) and a logged-in FTP site whose root is it.
 pub fn served(tag: &str) -> (PathBuf, Site) {
-    let root = std::env::temp_dir().join(format!("quokka-ftp-{tag}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("monkey-commander-ftp-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(root.join("home")).unwrap();
     let port = start(root.clone());
@@ -38,13 +38,13 @@ pub fn served(tag: &str) -> (PathBuf, Site) {
     (root, site)
 }
 
-/// Not a real test: serves a folder over FTP for trying Quokka by hand (any user
-/// and password). `set QUOKKA_FTP_ROOT=C:\some\folder` then
-/// `cargo test -p quokka-infra serve_ftp_by_hand -- --ignored --nocapture`.
+/// Not a real test: serves a folder over FTP for trying Monkey Commander by hand (any user
+/// and password). `set MONKEY_COMMANDER_FTP_ROOT=C:\some\folder` then
+/// `cargo test -p monkey-commander-infra serve_ftp_by_hand -- --ignored --nocapture`.
 #[test]
 #[ignore]
 fn serve_ftp_by_hand() {
-    let root = std::env::var_os("QUOKKA_FTP_ROOT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("quokka-ftp-manual"));
+    let root = std::env::var_os("MONKEY_COMMANDER_FTP_ROOT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("monkey-commander-ftp-manual"));
     std::fs::create_dir_all(&root).unwrap();
     let port = start(root.clone());
     println!("FTP server for {} at ftp://tester@127.0.0.1:{port}  (any password)", root.display());

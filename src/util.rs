@@ -2,8 +2,8 @@
 
 use crate::theme::*;
 use eframe::egui::Color32;
-pub use quokka_domain::format::{format_size, format_time, items_text};
-pub use quokka_domain::FileKind;
+pub use monkey_commander_domain::format::{format_size, format_time, items_text};
+pub use monkey_commander_domain::FileKind;
 
 /// Colour of a file kind in icons and labels.
 pub trait KindColor {
@@ -14,7 +14,7 @@ impl KindColor for FileKind {
     fn color(self) -> Color32 {
         match self {
             FileKind::Folder => YELLOW,
-            FileKind::Document => BLUE,
+            FileKind::Document => BLUE(),
             FileKind::Image => TEAL,
             FileKind::Video => PURPLE,
             FileKind::Audio => ORANGE,

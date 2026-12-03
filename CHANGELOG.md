@@ -1,14 +1,59 @@
 # Changelog
 
+Monkey Commander enhancements are recorded here from the original clone of Quokka File Manager 0.4.0 onward. [Upstream baseline at f972205](https://github.com/Natterum/quokka-file-manager/commit/f9722059cad7ed8dc67cbb0e326d47b6cdc142fa)
+
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Added
+
+- Integrated upstream 0.4.1 themes and settings transfer. Monkey Commander’s duplicate finder uses the selected accent, and settings exports include the duplicate folder name and saved SMB profiles. [Upstream 0.4.1](https://github.com/Natterum/quokka-file-manager/commit/9e6699fb3002de288a99572b8801c40fcc45e9da)
+- Added DupeHarbor's duplicate photo and video finder under **Tools → Find duplicate photos and videos**. Scan a local folder or SMB share, compare exact matches, choose the copy to keep, and review a batch before archiving or recycling extras. The tool can restore the last archived batch for that folder.
+- JPEG and PNG batch exports can keep the source photo's EXIF data, including the date taken and GPS location when present. Enable **Keep original EXIF (date taken and GPS location)** in the converter (Ctrl+Shift+E).
+- The batch converter (Ctrl+Shift+E) accepts HEIC, HEIF, and HIF still photos from file selections and folders. JPEG and PNG exports preserve the photo's orientation and embedded ICC color profile. PNG keeps 10-bit source precision in a 16-bit image.
+- The built-in viewer (F3) and Quick View (Ctrl+Q) can display HEIC, HEIF, HIF, and TIFF still photos from local folders, SMB shares, and ZIP archives.
+- Connect to Server (Ctrl+K) supports SMB. Open a share or a folder inside it with your current Windows account or enter a username and password. You can save the connection and optionally store its password in Windows Credential Manager. Files opened from the share go directly to their associated Windows apps using the network path.
+- Enter `\\nas4` in the address bar (Ctrl+L), the SMB dialog, or on the command line to list the server's file shares. Open a share, use Up to return to the list, or press F11 to show hidden shares. Server locations also work with breadcrumbs, history, and restored tabs.
+
+### Changed
+
+- Settings saves now keep a backup and preserve connection changes made by other open windows. Reopening **Find files** (`Alt+F7`) uses the active pane for the next search and keeps earlier results available.
+- The duplicate finder now archives extra copies in `Duplicates` by default. **Settings → Search → Duplicate media** lets you choose another folder name. You can resize the review window, and its action controls stay visible while you scroll through matches.
+- Fixed a Windows filename handling issue that could change the end of a filename when archiving or restoring a duplicate.
+- Renamed the app to Monkey Commander and the Windows executable to `monkey-commander.exe`. The window, tray, and executable use the new logo. The MSI installer and WinGet manifests have their own Monkey Commander identities.
+- On first use, Monkey Commander reads existing Quokka preferences and connection profiles if it has no settings of its own. Enter saved passwords again to store them under the new app name.
+- Removed the upstream update checks, download, and installer launch. A Cloudflare-hosted service that verifies signed releases is planned.
+- The x64 and x86 portable ZIPs include the MIT license alongside the executable, README, and changelog. Packaging uses an explicit file list to exclude stale files and can finish while the top-level x64 test executable is open.
+
+### Security
+
+- FTP, FTPS, and SFTP files opened in an external app each get a separate temporary folder. On Windows the file opens only after the transfer succeeds and Monkey Commander verifies its Internet zone marker (Mark of the Web).
+- Downloads and ZIP extractions stage each local file before replacing its destination. A cancelled transfer, incomplete download, or corrupt ZIP entry leaves the previous file in place. On Windows, overwrites preserve existing file permissions.
+- Remote listings and ZIP extraction validate filenames before using them as local paths. Destination checks reject symbolic links and junctions. Windows filename validation also covers additional reserved device names and measures length in UTF-16 units.
+- Changing the server, account, or protocol in the connection dialog clears any password loaded for the previous connection.
+- SMB server and share entries are protected against accidental rename, move, or deletion. Open a share to manage its contents.
+- The Windows release workflow pins the WinGet publishing tool to a specific version, verifies its SHA-256 checksum, and exposes the publishing token only to the submission step.
+
+The following entries describe releases of the upstream project.
+
+## [0.4.1] — 2026-11-26
+
+### Added
+
+- Choose from 16 color presets in light and dark variants under **Settings → Appearance → Theme**.
+- Export settings to a file and import them on another computer. Open tabs stay local, as do passwords stored in Windows Credential Manager.
+
+### Fixed
+
+- Retry settings reads when the file is busy, write changes through a temporary file, and recover from `settings.bak` when the main file is empty or missing. Saving from another window preserves newly added server connections.
+- Open **Find files** with the folder from the active pane even when the previous search has results.
 
 ## [0.4.0] — 2026-11-24
 
 ### Added
 
-- Dark theme: "Settings → Appearance → Theme" switches between light and dark. It is applied immediately to all Quokka windows, including dialogs, menus, tooltips and notifications.
+- Dark theme: "Settings → Appearance → Theme" switches between light and dark. It is applied immediately to all application windows, including dialogs, menus, tooltips and notifications.
 - Interface font: "Settings → Appearance → Font" offers the built-in Montserrat and Windows fonts (Segoe UI, Arial, Calibri, Verdana, Tahoma, Trebuchet MS, Georgia, Candara); only fonts installed on the system are listed.
 - Corner rounding: "Settings → Appearance → Corner rounding" scales the rounding of buttons, fields, windows and lists from 100 % (as designed) down to 0 % (square corners), with a reset button.
 - "Disconnect from …" in the context menu of a server or device tab.
@@ -42,7 +87,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Drive tooltip on hover: a compact card with the volume label, used (red) and free (blue) space above a shared bar, and total capacity below it. While the cursor stays on the drive, the numbers refresh once a second. A thin fill bar is also shown on the drive button itself.
 - Connecting and disconnecting devices (USB drives, memory cards, mounted images, network drives) is detected automatically: the drive list in the sidebar and in "This PC" updates, and an in-window notification offers to open the new device right away. Tabs on a disconnected drive switch to "This PC".
 - Phones, cameras and players connected via MTP (without a drive letter) appear in the sidebar and in "This PC" as `mtp://Device name/…`: browsing folders, copying from and to the device, deleting, creating folders and renaming through the operation queue, and the storage's free space in the tooltip.
-- Remappable keyboard shortcuts: "Settings → Keyboard shortcuts". Click a shortcut to record a new one, "+" adds another, right-click removes it. If a shortcut is already taken, Quokka names the command it belongs to and, after confirmation, moves it over, removing it from the previous command. Reset a single command or all of them at once. Menus, the F-key bar at the bottom and help (F1) show the current shortcuts. Arrows, Enter, Esc, Tab, Space and Ctrl+C / X / V cannot be remapped.
+- Remappable keyboard shortcuts: "Settings → Keyboard shortcuts". Click a shortcut to record a new one, "+" adds another, right-click removes it. If a shortcut is already taken, the app names the command it belongs to and, after confirmation, moves it over, removing it from the previous command. Reset a single command or all of them at once. Menus, the F-key bar at the bottom and help (F1) show the current shortcuts. Arrows, Enter, Esc, Tab, Space and Ctrl+C / X / V cannot be remapped.
 
 ### Fixed
 
@@ -54,7 +99,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - SFTP, FTP and FTPS (explicit TLS) servers: "Tools → Connect to server…" (Ctrl+K) opens a server folder in a panel tab like any other. Saved connections, login by password or key file (with no password, keys from `~/.ssh` are used), confirmation of the server key fingerprint with an entry in `known_hosts`. Passwords can be remembered — they are stored in Windows Credential Manager, not in the settings file. Copying, moving and deleting go through the operation queue: download, upload and server-to-server transfers. For SFTP there is "SSH terminal" (Ctrl+Shift+P) in PuTTY or the built-in Windows `ssh.exe`.
 - "Properties" in the context menu (Ctrl+Alt+Enter, "File → Properties"): the standard Windows properties dialog for a file, folder or drive; for several marked items, a single combined dialog, as in Explorer. "Folder properties" in the empty-space menu opens the properties of the current folder.
-- Checking for and installing updates: once a day at startup and via "Help → Check for updates…", Quokka asks GitHub Releases for a new version and shows the list of changes. "Update and restart" downloads the package, verifies its SHA-256, installs it and restarts the program with the same tabs: an MSI installation is updated with the new MSI, a portable one by replacing quokka.exe. A version can be skipped; checking can be turned off in "Settings → View and files → Updates".
+- Checking for and installing updates: once a day at startup and via "Help → Check for updates…", the app asks GitHub Releases for a new version and shows the list of changes. "Update and restart" downloads the package, verifies its SHA-256, installs it and restarts the program with the same tabs: an MSI installation is updated with the new MSI, a portable one by replacing the executable. A version can be skipped; checking can be turned off in "Settings → View and files → Updates".
 - MSI installer for x64 and x86 (WiX): Program Files, a Start menu shortcut, in-place upgrade of the previous version into the same folder. GitHub releases include the MSI next to the ZIP, and CI prepares winget manifests and, if the `WINGET_TOKEN` secret is present, submits them to winget-pkgs.
 - Batch image conversion (Ctrl+Shift+E, context menu, "File"): JPEG, PNG, WebP (lossy and lossless), AVIF, BMP, TIFF, GIF, ICO, TGA, QOI. Quality 1–100 for JPEG/WebP/AVIF, compression level for PNG. By default the result is saved next to the source file with `_conv` appended to the name (configurable in the dialog): `photo.png` → `photo_conv.webp`; running again on the same folder does not reconvert earlier results. Output can go to a separate folder, in which case the subfolder structure is preserved. Folders are processed recursively and files are converted in parallel through the operation queue. EXIF orientation is applied, transparency in JPEG is filled with white, and the modification date is preserved. The dialog estimates the resulting size from a sample of files and recalculates it when the format or quality changes. A corrupted file does not stop the batch.
 - A separate modal window for column settings: reorder by dragging with an insertion marker, visibility checkboxes, "Apply", "Cancel" and reset to the default set. Added creation date, access date, extension and file attributes, with sorting by the new columns. The set, order and widths are saved separately for each panel; old settings are migrated automatically.
@@ -65,16 +110,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Undo move: after F6, cut-and-paste or a drag-and-drop move, the "Undo" button in the notification and Ctrl+Z return files to where they were (also after a cancelled or interrupted move — whatever had already been moved). Nothing is overwritten: if the original location is already taken, the file is skipped.
 - English interface language. The language is chosen in "Settings → View and files → Interface language" and applied immediately, without a restart; on first launch the Windows language is used (Russian on a Russian system, English otherwise). Default favorites that have not been renamed get names in the selected language.
 - A menu bar at the top of the window: "File", "Edit", "View", "Go", "Tools", "Help". It contains all commands with their keyboard shortcuts; items unavailable in the current folder are disabled, and enabled modes (two panels, hidden files, queue, case sensitivity, regex, sorting) are checked.
-- "About" window: opened by clicking the Quokka logo or name, or from the "Help" menu. Program description, version and list of changes.
+- "About" window: opened by clicking the app logo or name, or from the "Help" menu. Program description, version and list of changes.
 - Batch rename (Ctrl+M, context menu item, F2 with several items marked) with masks: `[N]`, `[E]` and their ranges (`[N2-5]`, `[N2,3]`, `[N-4-]`), counter `[C]` / `[C10+5:3]`, folder `[P]` / `[G]`, modification date and time `[Y-M-D]`, `[hms]`, size `[S]`, case `[U]` `[L]` `[F]` `[n]`. Plus find and replace (several replacements separated by `|`, or a regular expression with `$1`), case change, and a counter with start, step and number of digits. Live preview before renaming: conflicts (duplicate names, names already taken, invalid characters, reserved Windows names) are highlighted, and any file can be excluded with a checkbox. Swapping names (`a ↔ b`) is done safely, and on error everything is restored; Ctrl+Z or "Undo" in the notification reverts the rename. Mask history is saved.
 - Tabs of both panels, the current tab and the active panel are saved and reopened on the next launch (can be turned off in "Settings → View and files"). A folder that no longer exists is replaced with the nearest existing one.
-- Notification area (tray) icon: click shows the window, right-click opens a menu with "Open Quokka" / "Exit".
-- "Minimize to tray on close" setting: the window's close button hides Quokka to the tray while background operations continue; exit with F10 or "Exit" in the icon menu.
-- "Allow multiple Quokka windows" setting. Off by default: launching again brings up the already open window, and a folder passed on the command line opens there in a new tab.
+- Notification area (tray) icon: click shows the window, right-click opens a menu with open and exit commands.
+- "Minimize to tray on close" setting: the window's close button hides the app to the tray while background operations continue; exit with F10 or "Exit" in the icon menu.
+- "Allow multiple windows" setting. Off by default: launching again brings up the already open window, and a folder passed on the command line opens there in a new tab.
 - Ctrl+C / Ctrl+X / Ctrl+V to copy, cut and paste files into the current folder via the Windows clipboard, including exchange with Explorer and context menu items. Text fields keep the usual behaviour of these shortcuts.
 - File-open animation on double-click, Enter or via the menu: row highlight, icon pulse and a brief "Opening…" indicator.
 - Background size calculation for selected folders (Alt+Enter) or all folders in the panel via the context menu, with cancellation. Sizes appear in the column and are used for sorting; inaccessible items and links are marked as an incomplete result. Refreshing the list resets the calculation.
-- Drag and drop of files with the mouse (by icon or name): between panels, onto a folder in the list, out to Explorer and other programs, and back into Quokka from them. Ctrl copies, Shift moves; with no key, files are moved within a drive and copied between drives, as in Explorer. An indicator next to the cursor shows what will happen; Esc cancels.
+- Drag and drop of files with the mouse (by icon or name): between panels, onto a folder in the list, out to Explorer and other programs, and back into the app from them. Ctrl copies, Shift moves; with no key, files are moved within a drive and copied between drives, as in Explorer. An indicator next to the cursor shows what will happen; Esc cancels.
 - File search (Alt+F7): masks with exclusions, regular expressions on names, text search inside files (case, whole words, regex, "does not contain", UTF-16 and Windows-1251), depth, size and date filters, hidden files, names inside ZIP. Results appear as the search runs; go to file, view, edit and "Files to panel". Mask and text history is saved.
 - F4 opens the file in an external editor. The program is set in "Settings → View and files" (`%f` is the file path); Notepad by default. The built-in editor moved to Shift+F4.
 - Undo delete to Recycle Bin: the "Undo" button in the notification and Ctrl+Z return files to where they were.
@@ -85,7 +130,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Redesigned column settings: a list with colored icons and sample values, prominent visibility checkboxes, a separate live preview area, a counter of enabled columns and compact hints.
-- The code is split into layers following clean architecture principles: `quokka-domain`, `quokka-core` (use cases and ports), `quokka-infra` (adapters) and the UI. The core does not depend on egui, Windows or `std::fs` and is tested against an in-memory file system.
+- The code is split into layers following clean architecture principles: the domain layer, core use cases and ports, infrastructure adapters, and the UI. The core does not depend on egui, Windows or `std::fs` and is tested against an in-memory file system.
 - Folders are read in the background: large, network and slow folders no longer freeze the window — "Loading…" is shown while the list is being read. Navigating to an unreachable network folder waits no longer than 0.4 s for a response.
 - Open folders refresh automatically on changes on disk, including those made by other programs. After an operation only tabs with affected folders are refreshed; hidden tabs are refreshed when they are shown.
 - File icons are cached by type: a folder with thousands of files of the same type loads the icon once.
@@ -116,4 +161,4 @@ First release.
 - Viewer (text / hex) and built-in UTF-8 editor.
 - Creating files and folders, renaming.
 - F1–F12 bar and keyboard shortcut help.
-- Vector icons by file type and a quokka logo.
+- Vector icons by file type and the original application logo.

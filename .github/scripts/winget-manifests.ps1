@@ -1,6 +1,6 @@
 # Writes winget manifests (version, installer, defaultLocale; schema 1.6.0) for the
 # MSI packages of a release, in the folder layout of microsoft/winget-pkgs:
-#   <OutDir>/manifests/n/Natterum/QuokkaFileManager/<version>/
+#   <OutDir>/manifests/m/MonkeyCommander/MonkeyCommander/<version>/
 # Hashes come from the .msi.sha256 files next to the packages; the ProductCode is read
 # from each MSI so winget can match the installed program.
 [CmdletBinding()]
@@ -14,7 +14,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-$id = 'Natterum.QuokkaFileManager'
+$id = 'MonkeyCommander.MonkeyCommander'
 $schema = '1.6.0'
 $tag = "v$Version"
 $base = "https://github.com/$Repository/releases/download/$tag"
@@ -34,7 +34,7 @@ function Get-MsiProperty([string]$Path, [string]$Name) {
 }
 
 $installers = foreach ($arch in 'x64', 'x86') {
-    $name = "quokka-v$Version-windows-$arch.msi"
+    $name = "monkey-commander-v$Version-windows-$arch.msi"
     $msi = Join-Path $ReleaseDir $name
     $sumFile = "$msi.sha256"
     if (-not (Test-Path -LiteralPath $sumFile)) { throw "Missing $sumFile" }
@@ -52,7 +52,7 @@ $installers = foreach ($arch in 'x64', 'x86') {
     $entry
 }
 
-$dir = Join-Path $OutDir "manifests/n/Natterum/QuokkaFileManager/$Version"
+$dir = Join-Path $OutDir "manifests/m/MonkeyCommander/MonkeyCommander/$Version"
 # absolute: .NET resolves relative paths against the process folder, not the PowerShell location
 $dir = (New-Item -ItemType Directory -Path $dir -Force).FullName
 $header = "# yaml-language-server: `$schema=https://aka.ms/winget-manifest"
@@ -88,20 +88,20 @@ $header.defaultLocale.$schema.schema.json
 PackageIdentifier: $id
 PackageVersion: $Version
 PackageLocale: en-US
-Publisher: Natterum
-PublisherUrl: https://github.com/Natterum
+Publisher: Monkey Commander
 PublisherSupportUrl: https://github.com/$Repository/issues
-PackageName: Quokka File Manager
+PackageName: Monkey Commander
 PackageUrl: https://github.com/$Repository
 License: MIT
 LicenseUrl: https://github.com/$Repository/blob/main/LICENSE
 ShortDescription: A fast two-pane file manager with tabs, F1-F12 keys and background operations.
-Moniker: quokka
+Moniker: monkey-commander
 Tags:
   - file-manager
   - two-pane
   - explorer
   - sftp
+  - smb
   - ftp
 ReleaseNotesUrl: https://github.com/$Repository/releases/tag/$tag
 ManifestType: defaultLocale

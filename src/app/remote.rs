@@ -1,12 +1,12 @@
-//! «Подключение к серверу»: saved connections, the login form (SFTP / FTP / FTPS),
+//! «Подключение к серверу»: saved connections, the login form (SMB / SFTP / FTP / FTPS),
 //! the host-key question and what the rest of the window needs to know about remote
 //! folders.
 use super::*;
 use crate::config::Connection;
-use quokka_domain::remote::{self, Protocol, Site};
-use quokka_infra::creds;
-use quokka_infra::net::{self, ConnectError, Login};
-use quokka_infra::ssh_term;
+use monkey_commander_domain::remote::{self, Protocol, Site};
+use monkey_commander_infra::creds;
+use monkey_commander_infra::net::{self, ConnectError, Login};
+use monkey_commander_infra::ssh_term;
 use std::sync::mpsc::{self, Receiver};
 
 pub(super) struct ConnectDialog {
@@ -20,6 +20,7 @@ pub(super) struct ConnectDialog {
     use_key: bool,
     /// The password, or the key passphrase when `use_key`.
     secret: String,
+    secret_from_store: bool,
     key_file: String,
     /// Keep `secret` in the Windows Credential Manager.
     remember: bool,
@@ -52,7 +53,7 @@ enum RowAction {
 pub(super) enum Outcome {
     Open,
     Cancel,
-    Connected { site: Site, home: PathBuf, target: Option<PathBuf> },
+    Connected { site: Site, folder: PathBuf },
     /// Store the form as a saved connection (`selected`, or a new one).
     Save,
     Delete(usize),
@@ -71,6 +72,7 @@ impl ConnectDialog {
             user: String::new(),
             use_key: false,
             secret: String::new(),
+            secret_from_store: false,
             key_file: String::new(),
             remember: false,
             target: None,
@@ -151,7 +153,7 @@ impl ConnectDialog {
             if sftp && button(ui, 0, 5, Glyph::Terminal, TEXT_SOFT(), tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)")).clicked() {
                 act = RowAction::Terminal;
             }
-            if button(ui, 1, 0, Glyph::ArrowRight, BLUE, tr!("Подключиться", "Connect")).clicked() {
+            if button(ui, 1, 0, Glyph::ArrowRight, BLUE(), tr!("Подключиться", "Connect")).clicked() {
                 act = RowAction::Connect;
             }
             if button(ui, 2, 1, Glyph::Pencil, TEXT_SOFT(), tr!("Изменить", "Edit")).clicked() {
@@ -168,7 +170,18 @@ impl ConnectDialog {
     /// there is one (and log straight in when its password is saved).
     pub fn for_path(path: &std::path::Path, saved: &[Connection]) -> Self {
         let mut d = ConnectDialog::new();
-        if let Some((site, _)) = remote::split(path) {
+        if let Some(host) = remote::smb_server(path) {
+            let address = format!(r"\\{host}");
+            let mut profiles = saved.iter().enumerate().filter(|(_, c)| {
+                Site::parse_url(&c.url).is_some_and(|s| s.protocol == Protocol::Smb && s.host.eq_ignore_ascii_case(&address))
+            });
+            if let (Some((i, profile)), None) = (profiles.next(), profiles.next()) {
+                d.load(i, profile);
+            } else {
+                d.set_protocol(Protocol::Smb);
+                d.host = address;
+            }
+        } else if let Some((site, _)) = remote::split(path) {
             match saved.iter().position(|c| Site::parse_url(&c.url).as_ref() == Some(&site)) {
                 Some(i) => {
                     d.load(i, &saved[i]);
@@ -204,11 +217,15 @@ impl ConnectDialog {
         self.remember = c.save_password;
         if c.save_password {
             self.secret = creds::load(&c.url).unwrap_or_default();
+            self.secret_from_store = !self.secret.is_empty();
         }
         self.focus_secret = self.secret.is_empty();
     }
 
     fn site(&self) -> Result<Site, String> {
+        if self.protocol == Protocol::Smb {
+            return Site::smb(&self.host, &self.user);
+        }
         let mut protocol = self.protocol;
         let mut host = self.host.trim().trim_end_matches('/').to_string();
         let mut user = self.user.trim().to_string();
@@ -216,6 +233,9 @@ impl ConnectDialog {
         // a whole address typed into the host field fills the other fields
         if let Some((scheme, rest)) = host.clone().split_once("://") {
             protocol = Protocol::from_scheme(scheme).ok_or_else(|| trf!("Неизвестный протокол «{scheme}»", "Unknown protocol “{scheme}”"))?;
+            if protocol == Protocol::Smb {
+                return Site::smb(&self.host, &self.user);
+            }
             host = rest.split('/').next().unwrap_or("").to_string();
         }
         if let Some(site) = host.contains('@').then(|| Site::parse(protocol, &host)).flatten() {
@@ -261,6 +281,12 @@ impl ConnectDialog {
         &self.secret
     }
 
+    fn initial_folder(&self, site: &Site, home: PathBuf) -> PathBuf {
+        self.target.as_ref()
+            .filter(|path| remote::split(path).is_some_and(|(s, _)| &s == site))
+            .cloned().unwrap_or(home)
+    }
+
     fn start(&mut self, trust: Option<String>, waker: Waker) {
         let (site, profile) = match self.site().and_then(|s| self.profile().map(|p| (s, p))) {
             Ok(v) => v,
@@ -278,7 +304,7 @@ impl ConnectDialog {
         };
         let (tx, rx) = mpsc::channel();
         std::thread::Builder::new()
-            .name("quokka-connect".into())
+            .name("monkey-commander-connect".into())
             .spawn(move || {
                 let _ = tx.send(net::connect(&site, login, trust));
                 waker.wake();
@@ -290,12 +316,22 @@ impl ConnectDialog {
     }
 
     fn set_protocol(&mut self, p: Protocol) {
+        if self.protocol != p {
+            self.clear_stored_secret();
+        }
         if self.port.trim().parse::<u16>().ok() == Some(self.protocol.default_port()) || self.port.trim().is_empty() {
             self.port = p.default_port().to_string();
         }
         self.protocol = p;
         if p != Protocol::Sftp {
             self.use_key = false;
+        }
+    }
+
+    /// A saved login belongs to the account and endpoint from which it was loaded.
+    fn clear_stored_secret(&mut self) {
+        if std::mem::take(&mut self.secret_from_store) {
+            self.secret.clear();
         }
     }
 
@@ -321,7 +357,8 @@ impl ConnectDialog {
             match rx.try_recv() {
                 Ok(Ok(home)) => {
                     let site = self.site().expect("validated before connecting");
-                    return Outcome::Connected { site, home, target: self.target.clone() };
+                    let folder = self.initial_folder(&site, home);
+                    return Outcome::Connected { site, folder };
                 }
                 Ok(Err(ConnectError::UnknownHost { fingerprint })) => {
                     self.busy = None;
@@ -351,8 +388,7 @@ impl ConnectDialog {
 
         let width = 840.0_f32.min(ctx.content_rect().width() - 48.0);
         dialog(ctx, "server-connect", width, |ui| {
-            dialog_header(ui, Glyph::Cloud, BLUE, tr!("Подключение к серверу", "Connect to a server"),
-                Some(tr!("SFTP, FTP и FTPS · сохранённые подключения слева", "SFTP, FTP and FTPS · saved connections on the left")));
+            dialog_header(ui, Glyph::Cloud, BLUE(), tr!("Подключение к серверу", "Connect to a server"), None);
 
             if let Some(fp) = self.unknown_key.clone() {
                 let site = self.site().map(|s| s.authority()).unwrap_or_default();
@@ -366,7 +402,7 @@ impl ConnectDialog {
                     "Compare it with the fingerprint from the server administrator. The key will be saved to ~/.ssh/known_hosts.")).color(MUTED()).size(13.0));
                 ui.add_space(14.0);
                 buttons_row(ui, |ui| {
-                    if btn(ui, tr!("Доверять и подключить", "Trust and connect"), BLUE, Color32::WHITE).clicked() {
+                    if btn(ui, tr!("Доверять и подключить", "Trust and connect"), BLUE(), Color32::WHITE).clicked() {
                         trust = true;
                     }
                     if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() {
@@ -441,26 +477,45 @@ impl ConnectDialog {
                             }
                             ui.end_row();
 
-                            ui.label(RichText::new(tr!("Сервер", "Server")).color(TEXT()));
+                            let smb = self.protocol == Protocol::Smb;
+                            let label = if smb { tr!("Сервер или общая папка", "Server or share") } else { tr!("Сервер", "Server") };
+                            ui.label(RichText::new(label).color(TEXT()));
                             ui.horizontal(|ui| {
-                                let r = field(ui, &mut self.host, "example.com", false, 250.0);
+                                let (hint, width) = if smb { (tr!(r"\\nas4 или \\nas4\photos", r"\\nas4 or \\nas4\photos"), 380.0) } else { ("example.com", 250.0) };
+                                let r = field(ui, &mut self.host, hint, false, width);
+                                if r.changed() {
+                                    self.clear_stored_secret();
+                                }
                                 if self.first {
                                     self.first = false;
                                     if self.host.is_empty() { r.request_focus(); } else { self.focus_secret = true; }
                                 }
-                                ui.label(RichText::new(tr!("Порт", "Port")).color(TEXT()));
-                                field(ui, &mut self.port, "22", false, 64.0);
+                                if !smb {
+                                    ui.label(RichText::new(tr!("Порт", "Port")).color(TEXT()));
+                                    if field(ui, &mut self.port, "22", false, 64.0).changed() {
+                                        self.clear_stored_secret();
+                                    }
+                                }
                             });
                             ui.end_row();
 
                             ui.label(RichText::new(tr!("Пользователь", "User")).color(TEXT()));
-                            let hint = if self.protocol == Protocol::Sftp { "root" } else { "anonymous" };
-                            field(ui, &mut self.user, hint, false, 380.0);
+                            let hint = match self.protocol {
+                                Protocol::Smb => r"DOMAIN\user / user@domain",
+                                Protocol::Sftp => "root",
+                                _ => "anonymous",
+                            };
+                            if field(ui, &mut self.user, hint, false, 380.0).changed() {
+                                self.clear_stored_secret();
+                            }
                             ui.end_row();
 
                             if self.protocol == Protocol::Sftp {
                                 ui.label("");
                                 if let Some(i) = segmented(ui, &[tr!("Пароль", "Password"), tr!("Файл ключа", "Key file")], usize::from(self.use_key)) {
+                                    if self.use_key != (i == 1) {
+                                        self.clear_stored_secret();
+                                    }
                                     self.use_key = i == 1;
                                 }
                                 ui.end_row();
@@ -471,7 +526,7 @@ impl ConnectDialog {
                                     field(ui, &mut self.key_file, r"C:\Users\…\.ssh\id_ed25519", false, 280.0);
                                     if btn(ui, tr!("Обзор…", "Browse…"), INPUT_BG(), TEXT()).clicked() {
                                         let start = (!self.key_file.trim().is_empty()).then(|| PathBuf::from(self.key_file.trim()));
-                                        if let Some(p) = quokka_infra::pick::key_file(hwnd, start.as_deref()) {
+                                        if let Some(p) = monkey_commander_infra::pick::key_file(hwnd, start.as_deref()) {
                                             self.key_file = p.display().to_string();
                                             self.focus_secret = true;
                                         }
@@ -488,6 +543,9 @@ impl ConnectDialog {
                             };
                             ui.label(RichText::new(label).color(TEXT()));
                             let r = field(ui, &mut self.secret, hint, true, 380.0);
+                            if r.changed() {
+                                self.secret_from_store = false;
+                            }
                             if self.focus_secret {
                                 self.focus_secret = false;
                                 r.request_focus();
@@ -500,10 +558,16 @@ impl ConnectDialog {
                             } else {
                                 tr!("Запомнить пароль", "Remember the password")
                             }).on_hover_text(tr!(
-                                "Пароль хранится в диспетчере учётных данных Windows, зашифрованным для вашей учётной записи. Без этой отметки он забывается при закрытии Quokka.",
-                                "The password is kept in the Windows Credential Manager, encrypted for your account. Without this it is forgotten when Quokka closes."));
+                                "Сохранить пароль для этого подключения в диспетчере учётных данных Windows.",
+                                "Save the password for this connection in Windows Credential Manager."));
                             ui.end_row();
                         });
+                        if self.protocol == Protocol::Smb {
+                            ui.label(RichText::new(tr!(
+                                "Введите адрес сервера, чтобы увидеть список общих папок. Оставьте имя и пароль пустыми, чтобы использовать текущую учётную запись Windows.",
+                                "Enter a server to browse its shares. Leave both credentials blank to use your Windows account."
+                            )).color(MUTED()).size(13.0));
+                        }
                     });
 
                     if let Some(e) = &self.error {
@@ -519,7 +583,7 @@ impl ConnectDialog {
                             ui.add(egui::Spinner::new());
                             ui.label(RichText::new(tr!("Подключение…", "Connecting…")).color(MUTED()));
                         } else {
-                            if btn(ui, tr!("Подключить", "Connect"), BLUE, Color32::WHITE).clicked() {
+                            if btn(ui, tr!("Подключить", "Connect"), BLUE(), Color32::WHITE).clicked() {
                                 submit = true;
                             }
                             if btn(ui, tr!("Сохранить", "Save"), INPUT_BG(), TEXT()).clicked() {
@@ -570,7 +634,7 @@ fn row_button(ui: &mut Ui, r: Rect, id: Id, g: Glyph, color: Color32, enabled: b
     resp.on_hover_text(tip)
 }
 
-impl QuokkaApp {
+impl MonkeyCommanderApp {
     pub(super) fn open_connect(&mut self, path: Option<&std::path::Path>) {
         self.modal = Modal::Connect(Box::new(match path {
             Some(p) => ConnectDialog::for_path(p, &self.settings.connections),
@@ -583,16 +647,15 @@ impl QuokkaApp {
     fn save_connection(&mut self, d: &ConnectDialog) -> Result<usize, String> {
         let profile = d.profile()?;
         let user = Site::parse_url(&profile.url).map(|s| s.user).unwrap_or_default();
-        // the old entry may have had another address: its password goes with it
-        if let Some(old) = d.selected().and_then(|i| self.settings.connections.get(i)) {
-            if old.url != profile.url {
-                let _ = creds::delete(&old.url);
-            }
-        }
         if profile.save_password && !d.secret().is_empty() {
             creds::save(&profile.url, &user, d.secret()).map_err(|e| trf!("Не удалось сохранить пароль: {e}", "Could not save the password: {e}"))?;
-        } else if !profile.save_password {
-            let _ = creds::delete(&profile.url);
+        } else {
+            creds::delete(&profile.url).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
+        }
+        if let Some(old) = d.selected().and_then(|i| self.settings.connections.get(i)) {
+            if !old.url.eq_ignore_ascii_case(&profile.url) {
+                creds::delete(&old.url).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
+            }
         }
         let list = &mut self.settings.connections;
         let index = match d.selected().filter(|i| *i < list.len()).or_else(|| list.iter().position(|c| c.url == profile.url)) {
@@ -637,14 +700,14 @@ impl QuokkaApp {
                 d.removed(i);
                 true
             }
-            Outcome::Connected { site, home, target } => {
+            Outcome::Connected { site, folder } => {
                 // a saved connection (or one whose password should be remembered) keeps its changes
                 if d.selected().is_some() || d.profile().is_ok_and(|p| p.save_password) {
                     if let Err(e) = self.save_connection(d) {
                         self.toast(e, true);
                     }
                 }
-                let r = self.ap().navigate(target.unwrap_or(home));
+                let r = self.ap().navigate(folder);
                 self.report(r);
                 self.toast(trf!("Подключено: {}", "Connected: {}", site.url()), false);
                 false
@@ -789,16 +852,76 @@ pub(super) fn is_sftp(path: &std::path::Path) -> bool {
     remote::split(path).is_some_and(|(site, _)| site.protocol == Protocol::Sftp)
 }
 
-/// Where a remote file is downloaded to be opened by a Windows program.
-pub(super) fn temp_copy_dir(path: &std::path::Path) -> PathBuf {
-    let host = remote::split(path).map(|(s, _)| format!("{}_{}@{}_{}", s.protocol.scheme(), s.user, s.host, s.port)).unwrap_or_default();
-    let safe: String = host.chars().map(|c| if c.is_alphanumeric() || "@._-".contains(c) { c } else { '_' }).collect();
-    std::env::temp_dir().join("quokka-remote").join(safe)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smb_profile_restores_share_and_account_without_writing_the_password() {
+        let mut d = ConnectDialog::new();
+        d.set_protocol(Protocol::Smb);
+        d.host = r"\\nas\Team Files\Reports".into();
+        d.user = r"OFFICE\alice".into();
+        d.secret = "temporary test secret".into();
+        d.port = "unused".into();
+        let profile = d.profile().unwrap();
+        assert!(!profile.url.contains(&d.secret));
+        assert!(profile.key_file.is_empty());
+        assert!(!profile.save_password);
+        let mut restored = ConnectDialog::new();
+        restored.load(0, &profile);
+        assert_eq!(restored.protocol, Protocol::Smb);
+        assert_eq!(restored.host, d.host);
+        assert_eq!(restored.user, d.user);
+        assert!(restored.secret.is_empty());
+        assert_eq!(restored.profile().unwrap(), profile);
+        let old = PathBuf::from("sftp://alice@other/reports");
+        let mut retry = ConnectDialog::for_path(&old, &[]);
+        assert_eq!(retry.initial_folder(&retry.site().unwrap(), PathBuf::from("sftp://alice@other/")), old);
+        retry.set_protocol(Protocol::Smb);
+        retry.host = "smb://nas/Team Files/Reports".into();
+        let unc = PathBuf::from(&d.host);
+        assert_eq!(retry.initial_folder(&retry.site().unwrap(), unc.clone()), unc);
+        d.host = r"\\nas".into();
+        let server_profile = d.profile().unwrap();
+        assert_ne!(server_profile.url, profile.url);
+        restored.load(0, &server_profile);
+        assert_eq!(restored.host, r"\\nas");
+        assert_eq!(restored.user, d.user);
+        assert_eq!(restored.profile().unwrap(), server_profile);
+    }
+
+    #[test]
+    fn switching_protocol_drops_a_password_loaded_for_another_endpoint() {
+        let mut d = ConnectDialog::new();
+        d.secret = "saved".into();
+        d.secret_from_store = true;
+        d.set_protocol(Protocol::Smb);
+        assert!(d.secret.is_empty());
+        assert!(!d.secret_from_store);
+    }
+
+    #[test]
+    fn server_browser_sign_in_prefills_only_an_unambiguous_server_profile() {
+        let path = std::path::Path::new(r"\\NAS4\");
+        let profile = |url: &str| Connection {
+            name: String::new(), url: url.to_string(), key_file: String::new(), save_password: false,
+        };
+        let share = profile("smb://other@nas4/photos");
+        let alice = profile("smb://alice@nas4");
+        let d = ConnectDialog::for_path(path, &[share.clone(), alice.clone()]);
+        assert_eq!(d.selected(), Some(1));
+        assert_eq!(d.user, "alice");
+        assert!(!d.auto_start);
+
+        for profiles in [vec![share], vec![alice, profile("smb://bob@nas4")]] {
+            let d = ConnectDialog::for_path(path, &profiles);
+            assert_eq!(d.selected(), None);
+            assert_eq!(d.protocol, Protocol::Smb);
+            assert_eq!(d.host, r"\\NAS4");
+            assert!(d.user.is_empty() && d.secret.is_empty());
+        }
+    }
 
     #[test]
     fn host_field_accepts_whole_addresses() {
@@ -870,6 +993,5 @@ mod tests {
         assert_eq!(c[1].1, PathBuf::from("sftp://bob@h/home"));
         assert_eq!(shown(&p), "sftp://bob@h/home/bob");
         assert!(crumbs(std::path::Path::new(r"C:\x")).is_none());
-        assert!(temp_copy_dir(&p).ends_with("sftp_bob@h_22"));
     }
 }

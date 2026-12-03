@@ -1,9 +1,10 @@
 //! [`FileSystem`] adapter on top of `std::fs`.
 
-use quokka_core::ports::{FileSystem, Size};
-use quokka_domain::entry::Meta;
-use quokka_domain::remote;
-use quokka_domain::Entry;
+use monkey_commander_core::ports::{FileSystem, Size};
+use monkey_commander_domain::entry::Meta;
+use monkey_commander_domain::paths::is_smb_server;
+use monkey_commander_domain::remote;
+use monkey_commander_domain::Entry;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ fn is_hidden(name: &str, _m: &fs::Metadata) -> bool {
 }
 
 /// Symbolic links and Windows reparse points (junctions etc.).
-fn is_link(md: &fs::Metadata) -> bool {
+pub(crate) fn is_link(md: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -62,6 +63,8 @@ fn meta(name: &str, path: &Path, link: &fs::Metadata) -> Meta {
 
 impl FileSystem for StdFs {
     fn read_dir(&self, dir: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
+        #[cfg(windows)]
+        if is_smb_server(dir) { return crate::smb::list_shares(dir, cancel); }
         if remote::is_remote(dir) { return crate::net::read_dir(dir, cancel); }
         if crate::archive::location(dir).is_some() { return crate::archive::read_dir(dir, cancel); }
         let mut out = Vec::new();
@@ -90,6 +93,9 @@ impl FileSystem for StdFs {
     }
 
     fn check_dir(&self, dir: &Path) -> Result<(), String> {
+        // The background enumeration reports access and network errors. Probing a
+        // bare server with std::fs would reject it before its shares could load.
+        if is_smb_server(dir) { return Ok(()); }
         if remote::is_remote(dir) { return crate::net::check_dir(dir); }
         if crate::archive::location(dir).is_some() {
             return crate::archive::read_dir(dir, &AtomicBool::new(false)).map(|_| ()).map_err(|e| e.to_string());
@@ -114,6 +120,7 @@ impl FileSystem for StdFs {
     }
 
     fn disk_space(&self, path: &Path) -> Option<(u64, u64)> {
+        if is_smb_server(path) { return None; }
         if remote::is_remote(path) { return crate::net::disk_space(path); }
         let archive = crate::archive::location(path);
         let path = archive.as_ref().map_or(path, |(a, _)| a.as_path());
@@ -169,9 +176,9 @@ impl FileSystem for StdFs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quokka_core::panel::Panel;
-    use quokka_core::ports::Services;
-    use quokka_core::Waker;
+    use monkey_commander_core::panel::Panel;
+    use monkey_commander_core::ports::Services;
+    use monkey_commander_core::Waker;
     use std::sync::Arc;
 
     fn services() -> Services {
@@ -180,7 +187,7 @@ mod tests {
 
     #[test]
     fn listing_reads_dates_and_attributes_from_metadata() {
-        let root = std::env::temp_dir().join(format!("quokka-column-meta-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("monkey-commander-column-meta-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("sample.txt");
         fs::write(&path, b"metadata").unwrap();
@@ -197,7 +204,7 @@ mod tests {
 
     #[test]
     fn recursive_sizes_include_hidden_and_empty_folders() {
-        let root = std::env::temp_dir().join(format!("quokka-size-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("monkey-commander-size-{}", std::process::id()));
         fs::create_dir_all(root.join("sub/empty")).unwrap();
         fs::write(root.join("a"), b"123").unwrap();
         fs::write(root.join("sub/.hidden"), b"4567").unwrap();
@@ -214,7 +221,7 @@ mod tests {
 
     #[test]
     fn real_folder_in_a_tab() {
-        let dir = std::env::temp_dir().join(format!("quokka-stdfs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("monkey-commander-stdfs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("a.txt"), b"xy").unwrap();
@@ -233,7 +240,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn unreadable_folders_are_skipped_not_fatal() {
-        let root = std::env::temp_dir().join(format!("quokka-size-denied-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("monkey-commander-size-denied-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("locked/inner")).unwrap();
         fs::write(root.join("locked/inner/f"), b"12345").unwrap();

@@ -6,7 +6,7 @@
 //! the tray clicks; they don't need egui frames, which a hidden window may not get.
 //! What the UI has to act on (quit, open a folder) is queued for the next frame.
 
-use quokka_domain::tr;
+use monkey_commander_domain::tr;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -176,7 +176,7 @@ mod imp {
         let h = hwnd();
         unsafe {
             let m = CreatePopupMenu();
-            AppendMenuW(m, MF_STRING, CMD_SHOW, wide(tr!("Открыть Quokka", "Open Quokka")).as_ptr());
+            AppendMenuW(m, MF_STRING, CMD_SHOW, wide(tr!("Открыть Monkey Commander", "Open Monkey Commander")).as_ptr());
             AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(m, MF_STRING, CMD_QUIT, wide(tr!("Выход", "Exit")).as_ptr());
             SetMenuDefaultItem(m, CMD_SHOW as u32, 0);
@@ -239,13 +239,13 @@ mod imp {
         DefSubclassProc(h, msg, wp, lp)
     }}
 
-    /// Single-instance mode (`multi == false`): if Quokka already runs, give it `folder`,
+    /// Single-instance mode (`multi == false`): if Monkey Commander already runs, give it `folder`,
     /// bring it to the front and return `true` (this launch should quit).
     pub fn forward_to_running(titles: &[&str], folder: Option<&std::path::Path>, multi: bool) -> bool {
         unsafe {
             // every instance holds the mutex (it lives as long as the process), so the
             // setting works at once, whatever the running instances were started with
-            let mutex = CreateMutexW(std::ptr::null(), 0, wide("Local\\Quokka.FileManager.Instance").as_ptr());
+            let mutex = CreateMutexW(std::ptr::null(), 0, wide("Local\\MonkeyCommander.Instance").as_ptr());
             if multi || mutex.is_null() || GetLastError() != ERROR_ALREADY_EXISTS {
                 return false;
             }

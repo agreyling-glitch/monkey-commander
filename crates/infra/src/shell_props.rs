@@ -120,7 +120,7 @@ mod imp {
 
         #[test]
         fn missing_path_is_an_error() {
-            assert!(show(&[PathBuf::from(r"C:\definitely\not\here\quokka.txt")]).is_err());
+            assert!(show(&[PathBuf::from(r"C:\definitely\not\here\monkey-commander.txt")]).is_err());
             assert!(show(&[]).is_err());
         }
 
@@ -128,7 +128,7 @@ mod imp {
         #[test]
         #[ignore]
         fn property_sheet_opens_for_a_file() {
-            let dir = std::env::temp_dir().join("quokka-props-test");
+            let dir = std::env::temp_dir().join("monkey-commander-props-test");
             std::fs::create_dir_all(&dir).unwrap();
             let file = dir.join("sample.txt");
             std::fs::write(&file, "x").unwrap();

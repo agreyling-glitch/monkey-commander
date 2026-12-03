@@ -294,7 +294,7 @@ mod imp {
         #[test]
         fn installed_office_handlers_create_files_without_overwriting() {
             let path = std::env::temp_dir().join(format!(
-                "quokka-shell-new-{}-{}",
+                "monkey-commander-shell-new-{}-{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

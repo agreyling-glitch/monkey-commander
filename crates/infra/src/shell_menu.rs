@@ -352,7 +352,7 @@ mod imp {
 
         #[test]
         fn file_menu_has_shell_verbs() {
-            let dir = std::env::temp_dir().join(format!("quokka-shell-menu-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("monkey-commander-shell-menu-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let a = dir.join("a.txt");
             let b = dir.join("b.txt");

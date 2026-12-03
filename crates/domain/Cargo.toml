@@ -1,9 +1,10 @@
 [package]
-name = "quokka-domain"
-version = "0.4.0"
+name = "monkey-commander-domain"
+version = "0.4.1"
 edition = "2024"
-description = "Quokka domain model: entries, sorting and filtering, path rules, operation specs. No I/O, no UI."
+description = "Monkey Commander domain model: entries, sorting and filtering, path rules, operation specs. No I/O, no UI."
 
 [dependencies]
 chrono = { workspace = true }
 regex = { workspace = true }
+percent-encoding = "2"

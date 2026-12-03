@@ -501,15 +501,13 @@ pub fn validate_name(name: &str) -> Option<Problem> {
     if name.ends_with(['.', ' ']) {
         return Some(Problem::TrailingDotOrSpace);
     }
-    if name.chars().count() > 255 {
+    if name.encode_utf16().count() > 255 {
         return Some(Problem::TooLong);
     }
     let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && stem.as_bytes()[3].is_ascii_digit()
-            && stem.as_bytes()[3] != b'0');
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || matches!(port, Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
     reserved.then_some(Problem::Reserved)
 }
 
@@ -690,6 +688,9 @@ mod tests {
         assert_eq!(validate_name("a:b"), Some(Problem::BadChars));
         assert_eq!(validate_name("con.txt"), Some(Problem::Reserved));
         assert_eq!(validate_name("COM1"), Some(Problem::Reserved));
+        assert_eq!(validate_name("lpt².log"), Some(Problem::Reserved));
+        assert_eq!(validate_name("CONOUT$"), Some(Problem::Reserved));
+        assert_eq!(validate_name(&"🐵".repeat(128)), Some(Problem::TooLong));
         assert_eq!(validate_name("COM0"), None);
         assert_eq!(validate_name("a."), Some(Problem::TrailingDotOrSpace));
         assert_eq!(validate_name(""), Some(Problem::Empty));

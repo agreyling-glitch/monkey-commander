@@ -1,11 +1,14 @@
 //! Persistent settings stored as a plain text file in the user's config folder.
 
-use quokka_domain::tr;
 use crate::icons::Glyph;
-use crate::theme::{Appearance, ThemeMode};
-use quokka_domain::lang::Lang;
+use crate::theme::{Appearance, ColorPreset, ThemeMode};
+use monkey_commander_domain::lang::Lang;
+use monkey_commander_infra::duplicates::{ARCHIVE_DIR, validate_archive_name};
+#[cfg(test)]
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+mod storage;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -74,6 +77,8 @@ pub struct Settings {
     pub sidebar_labels: bool,
     /// External text editor command for F4; empty = system default.
     pub editor: String,
+    /// Child folder used when archiving extra copies from a duplicate scan.
+    pub duplicate_folder_name: String,
     pub places: Vec<Place>,
     /// Recent masks and texts of the file search (Alt+F7), newest first.
     pub find_masks: Vec<String>,
@@ -89,26 +94,21 @@ pub struct Settings {
     pub tray_icon: bool,
     /// Closing the window hides it to the tray instead of quitting.
     pub close_to_tray: bool,
-    /// Allow several Quokka windows; otherwise a new launch brings up the running one.
+    /// Allow several Monkey Commander windows; otherwise a new launch brings up the running one.
     pub multi_instance: bool,
     /// Interface language.
     pub language: Lang,
     /// Open tabs at the last exit.
     pub session: Session,
-    /// Saved server connections (SFTP / FTP / FTPS). Passwords are never stored here —
+    /// Saved server connections (SMB / SFTP / FTP / FTPS). Passwords are never stored here —
     /// see `save_password`.
     pub connections: Vec<Connection>,
-    /// Look for a new version on GitHub at start-up (at most once a day).
-    pub check_updates: bool,
-    /// Unix time of the last successful update check.
-    pub update_checked_at: i64,
-    /// Version the user chose to skip; not offered again by the automatic check.
-    pub update_skip: String,
     /// Keyboard shortcuts changed by the user: command id → "Ctrl+R, F5"
     /// (empty — no keys). Commands not listed keep their defaults.
     pub hotkeys: std::collections::BTreeMap<String, String>,
     /// Font, corner rounding and colour theme.
     pub appearance: Appearance,
+    disk: storage::DiskState,
 }
 
 /// A saved server connection.
@@ -116,7 +116,7 @@ pub struct Settings {
 pub struct Connection {
     /// Shown in the list; empty — the address is shown.
     pub name: String,
-    /// `sftp://user@host[:port]`, `ftp://…` or `ftps://…`.
+    /// Canonical connection address, including the account and share for SMB.
     pub url: String,
     /// Log in with this key (SFTP); empty — with a password.
     pub key_file: String,
@@ -198,7 +198,7 @@ fn standard_places() -> Vec<(PathBuf, &'static str, &'static str, Glyph)> {
 }
 
 fn pick(ru: &'static str, en: &'static str) -> &'static str {
-    if quokka_domain::lang::is_en() { en } else { ru }
+    if monkey_commander_domain::lang::is_en() { en } else { ru }
 }
 
 pub fn default_places() -> Vec<Place> {
@@ -227,6 +227,7 @@ impl Default for Settings {
             show_drives: true,
             sidebar_labels: false,
             editor: String::new(),
+            duplicate_folder_name: ARCHIVE_DIR.to_owned(),
             places: default_places(),
             find_masks: Vec::new(),
             find_texts: Vec::new(),
@@ -240,11 +241,9 @@ impl Default for Settings {
             language: system_language(),
             session: Session::default(),
             connections: Vec::new(),
-            check_updates: true,
-            update_checked_at: 0,
-            update_skip: String::new(),
             hotkeys: Default::default(),
             appearance: Appearance::default(),
+            disk: Default::default(),
         }
     }
 }
@@ -266,12 +265,15 @@ pub fn system_language() -> Lang {
     if ru { Lang::Ru } else { Lang::En }
 }
 
-fn config_path() -> Option<PathBuf> {
-    let base = std::env::var_os("APPDATA")
+fn config_root() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
-    Some(base.join("Quokka").join("settings.txt"))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+}
+
+fn config_path(root: &Path) -> PathBuf {
+    root.join("Monkey Commander").join("settings.txt")
 }
 
 fn esc(s: &str) -> String {
@@ -297,18 +299,18 @@ fn unesc(s: &str) -> String {
 }
 
 impl Settings {
-    pub fn load() -> Settings {
-        let Some(text) = config_path().and_then(|p| fs::read_to_string(p).ok()) else {
-            return Settings::default();
-        };
-        Self::from_text(&text)
+    #[cfg(test)]
+    fn from_text(text: &str) -> Self {
+        Self::parse_text(text).0
     }
 
-    fn from_text(text: &str) -> Self {
+    /// The second result distinguishes a recognized settings file from unrelated text.
+    fn parse_text(text: &str) -> (Self, bool) {
         let mut s = Settings::default();
         let mut places = Vec::new();
         let mut saw_places = false;
-        for line in text.lines() {
+        let mut recognized = false;
+        for line in text.trim_start_matches('\u{feff}').lines() {
             let parts: Vec<&str> = line.split('\t').collect();
             let flag = |v: &str| v == "1";
             match parts.as_slice() {
@@ -320,13 +322,13 @@ impl Settings {
                 ["show_drives", v] => s.show_drives = flag(v),
                 ["sidebar_labels", v] => s.sidebar_labels = flag(v),
                 ["editor", v] => s.editor = unesc(v),
+                ["duplicate_folder_name", v] if validate_archive_name(v).is_ok() => {
+                    s.duplicate_folder_name = (*v).to_owned();
+                }
                 ["restore_session", v] => s.restore_session = flag(v),
                 ["tray_icon", v] => s.tray_icon = flag(v),
                 ["close_to_tray", v] => s.close_to_tray = flag(v),
                 ["multi_instance", v] => s.multi_instance = flag(v),
-                ["check_updates", v] => s.check_updates = flag(v),
-                ["update_checked_at", v] => s.update_checked_at = v.parse().unwrap_or(0),
-                ["update_skip", v] => s.update_skip = unesc(v),
                 ["hotkey", id, keys] => {
                     s.hotkeys.insert(unesc(id), unesc(keys));
                 }
@@ -337,6 +339,8 @@ impl Settings {
                 ["font", v] if !v.is_empty() => s.appearance.font = unesc(v),
                 ["rounding", v] => s.appearance.rounding = v.parse::<u8>().map_or(100, |r| r.min(100)),
                 ["theme", v] => s.appearance.theme = ThemeMode::from_key(v).unwrap_or_default(),
+                ["preset_light", v] => s.appearance.light_preset = ColorPreset::from_key(v).unwrap_or_default(),
+                ["preset_dark", v] => s.appearance.dark_preset = ColorPreset::from_key(v).unwrap_or_default(),
                 ["rename_mask", v] if s.rename_masks.len() < HISTORY_LEN => s.rename_masks.push(unesc(v)),
                 ["session_active", v] => s.session.active = usize::from(*v == "1"),
                 [key @ ("session_tab_left" | "session_tab_right"), v] => {
@@ -394,13 +398,14 @@ impl Settings {
                     pl.color = rest.get(1).and_then(|v| color_from_hex(v));
                     places.push(pl);
                 }
-                _ => {}
+                _ => continue,
             }
+            recognized = true;
         }
         if saw_places {
             s.places = places;
         }
-        s
+        (s, recognized)
     }
 
     fn to_text(&self) -> String {
@@ -416,6 +421,7 @@ impl Settings {
             b(self.sidebar_labels),
             esc(&self.editor)
         );
+        out.push_str(&format!("duplicate_folder_name\t{}\n", self.duplicate_folder_name));
         for (key, w) in ["col_widths_left", "col_widths_right"].iter().zip(self.col_widths) {
             out.push_str(&format!("{key}\t{}\n", w.map(|v| format!("{v:.0}")).join("\t")));
         }
@@ -431,24 +437,20 @@ tray_icon	{}
 close_to_tray	{}
 multi_instance	{}
 language	{}
-check_updates	{}
-update_checked_at	{}
-update_skip	{}
 ",
             b(self.restore_session),
             b(self.tray_icon),
             b(self.close_to_tray),
             b(self.multi_instance),
-            self.language.key(),
-            b(self.check_updates),
-            self.update_checked_at,
-            esc(&self.update_skip)
+            self.language.key()
         ));
         out.push_str(&format!(
-            "font\t{}\nrounding\t{}\ntheme\t{}\n",
+            "font\t{}\nrounding\t{}\ntheme\t{}\npreset_light\t{}\npreset_dark\t{}\n",
             esc(&self.appearance.font),
             self.appearance.rounding.min(100),
-            self.appearance.theme.key()
+            self.appearance.theme.key(),
+            self.appearance.light_preset.key(),
+            self.appearance.dark_preset.key()
         ));
         for m in &self.rename_masks {
             out.push_str(&format!("rename_mask	{}
@@ -489,19 +491,45 @@ update_skip	{}
         out
     }
 
-    pub fn save(&self) -> Result<(), String> {
-        let Some(path) = config_path() else { return Err(tr!("Не найдена папка настроек", "Settings folder not found").into()) };
-        let out = self.to_text();
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        fs::write(&path, out).map_err(|e| e.to_string())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_folder_setting_round_trips_and_defaults_for_old_or_invalid_settings() {
+        assert_eq!(Settings::from_text("dual\t1\n").duplicate_folder_name, "Duplicates");
+        let settings = Settings { duplicate_folder_name: "Дубли фото 📷".into(), ..Settings::default() };
+        assert_eq!(Settings::from_text(&settings.to_text()).duplicate_folder_name, settings.duplicate_folder_name);
+        for invalid in ["", "../Photos", r"C:\Photos", "CON.txt", ".dupeharbor-journal"] {
+            let text = format!("duplicate_folder_name\t{invalid}\n");
+            assert_eq!(Settings::from_text(&text).duplicate_folder_name, "Duplicates", "{invalid}");
+        }
+    }
+
+    #[test]
+    fn reads_legacy_preferences_until_monkey_commander_has_its_own_settings() {
+        let root = std::env::temp_dir().join(format!("monkey-commander-settings-migration-{}", std::process::id()));
+        let old = root.join("Quokka").join("settings.txt");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::write(&old, "multi_instance\t1\nconnection\tOffice\tsftp://test@host\t\t1\n").unwrap();
+        let imported = Settings::load_from(&root);
+        assert!(imported.multi_instance);
+        assert_eq!(imported.connections[0].name, "Office");
+        assert!(!imported.connections[0].save_password);
+
+        let new = config_path(&root);
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        fs::write(&new, "multi_instance\t0\n").unwrap();
+        let current = Settings::load_from(&root);
+        assert!(!current.multi_instance && current.connections.is_empty());
+        for path in [old, new] {
+            fs::remove_file(&path).unwrap();
+            fs::remove_dir(path.parent().unwrap()).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn hotkeys_round_trip() {
@@ -523,15 +551,18 @@ mod tests {
     }
 
     #[test]
+    fn ignores_legacy_updater_preferences() {
+        let old = "check_updates\t1\nupdate_checked_at\t1763700000\nupdate_skip\t0.2.0\nassociated_icons\t1\n";
+        let settings = Settings::from_text(old);
+        assert!(settings.associated_icons);
+        for line in settings.to_text().lines() {
+            let key = line.split('\t').next().unwrap();
+            assert!(!matches!(key, "check_updates" | "update_checked_at" | "update_skip"));
+        }
+    }
+
+    #[test]
     fn associated_icons_default_and_round_trip() {
-        let d = Settings::from_text("");
-        assert!(d.check_updates && d.update_checked_at == 0 && d.update_skip.is_empty());
-        let mut s = Settings::default();
-        s.check_updates = false;
-        s.update_checked_at = 1_763_700_000;
-        s.update_skip = "0.2.0".into();
-        let r = Settings::from_text(&s.to_text());
-        assert_eq!((r.check_updates, r.update_checked_at, r.update_skip.as_str()), (false, 1_763_700_000, "0.2.0"));
         assert!(!Settings::from_text("").associated_icons);
         let enabled = Settings::from_text("associated_icons\t1\n");
         assert!(enabled.associated_icons);
@@ -623,10 +654,13 @@ mod tests {
     fn appearance_default_and_round_trip() {
         assert_eq!(Settings::from_text("").appearance, Appearance::default());
         let mut s = Settings::default();
-        s.appearance = Appearance { font: "segoe".into(), rounding: 35, theme: ThemeMode::Dark };
+        s.appearance = Appearance {
+            font: "segoe".into(), rounding: 35, theme: ThemeMode::Dark,
+            light_preset: ColorPreset::Forest, dark_preset: ColorPreset::Lavender,
+        };
         assert_eq!(Settings::from_text(&s.to_text()).appearance, s.appearance);
-        let bad = Settings::from_text("rounding\t250\ntheme\tneon\n").appearance;
-        assert_eq!((bad.rounding, bad.theme), (100, ThemeMode::Light));
+        let bad = Settings::from_text("rounding\t250\ntheme\tneon\npreset_light\tneon\n").appearance;
+        assert_eq!((bad.rounding, bad.theme, bad.light_preset), (100, ThemeMode::Light, ColorPreset::Classic));
     }
 
     #[test]

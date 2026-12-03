@@ -1,5 +1,5 @@
 //! Batch image conversion: target formats, quality settings and where each result
-//! goes. The conversion itself lives in `quokka_infra::imgconv`.
+//! goes. The conversion itself lives in `monkey_commander_infra::imgconv`.
 
 use crate::tr;
 use std::path::{Path, PathBuf};
@@ -90,6 +90,11 @@ impl ImageFormat {
         !matches!(self, ImageFormat::Jpeg)
     }
 
+    /// Whether the converter can embed EXIF in this output format.
+    pub fn supports_exif(self) -> bool {
+        matches!(self, ImageFormat::Jpeg | ImageFormat::Png)
+    }
+
     /// Key stored in the settings file.
     pub fn key(self) -> &'static str {
         self.ext()
@@ -134,6 +139,8 @@ pub struct ConvertOptions {
     pub overwrite: bool,
     /// Give results the modification time of their sources.
     pub keep_time: bool,
+    /// Copy the source photo's EXIF metadata into JPEG and PNG results.
+    pub keep_exif: bool,
     /// Added to the name of each result: `photo.png` → `photo_conv.webp`.
     pub suffix: String,
 }
@@ -150,6 +157,7 @@ impl Default for ConvertOptions {
             png: PngLevel::Default,
             overwrite: false,
             keep_time: true,
+            keep_exif: false,
             suffix: DEFAULT_SUFFIX.to_string(),
         }
     }
@@ -175,8 +183,10 @@ impl ConvertOptions {
 }
 
 /// Extensions the converter can read (lower case, no dot).
-pub const READABLE: [&str; 14] =
-    ["jpg", "jpeg", "jfif", "png", "webp", "bmp", "dib", "gif", "ico", "tif", "tiff", "tga", "qoi", "apng"];
+pub const READABLE: [&str; 17] = [
+    "jpg", "jpeg", "jfif", "png", "webp", "bmp", "dib", "gif", "ico", "tif", "tiff", "tga", "qoi", "apng",
+    "heic", "heif", "hif",
+];
 
 /// Whether `path` looks like an image the converter can read.
 pub fn can_read(path: &Path) -> bool {
@@ -238,7 +248,9 @@ mod tests {
     #[test]
     fn readable_ignores_case() {
         assert!(can_read(Path::new("A.JPEG")));
-        assert!(!can_read(Path::new("a.heic")));
+        assert!(can_read(Path::new("a.HEIC")));
+        assert!(can_read(Path::new("a.HeIf")));
+        assert!(can_read(Path::new("a.hif")));
         assert!(!can_read(Path::new("noext")));
     }
 

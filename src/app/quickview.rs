@@ -4,10 +4,10 @@
 //! stepping through a folder of pictures with the arrow keys is instant. Text files
 //! show their beginning; anything else gets a card with its icon, size and date.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use super::preview::{self, Content};
 use super::*;
-use quokka_domain::entry::Entry;
+use monkey_commander_domain::entry::Entry;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -138,7 +138,7 @@ impl QuickView {
         let cancel = Arc::new(AtomicBool::new(false));
         let (flag, tx, ctx, running, file) = (cancel.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone(), path.clone());
         running.fetch_add(1, Ordering::Relaxed);
-        let spawned = std::thread::Builder::new().name("quokka-quick-view".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("monkey-commander-quick-view".into()).spawn(move || {
             let result = preview::load(&file, &flag, MAX_SIDE).map_err(|e| e.to_string());
             running.fetch_sub(1, Ordering::Relaxed);
             if !flag.load(Ordering::Relaxed) && tx.send((file, result)).is_ok() {
@@ -173,7 +173,7 @@ impl QuickView {
         let current = panel.current().filter(|e| previewable(e)).map(|e| e.path.clone());
         // a request nobody needs any more is dropped (the thread finishes on its own)
         let mut wanted: Vec<PathBuf> = current.iter().cloned().collect();
-        let remote = quokka_domain::remote::is_remote(&panel.path);
+        let remote = monkey_commander_domain::remote::is_remote(&panel.path);
         let current_ready = current.as_ref().map_or(true, |p| self.cached(p).is_some());
         if current_ready && !remote {
             wanted.extend(Self::neighbours(panel));
@@ -296,7 +296,7 @@ impl QuickView {
                 let t = a + k as f32 / 24.0 * std::f32::consts::PI * 1.5;
                 c + vec2(t.cos(), t.sin()) * 14.0
             }).collect();
-            p.add(egui::Shape::line(points, Stroke::new(2.5, BLUE)));
+            p.add(egui::Shape::line(points, Stroke::new(2.5, BLUE())));
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }

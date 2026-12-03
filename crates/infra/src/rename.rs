@@ -2,7 +2,7 @@
 //! swaps (`a → b`, `b → a`): when a target is another item of the batch, everything
 //! goes through temporary names first. On failure what was already renamed is put back.
 
-use quokka_domain::trf;
+use monkey_commander_domain::trf;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ fn key(p: &Path) -> String {
 
 fn temp_name(p: &Path, i: usize) -> PathBuf {
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    p.with_file_name(format!(".{name}.quokka-{}-{i}.tmp", std::process::id()))
+    p.with_file_name(format!(".{name}.monkey-commander-{}-{i}.tmp", std::process::id()))
 }
 
 /// Undo `done` (pairs already renamed `from → to`), newest first; best effort.
@@ -27,6 +27,11 @@ fn roll_back(done: &[(PathBuf, PathBuf)]) {
 /// an error after restoring the original names.
 pub fn rename_batch(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let pairs: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(a, b)| a != b).cloned().collect();
+    #[cfg(windows)]
+    for (from, to) in &pairs {
+        crate::fsops::validate_smb_item(from)?;
+        crate::fsops::validate_smb_item(to)?;
+    }
     let sources: HashSet<String> = pairs.iter().map(|(a, _)| key(a)).collect();
     // a target that is another source (not a case-only change of itself) needs the 2-step way
     let chained = pairs.iter().any(|(a, b)| key(a) != key(b) && sources.contains(&key(b)));
@@ -73,7 +78,7 @@ mod tests {
     use super::*;
 
     fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("quokka-rename-{tag}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("monkey-commander-rename-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

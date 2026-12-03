@@ -1,10 +1,10 @@
 //! Background file operations (copy / move / delete) with progress and cancellation.
 
-use quokka_domain::{tr, trf};
-use quokka_core::job::{Job, Reporter};
-use quokka_core::ports::FileOps;
-use quokka_core::Waker;
-use quokka_domain::OpSpec;
+use monkey_commander_domain::{tr, trf};
+use monkey_commander_core::job::{Job, Reporter};
+use monkey_commander_core::ports::FileOps;
+use monkey_commander_core::Waker;
+use monkey_commander_domain::OpSpec;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -174,7 +174,7 @@ fn remove_rec(p: &Path, rep: &mut Reporter) -> io::Result<()> {
 }
 
 fn summary(verb: &str, n: usize, skipped: usize) -> String {
-    let mut s = format!("{verb}: {}", quokka_domain::format::items_text(n as u64));
+    let mut s = format!("{verb}: {}", monkey_commander_domain::format::items_text(n as u64));
     if skipped > 0 {
         s.push_str(&trf!(", пропущено существующих: {skipped}", ", existing skipped: {skipped}"));
     }
@@ -182,8 +182,11 @@ fn summary(verb: &str, n: usize, skipped: usize) -> String {
 }
 
 pub fn start_copy(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: Waker) -> Job {
-    let title = trf!("Копирование: {}", "Copying: {}", quokka_domain::format::items_text(sources.len() as u64));
+    let title = trf!("Копирование: {}", "Copying: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, true, waker, move |rep| {
+        if sources.len() > 1 && sources.iter().any(|p| crate::archive::is_member(p)) {
+            crate::safe_write::check_target(&dest).map_err(|e| err_msg(e, &dest))?;
+        }
         let pairs = resolve(&sources, &dest)?;
         rep.total = pairs.iter().map(|(s, _)| tree_size(s).0).sum();
         rep.tick(true);
@@ -199,7 +202,7 @@ pub fn start_copy(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: 
 }
 
 pub fn start_move(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: Waker) -> Job {
-    let title = trf!("Перемещение: {}", "Moving: {}", quokka_domain::format::items_text(sources.len() as u64));
+    let title = trf!("Перемещение: {}", "Moving: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, false, waker, move |rep| {
         let pairs = resolve(&sources, &dest)?;
         move_pairs(&pairs, overwrite, rep)
@@ -209,7 +212,7 @@ pub fn start_move(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: 
 /// Undo of a move: each `(current, original)` goes back to `original`. Items whose
 /// original place is taken again are skipped, nothing is overwritten.
 pub fn start_move_back(pairs: Vec<(PathBuf, PathBuf)>, waker: Waker) -> Job {
-    let title = trf!("Отмена перемещения: {}", "Undoing move: {}", quokka_domain::format::items_text(pairs.len() as u64));
+    let title = trf!("Отмена перемещения: {}", "Undoing move: {}", monkey_commander_domain::format::items_text(pairs.len() as u64));
     Job::spawn(title, false, waker, move |rep| {
         for (_, original) in &pairs {
             if let Some(parent) = original.parent() {
@@ -283,7 +286,7 @@ fn move_pairs(pairs: &[(PathBuf, PathBuf)], overwrite: bool, rep: &mut Reporter)
 }
 
 pub fn start_delete(sources: Vec<PathBuf>, waker: Waker) -> Job {
-    let title = trf!("Удаление: {}", "Deleting: {}", quokka_domain::format::items_text(sources.len() as u64));
+    let title = trf!("Удаление: {}", "Deleting: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, false, waker, move |rep| {
         rep.total = sources.iter().map(|s| tree_size(s).1).sum();
         rep.tick(true);
@@ -329,7 +332,7 @@ fn zip_rec(z: &mut crate::zip::ZipWriter, src: &Path, name: &str, out: &Path, re
 
 /// Pack `sources` into a new ZIP file at `dest`.
 pub fn start_zip(sources: Vec<PathBuf>, dest: PathBuf, waker: Waker) -> Job {
-    let title = trf!("Архивация: {}", "Zipping: {}", quokka_domain::format::items_text(sources.len() as u64));
+    let title = trf!("Архивация: {}", "Zipping: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, true, waker, move |rep| {
         rep.total = sources.iter().map(|s| tree_size(s).0).sum();
         rep.tick(true);
@@ -345,7 +348,7 @@ pub fn start_zip(sources: Vec<PathBuf>, dest: PathBuf, waker: Waker) -> Job {
             return Err(if e.kind() == io::ErrorKind::Interrupted { tr!("Отменено", "Cancelled").into() } else { format!("{}: {}", name_of(&dest), e) });
         }
         let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-        Ok(trf!("Создан архив «{}» ({})", "Archive “{}” created ({})", name_of(&dest), quokka_domain::format::format_size(size)))
+        Ok(trf!("Создан архив «{}» ({})", "Archive “{}” created ({})", name_of(&dest), monkey_commander_domain::format::format_size(size)))
     })
 }
 
@@ -357,6 +360,7 @@ pub fn start_unzip(archive: PathBuf, dest: PathBuf, overwrite: bool, waker: Wake
         let mut z = crate::zip::ZipReader::open(&archive).map_err(fail)?;
         rep.total = z.entries.iter().map(|e| e.size).sum();
         rep.tick(true);
+        crate::safe_write::check_target(&dest).map_err(|e| err_msg(e, &dest))?;
         fs::create_dir_all(&dest).map_err(|e| err_msg(e, &dest))?;
         let mut files = 0usize;
         let mut unsafe_names = 0usize;
@@ -367,48 +371,15 @@ pub fn start_unzip(archive: PathBuf, dest: PathBuf, overwrite: bool, waker: Wake
                 continue;
             };
             let target = dest.join(&rel);
-            if z.entries[i].dir {
-                fs::create_dir_all(&target).map_err(|e| err_msg(e, &target))?;
-                continue;
+            if crate::archive::extract_entry(&mut z, i, &target, overwrite, rep)
+                .map_err(|e| err_msg(e, &target))?
+            {
+                files += 1;
             }
-            rep.current = name_of(&target);
-            rep.tick(false);
-            if target.exists() && !overwrite {
-                rep.skipped += 1;
-                rep.done += z.entries[i].size;
-                continue;
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| err_msg(e, parent))?;
-            }
-            let modified = z.entries[i].modified();
-            let result = (|| -> io::Result<()> {
-                let mut out = io::BufWriter::new(File::create(&target)?);
-                let cancel = rep.cancel.clone();
-                z.extract(i, &mut out, |n| {
-                    rep.done += n;
-                    rep.tick(false);
-                    if cancel.load(Ordering::Relaxed) {
-                        Err(io::Error::new(io::ErrorKind::Interrupted, tr!("Отменено", "Cancelled")))
-                    } else {
-                        Ok(())
-                    }
-                })?;
-                let f = out.into_inner().map_err(|e| e.into_error())?;
-                if let Some(t) = modified {
-                    let _ = f.set_modified(t);
-                }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                let _ = fs::remove_file(&target); // never leave a half-written file behind
-                return Err(err_msg(e, &target));
-            }
-            files += 1;
         }
         rep.done = rep.total;
         rep.tick(true);
-        let mut s = trf!("Распаковано из «{}»: {}", "Extracted from “{}”: {}", name_of(&archive), quokka_domain::format::items_text(files as u64));
+        let mut s = trf!("Распаковано из «{}»: {}", "Extracted from “{}”: {}", name_of(&archive), monkey_commander_domain::format::items_text(files as u64));
         if rep.skipped > 0 {
             s.push_str(&trf!(", пропущено существующих: {}", ", existing skipped: {}", rep.skipped));
         }
@@ -469,7 +440,7 @@ fn recycle_one(_p: &Path) -> io::Result<()> {
 pub const HAS_RECYCLE_BIN: bool = cfg!(windows);
 
 pub fn start_recycle(sources: Vec<PathBuf>, waker: Waker) -> Job {
-    let title = trf!("Перемещение в корзину: {}", "Moving to Recycle Bin: {}", quokka_domain::format::items_text(sources.len() as u64));
+    let title = trf!("Перемещение в корзину: {}", "Moving to Recycle Bin: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, false, waker, move |rep| {
         rep.total = sources.len() as u64;
         rep.tick(true);
@@ -564,7 +535,7 @@ fn unrecycle_one(_p: &Path) -> io::Result<()> {
 
 /// Restore items previously sent to the Recycle Bin by [`start_recycle`].
 pub fn start_unrecycle(originals: Vec<PathBuf>, waker: Waker) -> Job {
-    let title = trf!("Восстановление из корзины: {}", "Restoring from Recycle Bin: {}", quokka_domain::format::items_text(originals.len() as u64));
+    let title = trf!("Восстановление из корзины: {}", "Restoring from Recycle Bin: {}", monkey_commander_domain::format::items_text(originals.len() as u64));
     Job::spawn(title, false, waker, move |rep| {
         rep.total = originals.len() as u64;
         rep.tick(true);
@@ -586,7 +557,7 @@ pub fn start_unrecycle(originals: Vec<PathBuf>, waker: Waker) -> Job {
             Some(first) if errors.len() == 1 && restored == 0 => Err(trf!("Не удалось восстановить {first}", "Failed to restore {first}")),
             Some(first) => Err(trf!(
                 "Восстановлено: {}, не удалось: {} ({first})", "Restored: {}, failed: {} ({first})",
-                quokka_domain::format::items_text(restored as u64),
+                monkey_commander_domain::format::items_text(restored as u64),
                 errors.len()
             )),
         }
@@ -758,7 +729,7 @@ fn start_remote(spec: &OpSpec, waker: Waker) -> Option<Job> {
         OpSpec::MoveBack { pairs } if pairs.iter().any(|(a, b)| xfer::involves_remote(&[a.clone(), b.clone()], None)) => {
             Job::spawn(title, false, waker, move |rep| {
                 for (from, to) in &pairs {
-                    let parent = quokka_domain::paths::parent_of(to).unwrap_or_default();
+                    let parent = monkey_commander_domain::paths::parent_of(to).unwrap_or_default();
                     if !parent.as_os_str().is_empty() {
                         crate::xfer::mkdir_all(&parent).map_err(|e| e.to_string())?;
                     }
@@ -776,7 +747,22 @@ fn start_remote(spec: &OpSpec, waker: Waker) -> Option<Job> {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
-    use quokka_core::queue::{Finished, Queue};
+    use monkey_commander_core::queue::{Finished, Queue};
+
+    #[cfg(windows)]
+    #[test]
+    fn smb_share_entries_are_navigation_targets_and_share_contents_are_writable() {
+        let host = PathBuf::from(r"\\fileserver");
+        let share = PathBuf::from(r"\\fileserver\photos");
+        let item = share.join("album.jpg");
+        for root in [&host, &share] {
+            assert!(validate_operation(&OpSpec::Delete { sources: vec![root.clone()] }).is_err());
+            assert!(validate_operation(&OpSpec::MoveBack { pairs: vec![(item.clone(), root.clone())] }).is_err());
+        }
+        assert!(validate_operation(&OpSpec::Copy { sources: vec![item.clone()], dest: host, overwrite: false }).is_err());
+        assert!(validate_operation(&OpSpec::Copy { sources: vec!["local.jpg".into()], dest: share, overwrite: false }).is_ok());
+        assert!(validate_operation(&OpSpec::Delete { sources: vec![item] }).is_ok());
+    }
 
     fn wait(q: &mut Queue) -> Vec<Finished> {
         let mut all = Vec::new();
@@ -792,7 +778,7 @@ mod queue_tests {
 
     #[test]
     fn zip_unzip_delete_in_order() {
-        let dir = std::env::temp_dir().join("quokka-queue-test");
+        let dir = std::env::temp_dir().join("monkey-commander-queue-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src")).unwrap();
         fs::write(dir.join("src/a.txt"), "данные".repeat(1000)).unwrap();
@@ -813,7 +799,7 @@ mod queue_tests {
 
     #[test]
     fn move_then_move_back() {
-        let dir = std::env::temp_dir().join("quokka-move-undo-test");
+        let dir = std::env::temp_dir().join("monkey-commander-move-undo-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("src/папка")).unwrap();
         fs::create_dir_all(dir.join("dst")).unwrap();
@@ -845,7 +831,7 @@ mod tests {
 
     #[test]
     fn recycle_from_worker_thread() {
-        let dir = std::env::temp_dir().join("quokka-recycle-test");
+        let dir = std::env::temp_dir().join("monkey-commander-recycle-test");
         let _ = fs::create_dir_all(&dir);
         let f = dir.join("удалить меня.txt");
         fs::write(&f, b"x").unwrap();
@@ -858,7 +844,18 @@ mod tests {
 
 }
 
-/// ZIP folders are read-only; only Copy may read virtual members.
+/// A server listing and its share entries are navigation targets. Mutating a share
+/// root as if it were an ordinary folder could affect every file in the share.
+#[cfg(windows)]
+pub(crate) fn validate_smb_item(path: &Path) -> Result<(), String> {
+    use monkey_commander_domain::{paths::smb_share_server, remote::smb_server};
+    if smb_server(path).is_some() || smb_share_server(path).is_some() {
+        return Err(tr!("Сначала откройте общую папку и выберите файлы внутри неё.", "Open a share and select the files inside it first.").into());
+    }
+    Ok(())
+}
+
+/// Check the virtual folders involved before starting a background operation.
 pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
     let readonly = || Err(tr!("Архив открыт только для чтения. F5 — извлечь выбранное в обычную папку.", "Archive is read-only. F5 extracts selected items to a regular folder.").into());
     let (sources, dest, allow_members): (&[PathBuf], Option<&Path>, bool) = match spec {
@@ -867,8 +864,19 @@ pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
         OpSpec::ConvertImages { sources, dest: None, .. } => (sources, None, false),
         OpSpec::Delete { sources } | OpSpec::Recycle { sources } => (sources, None, false),
         OpSpec::Unzip { archive, dest, .. } => (std::slice::from_ref(archive), Some(dest), false),
-        _ => return Ok(()),
+        OpSpec::Restore { .. } | OpSpec::MoveBack { .. } => {
+            #[cfg(windows)]
+            for path in spec.paths() { validate_smb_item(path)?; }
+            return Ok(());
+        }
     };
+    #[cfg(windows)]
+    {
+        for source in sources { validate_smb_item(source)?; }
+        if dest.is_some_and(|p| monkey_commander_domain::remote::smb_server(p).is_some()) {
+            return Err(tr!("В качестве места назначения выберите общую папку сервера.", "Select a share on the server as the destination.").into());
+        }
+    }
     if matches!(spec, OpSpec::Zip { .. } | OpSpec::Unzip { .. }) && crate::xfer::involves_remote(sources, dest) {
         return Err(tr!("Архивы на сервере не поддерживаются — сначала скопируйте файлы на диск.", "Archives on a server are not supported — copy the files to a local disk first.").into());
     }
@@ -887,7 +895,7 @@ pub fn open_terminal(path: &Path) -> io::Result<()> {
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NEW_CONSOLE gives this explicitly requested interactive terminal
-        // its own visible window (Quokka is a GUI executable).
+        // its own visible window (Monkey Commander is a GUI executable).
         std::process::Command::new("powershell.exe").args(["-NoLogo", "-NoExit"])
             .current_dir(folder).creation_flags(0x00000010).spawn()?;
     }

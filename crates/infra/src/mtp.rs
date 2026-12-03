@@ -8,7 +8,7 @@
 //! are background threads, except [`devices`] reading the cached list.
 
 use crate::net::{RemoteWriter, Stat};
-use quokka_domain::remote::{self, Protocol, Site};
+use monkey_commander_domain::remote::{self, Protocol, Site};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -563,7 +563,7 @@ mod imp {
 pub(crate) fn not_connected(site: &Site) -> io::Error {
     io::Error::new(
         io::ErrorKind::NotConnected,
-        quokka_domain::trf!("Устройство «{}» не подключено", "Device “{}” is not connected", site.host),
+        monkey_commander_domain::trf!("Устройство «{}» не подключено", "Device “{}” is not connected", site.host),
     )
 }
 
@@ -734,10 +734,10 @@ impl Remote {
             None => return Err(io::ErrorKind::InvalidInput.into()),
         };
         if dir == "/" {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, quokka_domain::tr!("Файлы нельзя класть в корень устройства — откройте его хранилище", "Files cannot be put in the device root — open one of its storages")));
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, monkey_commander_domain::tr!("Файлы нельзя класть в корень устройства — откройте его хранилище", "Files cannot be put in the device root — open one of its storages")));
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let tmpdir = std::env::temp_dir().join(format!("quokka-mtp-{}-{stamp}", std::process::id()));
+        let tmpdir = std::env::temp_dir().join(format!("monkey-commander-mtp-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&tmpdir)?;
         // the temporary file already has the final name: the shell copies it as is
         let temp = tmpdir.join(&name);

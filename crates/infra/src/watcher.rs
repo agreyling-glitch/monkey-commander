@@ -2,7 +2,7 @@
 //! inotify / FSEvents elsewhere).
 
 use notify::{Event, EventKind, RecursiveMode, Watcher as _};
-use quokka_core::ports::{WatchGuard, Watcher};
+use monkey_commander_core::ports::{WatchGuard, Watcher};
 use std::path::Path;
 
 pub struct NotifyWatcher;
@@ -10,7 +10,7 @@ pub struct NotifyWatcher;
 impl Watcher for NotifyWatcher {
     fn watch(&self, dir: &Path, on_change: Box<dyn Fn() + Send + Sync>) -> Option<WatchGuard> {
         // SFTP has no change notifications; tabs refresh after their own operations
-        if quokka_domain::remote::is_remote(dir) {
+        if monkey_commander_domain::remote::is_remote(dir) {
             return None;
         }
         let archive = crate::archive::location(dir);
@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     fn reports_new_files_until_dropped() {
-        let dir = std::env::temp_dir().join(format!("quokka-watch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("monkey-commander-watch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let hits = Arc::new(AtomicUsize::new(0));

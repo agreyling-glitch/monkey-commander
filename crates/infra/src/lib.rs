@@ -1,19 +1,24 @@
-//! Infrastructure layer of Quokka: adapters that implement the core ports on top of
+//! Infrastructure layer of Monkey Commander: adapters that implement the core ports on top of
 //! `std::fs`, `notify` and the Windows shell, plus OS services the UI uses directly
 //! (clipboard, drag and drop, icons) and engines with their own I/O (ZIP, search).
 
 pub mod archive;
 pub mod clipboard;
+#[cfg(windows)]
+pub mod codec_preview;
 pub mod drives;
+pub mod duplicates;
 pub mod creds;
 pub mod fsops;
 pub mod ftp;
+pub mod heif;
 pub mod iconsrc;
 pub mod net;
 pub mod pick;
 pub mod imgconv;
 pub mod mtp;
 pub mod rename;
+mod safe_write;
 pub mod search;
 pub mod sftp;
 #[cfg(test)]
@@ -24,16 +29,25 @@ pub mod shell_dnd;
 pub mod shell_menu;
 pub mod shell_new;
 pub mod shell_props;
+mod smb;
 pub mod ssh_term;
 pub mod stdfs;
-pub mod update;
 pub mod watcher;
 pub mod xfer;
 pub mod zip;
 
-use quokka_core::ports::Services;
-use quokka_core::Waker;
+use monkey_commander_core::ports::Services;
+use monkey_commander_core::Waker;
 use std::sync::Arc;
+
+/// Publish complete settings and backup files while retaining existing file permissions.
+pub fn write_settings_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    safe_write::write_staged(path, true, |file, _| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    })
+}
 
 /// The production adapters, ready to hand to tabs.
 pub fn services(waker: Waker) -> Services {

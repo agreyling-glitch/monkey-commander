@@ -7,25 +7,26 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 regex = "1"
 
 [package]
-name = "quokka-file-manager"
-version = "0.4.0"
+name = "monkey-commander"
+version = "0.4.1"
 edition = "2024"
-description = "Quokka — a dual-pane file manager with F1–F12 hotkeys"
+description = "Monkey Commander — a dual-pane file manager with F1–F12 hotkeys"
 
 [[bin]]
-name = "quokka"
+name = "monkey-commander"
 path = "src/main.rs"
 
 [dependencies]
-quokka-domain = { path = "crates/domain" }
-quokka-core = { path = "crates/core" }
-quokka-infra = { path = "crates/infra" }
+monkey-commander-domain = { path = "crates/domain" }
+monkey-commander-core = { path = "crates/core" }
+monkey-commander-infra = { path = "crates/infra" }
 # glow (OpenGL) as before 0.37, which switched the default renderer to wgpu
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "links"] }
 chrono = { workspace = true }
+kamadak-exif = "0.6.1"
 resvg = { version = "0.50", default-features = false }
 raw-window-handle = "0.6"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp", "ico", "tiff"] }
 
 [build-dependencies]
 resvg = { version = "0.50", default-features = false }

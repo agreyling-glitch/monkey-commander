@@ -1,6 +1,6 @@
 //! Saved passwords in the Windows Credential Manager («Диспетчер учётных данных»,
-//! generic credentials named `Quokka:<url>`), encrypted by Windows for the current
-//! user. Quokka's own settings file never holds a password.
+//! generic credentials named `Monkey Commander:<url>`), encrypted by Windows for the current
+//! user. Monkey Commander's own settings file never holds a password.
 
 #[cfg(windows)]
 mod imp {
@@ -76,9 +76,9 @@ mod imp {
     }
 }
 
-/// Credential name of a server login, e.g. `Quokka:sftp://bob@example.com`.
+/// Credential name of a server login, e.g. `Monkey Commander:sftp://bob@example.com`.
 pub fn target(url: &str) -> String {
-    format!("Quokka:{url}")
+    format!("Monkey Commander:{url}")
 }
 
 /// Remember the password (or key passphrase) for `url`.
@@ -99,7 +99,7 @@ pub fn delete(url: &str) -> Result<(), String> {
 mod tests {
     #[test]
     fn save_load_delete() {
-        let url = format!("sftp://test@quokka-unit-test-{}", std::process::id());
+        let url = format!("sftp://test@monkey-commander-unit-test-{}", std::process::id());
         super::save(&url, "test", "пароль 🔑").unwrap();
         assert_eq!(super::load(&url).as_deref(), Some("пароль 🔑"));
         super::save(&url, "test", "new").unwrap();

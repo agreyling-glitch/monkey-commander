@@ -1,20 +1,30 @@
-//! Batch image conversion on the `image` crate (lossy WebP through libwebp). Files
-//! are converted in parallel, one worker per core; one broken file does not stop
-//! the batch. The rules (formats, target names) live in `quokka_domain::imgconv`.
+//! Batch image conversion using the photo decoders and encoders. Files
+//! are converted in parallel; one broken file does not stop
+//! the batch. The rules (formats, target names) live in `monkey_commander_domain::imgconv`.
 
-use quokka_core::job::{Job, Reporter};
-use quokka_core::Waker;
-use quokka_domain::format::items_text;
-use quokka_domain::imgconv::{can_read, is_previous_result, target_path, ConvertOptions, ImageFormat, PngLevel};
-use quokka_domain::{tr, trf};
+use monkey_commander_core::job::{Job, Reporter};
+use monkey_commander_core::Waker;
+use monkey_commander_domain::format::items_text;
+use monkey_commander_domain::imgconv::{can_read, is_previous_result, target_path, ConvertOptions, ImageFormat, PngLevel};
+use monkey_commander_domain::kind::is_heif_extension;
+use monkey_commander_domain::{tr, trf};
 use image::codecs::{avif, bmp, gif, ico, jpeg, png, qoi, tga, tiff, webp as iwebp};
-use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage};
-use std::fs::{self, File};
-use std::io::{BufWriter, Cursor, Seek, Write};
+use image::metadata::Orientation;
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Rgba, RgbaImage};
+use std::fs;
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Mutex, MutexGuard};
 use std::thread;
+
+mod exif;
+
+pub(crate) struct ConversionImage {
+    pub(crate) pixels: DynamicImage,
+    pub(crate) icc: Vec<u8>,
+    pub(crate) exif: Option<Vec<u8>>,
+}
 
 /// One file to convert: source and where the result goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,32 +77,61 @@ fn image_err(e: image::ImageError) -> String {
     }
 }
 
-/// Decode `path`, turning it upright by its EXIF orientation (the tag itself is not
-/// carried over, so the pixels must already be rotated).
-fn load(path: &Path) -> Result<DynamicImage, String> {
+fn is_heif(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| is_heif_extension(&e.to_ascii_lowercase()))
+}
+
+// Full-resolution HEIF can need several hundred MiB per photo. Share these slots
+// across size estimates and conversion jobs, including the encode and its buffers.
+const HEIF_WORKERS: usize = if cfg!(target_pointer_width = "32") { 1 } else { 2 };
+static HEIF_SLOTS: [Mutex<()>; HEIF_WORKERS] = [const { Mutex::new(()) }; HEIF_WORKERS];
+
+fn reserve_heif_worker(path: &Path, worker: usize) -> Option<MutexGuard<'static, ()>> {
+    is_heif(path).then(|| HEIF_SLOTS[worker % HEIF_WORKERS].lock().unwrap_or_else(|err| err.into_inner()))
+}
+
+/// Decode the original at full resolution and bake its orientation into the pixels.
+fn load(path: &Path, options: &ConvertOptions) -> Result<ConversionImage, String> {
+    let keep_exif = options.keep_exif && options.format.supports_exif();
+    if is_heif(path) {
+        return crate::heif::load_for_conversion(path, options.format, keep_exif).map_err(image_err);
+    }
     let reader = ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
     let mut decoder = reader.into_decoder().map_err(image_err)?;
-    let orientation = decoder.orientation().ok();
+    let mut exif = match decoder.exif_metadata() {
+        Ok(exif) => exif,
+        Err(err) if keep_exif => return Err(image_err(err)),
+        Err(_) => None,
+    };
+    // Some older WebP writers include the JPEG APP1 signature in their EXIF chunk.
+    if let Some(packet) = &mut exif && packet.starts_with(b"Exif\0\0") {
+        packet.drain(..6);
+    }
+    let orientation = exif.as_deref().and_then(Orientation::from_exif_chunk)
+        .or_else(|| decoder.orientation().ok());
+    if !keep_exif {
+        exif = None;
+    }
     let mut img = DynamicImage::from_decoder(decoder).map_err(image_err)?;
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
-    Ok(img)
+    Ok(ConversionImage { pixels: img, icc: Vec::new(), exif })
 }
 
 /// Pixels on a white background, for formats without transparency.
-fn flatten(img: &DynamicImage) -> DynamicImage {
+fn flatten(img: DynamicImage) -> DynamicImage {
     if !img.color().has_alpha() {
-        return DynamicImage::ImageRgb8(img.to_rgb8());
+        return DynamicImage::ImageRgb8(img.into_rgb8());
     }
-    let mut rgba = img.to_rgba8();
+    let mut rgba = img.into_rgba8();
     for Rgba([r, g, b, a]) in rgba.pixels_mut() {
         let a16 = *a as u16;
         let mix = |c: u8| ((c as u16 * a16 + 255 * (255 - a16) + 127) / 255) as u8;
         (*r, *g, *b) = (mix(*r), mix(*g), mix(*b));
         *a = 255;
     }
-    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).to_rgb8())
+    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(rgba).into_rgb8())
 }
 
 /// 8 bits per channel, RGBA if the source has alpha, otherwise RGB.
@@ -114,17 +153,39 @@ fn to_int(img: DynamicImage) -> DynamicImage {
 }
 
 /// Encode `img` as `o.format` into `w`.
-fn encode<W: Write + Seek>(img: DynamicImage, o: &ConvertOptions, w: &mut W) -> Result<(), String> {
+fn encode<W: Write + Seek>(image: ConversionImage, o: &ConvertOptions, w: &mut W) -> Result<(), String> {
+    let ConversionImage { pixels: img, icc, mut exif } = image;
+    if let Some(packet) = &mut exif {
+        if o.format == ImageFormat::Jpeg && packet.len() > (u16::MAX as usize - 2 - 6) {
+            // JPEG APP1 includes its two-byte length and six-byte Exif signature.
+            return Err(tr!("Данные EXIF слишком велики для JPEG. Выберите PNG или отключите сохранение EXIF.",
+                "The original EXIF is too large for JPEG. Choose PNG or turn off EXIF preservation.").into());
+        }
+        exif::update_for_pixels(packet, img.width(), img.height()).ok_or_else(||
+            tr!("Не удалось сохранить повреждённые данные EXIF", "Cannot preserve malformed EXIF metadata").to_string())?;
+    }
     let q = o.quality();
     let r = match o.format {
-        ImageFormat::Jpeg => flatten(&img).write_with_encoder(jpeg::JpegEncoder::new_with_quality(&mut *w, q)),
+        ImageFormat::Jpeg => {
+            let mut encoder = jpeg::JpegEncoder::new_with_quality(&mut *w, q);
+            encoder.set_icc_profile(icc).map_err(|e| e.to_string())?;
+            if let Some(packet) = exif {
+                encoder.set_exif_metadata(packet).map_err(|e| e.to_string())?;
+            }
+            flatten(img).write_with_encoder(encoder)
+        }
         ImageFormat::Png => {
             let level = match o.png {
                 PngLevel::Fast => png::CompressionType::Fast,
                 PngLevel::Default => png::CompressionType::Default,
                 PngLevel::Best => png::CompressionType::Best,
             };
-            to_int(img).write_with_encoder(png::PngEncoder::new_with_quality(&mut *w, level, png::FilterType::Adaptive))
+            let mut encoder = png::PngEncoder::new_with_quality(&mut *w, level, png::FilterType::Adaptive);
+            encoder.set_icc_profile(icc).map_err(|e| e.to_string())?;
+            if let Some(packet) = exif {
+                encoder.set_exif_metadata(packet).map_err(|e| e.to_string())?;
+            }
+            to_int(img).write_with_encoder(encoder)
         }
         ImageFormat::Webp if o.lossless => to_8bit(&img).write_with_encoder(iwebp::WebPEncoder::new_lossless(&mut *w)),
         ImageFormat::Webp => {
@@ -164,30 +225,32 @@ fn convert_one(item: &Item, o: &ConvertOptions) -> Result<Outcome, String> {
     if item.dst.exists() && !o.overwrite {
         return Ok(Outcome::Skipped);
     }
-    let img = load(&item.src)?;
+    let img = load(&item.src, o)?;
     let dir = item.dst.parent().unwrap_or(Path::new(""));
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(item.dst.file_name().unwrap_or_default());
-    tmp_name.push(".quokka-tmp");
-    let tmp = dir.join(tmp_name);
-    let written = (|| {
-        let mut w = BufWriter::new(File::create(&tmp).map_err(|e| e.to_string())?);
-        encode(img, o, &mut w)?;
-        let file = w.into_inner().map_err(|e| e.error().to_string())?;
-        if o.keep_time {
-            if let Ok(t) = fs::metadata(&item.src).and_then(|m| m.modified()) {
-                let _ = file.set_modified(t);
-            }
-        }
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        fs::rename(&tmp, &item.dst).map_err(|e| e.to_string())
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+    // Two inputs with the same stem may map to one output in a parallel batch.
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".monkey-commander-convert-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    written.map(|()| Outcome::Converted)
+    let mut staging = builder.tempfile_in(dir).map_err(|e| e.to_string())?;
+    let mut writer = BufWriter::new(staging.as_file_mut());
+    encode(img, o, &mut writer)?;
+    let file = writer.into_inner().map_err(|e| e.error().to_string())?;
+    if o.keep_time && let Ok(t) = fs::metadata(&item.src).and_then(|m| m.modified()) {
+        let _ = file.set_modified(t);
+    }
+    file.sync_all().map_err(|e| e.to_string())?;
+    let temp = staging.into_temp_path();
+    let result = if o.overwrite { temp.persist(&item.dst) } else { temp.persist_noclobber(&item.dst) };
+    match result {
+        Ok(()) => Ok(Outcome::Converted),
+        Err(e) if !o.overwrite && e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(Outcome::Skipped),
+        Err(e) => Err(e.error.to_string()),
+    }
 }
 
 fn name_of(p: &Path) -> String {
@@ -206,7 +269,10 @@ fn run(sources: &[PathBuf], dest: Option<&Path>, o: &ConvertOptions, rep: &mut R
     rep.total = items.len() as u64;
     rep.tick(true);
 
-    let workers = thread::available_parallelism().map_or(2, |n| n.get()).min(items.len()).max(1);
+    let mut workers = thread::available_parallelism().map_or(2, |n| n.get()).min(items.len());
+    if items.iter().any(|item| is_heif(&item.src)) {
+        workers = workers.min(HEIF_WORKERS);
+    }
     let next = AtomicUsize::new(0);
     let cancel = rep.cancel.clone();
     let (tx, rx) = mpsc::channel::<(usize, Result<Outcome, String>)>();
@@ -217,14 +283,18 @@ fn run(sources: &[PathBuf], dest: Option<&Path>, o: &ConvertOptions, rep: &mut R
             let tx = tx.clone();
             let (items, next, cancel) = (&items, &next, &cancel);
             // AVIF encoding (rav1e) wants more stack than the 2 MB default
-            let spawned = thread::Builder::new().name(format!("quokka-img-{i}")).stack_size(16 * 1024 * 1024).spawn_scoped(s, move || loop {
+            let spawned = thread::Builder::new().name(format!("monkey-commander-img-{i}")).stack_size(16 * 1024 * 1024).spawn_scoped(s, move || loop {
                 if cancel.load(Ordering::Relaxed) {
                     break;
                 }
                 let k = next.fetch_add(1, Ordering::Relaxed);
                 let Some(item) = items.get(k) else { break };
+                let _slot = reserve_heif_worker(&item.src, i);
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
                 let r = std::panic::catch_unwind(|| convert_one(item, o))
-                    .unwrap_or_else(|e| Err(quokka_core::job::panic_text(&e)));
+                    .unwrap_or_else(|e| Err(monkey_commander_core::job::panic_text(&e)));
                 if tx.send((k, r)).is_err() {
                     break;
                 }
@@ -288,6 +358,39 @@ pub struct Estimate {
 /// to answer in about a second even for AVIF.
 const SAMPLES: usize = 4;
 
+/// Measure the encoded size without retaining an entire second copy of a photo in memory.
+/// Some encoders seek back to fill in headers, so track the length separately from the cursor.
+#[derive(Default)]
+struct EncodedSize {
+    position: u64,
+    length: u64,
+}
+
+impl Write for EncodedSize {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !bytes.is_empty() {
+            self.position = self.position.checked_add(bytes.len() as u64).ok_or(io::ErrorKind::FileTooLarge)?;
+            self.length = self.length.max(self.position);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for EncodedSize {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.position = match from {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::Current(offset) => self.position.checked_add_signed(offset),
+            SeekFrom::End(offset) => self.length.checked_add_signed(offset),
+        }.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.position)
+    }
+}
+
 /// Estimate the size of the results: convert up to [`SAMPLES`] files spread over the
 /// selection in memory and scale their size ratio to all the images. `files == 0` if
 /// there are no images; `None` if cancelled or no sample could be converted.
@@ -304,16 +407,18 @@ pub fn estimate(sources: &[PathBuf], o: &ConvertOptions, cancel: &AtomicBool) ->
     let results: Vec<Option<(u64, u64)>> = thread::scope(|s| {
         let handles: Vec<_> = picks
             .iter()
-            .map(|&k| {
+            .enumerate()
+            .map(|(worker, &k)| {
                 let (item, size) = (&items[k], sizes[k]);
                 thread::Builder::new().stack_size(16 * 1024 * 1024).spawn_scoped(s, move || {
+                    let _slot = reserve_heif_worker(&item.src, worker);
                     if cancel.load(Ordering::Relaxed) || size == 0 {
                         return None;
                     }
-                    let img = load(&item.src).ok()?;
-                    let mut buf = Cursor::new(Vec::new());
+                    let img = load(&item.src, o).ok()?;
+                    let mut buf = EncodedSize::default();
                     encode(img, o, &mut buf).ok()?;
-                    Some((size, buf.into_inner().len() as u64))
+                    Some((size, buf.length))
                 })
             })
             .collect();
@@ -337,7 +442,7 @@ mod tests {
     use image::{Rgb, RgbImage};
 
     fn tmpdir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("quokka-imgconv-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("monkey-commander-imgconv-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -391,6 +496,207 @@ mod tests {
     }
 
     #[test]
+    fn heif_batch_estimates_and_converts_selected_files_and_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let direct = temp.path().join("landscape.HEIC");
+        let album = temp.path().join("album");
+        fs::create_dir_all(album.join("phone")).unwrap();
+        let landscape = include_bytes!("../tests/fixtures/apple/colors.heic");
+        let portrait = include_bytes!("../tests/fixtures/apple/rotated-grid.heic");
+        fs::write(&direct, landscape).unwrap();
+        fs::write(album.join("portrait.heif"), portrait).unwrap();
+        fs::write(album.join("phone/grid.HiF"), portrait).unwrap();
+        let sources = vec![direct, album];
+
+        for (format, output_type) in [
+            (ImageFormat::Jpeg, image::ImageFormat::Jpeg),
+            (ImageFormat::Png, image::ImageFormat::Png),
+        ] {
+            let options = ConvertOptions { format, ..Default::default() };
+            let predicted = estimate(&sources, &options, &AtomicBool::new(false)).unwrap();
+            assert_eq!((predicted.files, predicted.sampled), (3, 3));
+            assert_eq!(predicted.input_bytes, (landscape.len() + 2 * portrait.len()) as u64);
+            let dest = temp.path().join(format.ext());
+            run_sync(sources.clone(), dest.clone(), options).unwrap();
+            let mut total_bytes = 0;
+            for (stem, dimensions, red_at, blue_at) in [
+                ("landscape_conv", (64, 32), (10, 10), (50, 10)),
+                ("album/portrait_conv", (64, 128), (32, 16), (32, 112)),
+                ("album/phone/grid_conv", (64, 128), (32, 16), (32, 112)),
+            ] {
+                let path = dest.join(stem).with_extension(format.ext());
+                let bytes = fs::read(&path).unwrap();
+                total_bytes += bytes.len() as u64;
+                assert_eq!(image::guess_format(&bytes).unwrap(), output_type);
+                let decoded = image::load_from_memory(&bytes).unwrap();
+                if format == ImageFormat::Png && dimensions == (64, 128) {
+                    assert!(matches!(decoded.color(), image::ColorType::Rgb16 | image::ColorType::Rgba16));
+                    let pixels = decoded.to_rgb16();
+                    assert!(pixels.as_raw().iter().any(|&channel| channel % 257 != 0),
+                        "10-bit source was reduced to 8-bit values before encoding");
+                }
+                let image = decoded.to_rgb8();
+                assert_eq!(image.dimensions(), dimensions);
+                let red = image.get_pixel(red_at.0, red_at.1);
+                let blue = image.get_pixel(blue_at.0, blue_at.1);
+                assert!(red[0] > 180 && red[2] < 80 && blue[0] < 80 && blue[2] > 180, "{}", path.display());
+            }
+            assert_eq!(predicted.output_bytes, total_bytes);
+        }
+    }
+
+    #[test]
+    fn keep_exif_preserves_heif_capture_and_gps_in_jpeg_and_png() {
+        // Original synthetic capture: 2024:06:15 12:34:56.789 +05:45, 1°02′03″ N,
+        // 4°05′06″ W, a private MakerNote, and orientation 6 in both EXIF and HEIF.
+        const SOURCE: &[u8] = include_bytes!("../tests/fixtures/apple/capture-metadata.heic");
+        // Pillow generated this independent TIFF payload by updating only orientation
+        // and the four dimension values after the 64x32 image was rotated to 32x64.
+        const UPRIGHT: &[u8] = include_bytes!("../tests/fixtures/apple/capture-metadata-upright.exif");
+
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("capture.HEIC");
+        fs::write(&source, SOURCE).unwrap();
+        assert!(!ConvertOptions::default().keep_exif);
+        for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+            for keep_exif in [true, false] {
+                let dest = temp.path().join(format!("{}-{keep_exif}", format.ext()));
+                let options = ConvertOptions { format, keep_exif, ..Default::default() };
+                let predicted = estimate(std::slice::from_ref(&source), &options, &AtomicBool::new(false)).unwrap();
+                run_sync(vec![source.clone()], dest.clone(), options).unwrap();
+                let output = dest.join("capture_conv").with_extension(format.ext());
+                assert_eq!(fs::metadata(&output).unwrap().len(), predicted.output_bytes);
+                let mut reader = ImageReader::open(&output).unwrap().into_decoder().unwrap();
+                assert_eq!(reader.dimensions(), (32, 64));
+                assert_eq!(reader.exif_metadata().unwrap().as_deref(), keep_exif.then_some(UPRIGHT));
+                let profile = reader.icc_profile().unwrap().unwrap();
+                assert_eq!(profile.len(), 588);
+                assert!(SOURCE.windows(profile.len()).any(|p| p == profile));
+                let upright = DynamicImage::from_decoder(reader).unwrap().into_rgb8();
+                assert!(upright.get_pixel(16, 12)[0] > 180 && upright.get_pixel(16, 48)[2] > 180);
+
+                if keep_exif {
+                    let round_trip_format = if format == ImageFormat::Jpeg { ImageFormat::Png } else { ImageFormat::Jpeg };
+                    let options = ConvertOptions { format: round_trip_format, keep_exif: true, ..Default::default() };
+                    run_sync(vec![output], dest.clone(), options).unwrap();
+                    let round_trip = dest.join("capture_conv_conv").with_extension(round_trip_format.ext());
+                    let mut reader = ImageReader::open(round_trip).unwrap().into_decoder().unwrap();
+                    assert_eq!(reader.dimensions(), (32, 64));
+                    assert_eq!(reader.exif_metadata().unwrap().as_deref(), Some(UPRIGHT));
+                }
+            }
+        }
+        assert_eq!(fs::read(source).unwrap(), SOURCE);
+    }
+
+    #[test]
+    fn keep_exif_handles_exif_only_rotation_and_explicit_container_identity() {
+        let original = include_bytes!("../tests/fixtures/apple/capture-metadata.heic");
+        let temp = tempfile::tempdir().unwrap();
+        for container_identity in [false, true] {
+            let mut data = original.to_vec();
+            if container_identity {
+                let irot = data.windows(4).position(|tag| tag == b"irot").unwrap();
+                data[irot + 4] = 0; // Explicit container rotation of zero supersedes EXIF 6.
+            } else {
+                let ipma = data.windows(4).position(|tag| tag == b"ipma").unwrap();
+                // The last association of this fixture's primary image is irot (property 6).
+                assert_eq!(data[ipma + 20], 0x86);
+                data[ipma + 20] = 0; // Remove the association while preserving all file offsets.
+            }
+            let source = temp.path().join(format!("capture-{container_identity}.heic"));
+            fs::write(&source, data).unwrap();
+            for keep_exif in [false, true] {
+                let dest = temp.path().join(format!("out-{keep_exif}"));
+                let options = ConvertOptions { format: ImageFormat::Png, keep_exif, ..Default::default() };
+                run_sync(vec![source.clone()], dest.clone(), options).unwrap();
+                let output = dest.join(format!("capture-{container_identity}_conv.png"));
+                let mut reader = ImageReader::open(&output).unwrap().into_decoder().unwrap();
+                assert_eq!(reader.orientation().unwrap(), image::metadata::Orientation::NoTransforms);
+                let pixels = DynamicImage::from_decoder(reader).unwrap().into_rgb8();
+                let (dimensions, red_at, blue_at) = if container_identity {
+                    ((64, 32), (12, 16), (48, 16))
+                } else {
+                    ((32, 64), (16, 12), (16, 48))
+                };
+                assert_eq!(pixels.dimensions(), dimensions);
+                assert!(pixels.get_pixel(red_at.0, red_at.1)[0] > 180 && pixels.get_pixel(blue_at.0, blue_at.1)[2] > 180);
+            }
+        }
+    }
+
+    #[test]
+    fn keep_exif_allows_photos_without_exif_and_reports_oversized_jpeg_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("bare.hif");
+        fs::write(&source, include_bytes!("../tests/fixtures/apple/colors.heic")).unwrap();
+        for format in [ImageFormat::Jpeg, ImageFormat::Png] {
+            let options = ConvertOptions { format, keep_exif: true, ..Default::default() };
+            run_sync(vec![source.clone()], None, options).unwrap();
+            let out = temp.path().join("bare_conv").with_extension(format.ext());
+            let mut reader = ImageReader::open(out).unwrap().into_decoder().unwrap();
+            assert!(reader.exif_metadata().unwrap().is_none());
+        }
+
+        let large = temp.path().join("large.png");
+        let mut exif = include_bytes!("../tests/fixtures/apple/capture-metadata-upright.exif").to_vec();
+        exif.resize(70_000, 0);
+        let mut png = png::PngEncoder::new(fs::File::create(&large).unwrap());
+        png.set_exif_metadata(exif).unwrap();
+        DynamicImage::new_rgb8(32, 64).write_with_encoder(png).unwrap();
+        let existing = temp.path().join("large_conv.jpg");
+        fs::write(&existing, b"original contents").unwrap();
+        let options = ConvertOptions { format: ImageFormat::Jpeg, keep_exif: true, overwrite: true, ..Default::default() };
+        assert!(run_sync(vec![large], None, options).is_err());
+        assert_eq!(fs::read(existing).unwrap(), b"original contents");
+    }
+
+    #[test]
+    fn heif_sources_with_the_same_stem_publish_one_complete_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let sources = [temp.path().join("IMG_0001.heic"), temp.path().join("IMG_0001.hif")];
+        let original = include_bytes!("../tests/fixtures/apple/colors.heic");
+        for source in &sources {
+            fs::write(source, original).unwrap();
+        }
+        let out = temp.path().join("out");
+        let dst = out.join("IMG_0001_conv.png");
+        let options = ConvertOptions { format: ImageFormat::Png, ..Default::default() };
+        let start = std::sync::Barrier::new(sources.len());
+        let outcomes = thread::scope(|scope| {
+            let (start, dst, options) = (&start, &dst, &options);
+            let jobs = sources.each_ref().map(|src| scope.spawn(move || {
+                start.wait();
+                convert_one(&Item { src: src.clone(), dst: dst.clone() }, options).unwrap()
+            }));
+            jobs.map(|job| job.join().unwrap())
+        });
+        assert_eq!(outcomes.iter().filter(|o| matches!(o, Outcome::Converted)).count(), 1);
+        assert_eq!(outcomes.iter().filter(|o| matches!(o, Outcome::Skipped)).count(), 1);
+        let output = image::open(&dst).unwrap().to_rgb8();
+        assert_eq!(output.dimensions(), (64, 32));
+        assert!(output.get_pixel(10, 10)[0] > 180 && output.get_pixel(50, 10)[2] > 180);
+        assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+        for source in sources {
+            assert_eq!(fs::read(source).unwrap(), original.as_slice());
+        }
+    }
+
+    #[test]
+    fn corrupt_heif_reports_the_source_and_other_photos_still_convert() {
+        let temp = tempfile::tempdir().unwrap();
+        let good = temp.path().join("good.heic");
+        let broken = temp.path().join("broken.heif");
+        fs::write(&good, include_bytes!("../tests/fixtures/apple/colors.heic")).unwrap();
+        fs::write(&broken, b"incomplete HEIF").unwrap();
+        let options = ConvertOptions { format: ImageFormat::Png, ..Default::default() };
+        let error = run_sync(vec![broken, good], None, options).unwrap_err();
+        assert!(error.contains("broken.heif"), "{error}");
+        assert!(temp.path().join("good_conv.png").is_file());
+        assert!(!temp.path().join("broken_conv.png").exists());
+    }
+
+    #[test]
     fn jpeg_gets_white_background_and_quality_changes_size() {
         let d = tmpdir("jpeg");
         let src = d.join("a.png");
@@ -426,7 +732,7 @@ mod tests {
         assert_eq!(fs::read_to_string(out.join("photos/a_conv.webp")).unwrap(), "keep me");
         assert!(!out.join("photos/notes_conv.webp").exists());
         // no temporary files left behind
-        assert!(!fs::read_dir(out.join("photos")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".quokka-tmp")));
+        assert!(!fs::read_dir(out.join("photos")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(".monkey-commander-convert-")));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -458,11 +764,11 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// Manual check against real files: `QUOKKA_EST_DIR=<folder> cargo test -p quokka-infra estimate_vs_real -- --ignored --nocapture`
+    /// Manual check against real files: `MONKEY_COMMANDER_EST_DIR=<folder> cargo test -p monkey-commander-infra estimate_vs_real -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn estimate_vs_real() {
-        let dir = PathBuf::from(std::env::var("QUOKKA_EST_DIR").unwrap());
+        let dir = PathBuf::from(std::env::var("MONKEY_COMMANDER_EST_DIR").unwrap());
         let o = ConvertOptions::default();
         let files: Vec<PathBuf> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_file() && can_read(p)).collect();
         let e = estimate(&files, &o, &AtomicBool::new(false)).unwrap();

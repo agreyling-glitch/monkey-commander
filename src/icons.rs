@@ -23,19 +23,19 @@ pub fn folder(p: &Painter, r: Rect) {
     );
 }
 
-/// Rounded coloured tile with a white type glyph (like `readme.md`, `.pdf`, `.png` in the reference).
+/// Rounded coloured tile with a type glyph (like `readme.md`, `.pdf`, `.png` in the reference).
 pub fn file(p: &Painter, r: Rect, kind: FileKind, ext: &str) {
     let c = kind.color();
     let side = r.height().min(r.width());
     let t = Rect::from_center_size(r.center(), vec2(side, side));
     p.rect_filled(t, CornerRadius::from(side * 0.24), c);
     let inner = t.shrink(side * 0.2);
-    let white = Color32::WHITE;
-    let s = Stroke::new((side * 0.075).max(1.2), white);
+    let ink = if kind == FileKind::Document { on_accent(c) } else { Color32::WHITE };
+    let s = Stroke::new((side * 0.075).max(1.2), ink);
     let at = |x: f32, y: f32| pos2(inner.left() + x * inner.width(), inner.top() + y * inner.height());
     match (kind, ext) {
         (_, "md") => {
-            p.text(at(0.36, 0.52), Align2::CENTER_CENTER, "M", semibold(side * 0.44), white);
+            p.text(at(0.36, 0.52), Align2::CENTER_CENTER, "M", semibold(side * 0.44), ink);
             p.line_segment([at(0.82, 0.25), at(0.82, 0.75)], s);
             p.add(Shape::line(vec![at(0.66, 0.58), at(0.82, 0.76), at(0.98, 0.58)], s));
         }
@@ -47,21 +47,21 @@ pub fn file(p: &Painter, r: Rect, kind: FileKind, ext: &str) {
             for i in 0..4 {
                 let y = 0.05 + i as f32 * 0.2;
                 let x = if i % 2 == 0 { 0.38 } else { 0.5 };
-                p.rect_filled(Rect::from_min_size(at(x, y), vec2(inner.width() * 0.14, inner.height() * 0.12)), 1.0, white);
+                p.rect_filled(Rect::from_min_size(at(x, y), vec2(inner.width() * 0.14, inner.height() * 0.12)), 1.0, ink);
             }
             p.rect_stroke(Rect::from_min_max(at(0.36, 0.78), at(0.64, 1.0)), 1.0, s, eframe::egui::StrokeKind::Middle);
         }
-        (FileKind::Image, _) => glyph(p, inner.expand(side * 0.05), Glyph::Image, white),
+        (FileKind::Image, _) => glyph(p, inner.expand(side * 0.05), Glyph::Image, ink),
         (FileKind::Video, _) => {
-            p.add(Shape::convex_polygon(vec![at(0.28, 0.12), at(0.9, 0.5), at(0.28, 0.88)], white, Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![at(0.28, 0.12), at(0.9, 0.5), at(0.28, 0.88)], ink, Stroke::NONE));
         }
-        (FileKind::Audio, _) => glyph(p, inner.expand(side * 0.05), Glyph::Music, white),
+        (FileKind::Audio, _) => glyph(p, inner.expand(side * 0.05), Glyph::Music, ink),
         (FileKind::Code, _) => {
             p.add(Shape::line(vec![at(0.3, 0.18), at(0.02, 0.5), at(0.3, 0.82)], s));
             p.add(Shape::line(vec![at(0.7, 0.18), at(0.98, 0.5), at(0.7, 0.82)], s));
         }
-        (FileKind::Executable, _) => glyph(p, inner.expand(side * 0.05), Glyph::Gear, white),
-        _ => glyph(p, inner.expand(side * 0.08), Glyph::Document, white),
+        (FileKind::Executable, _) => glyph(p, inner.expand(side * 0.05), Glyph::Gear, ink),
+        _ => glyph(p, inner.expand(side * 0.08), Glyph::Document, ink),
     }
 }
 
@@ -70,7 +70,7 @@ pub fn parent(p: &Painter, r: Rect) {
     let side = r.height().min(r.width());
     let t = Rect::from_center_size(r.center(), vec2(side, side));
     p.rect_filled(t, CornerRadius::from(side * 0.24), BLUE_SOFT());
-    glyph(p, t.shrink(side * 0.16), Glyph::ArrowUp, BLUE);
+    glyph(p, t.shrink(side * 0.16), Glyph::ArrowUp, BLUE());
 }
 
 /// Drive tile for the "This PC" view.

@@ -3,8 +3,8 @@
 use crate::job::Job;
 use crate::ports::{FileOps, FileSystem, Services, Size, WatchGuard, Watcher};
 use crate::Waker;
-use quokka_domain::entry::Meta;
-use quokka_domain::{Entry, OpSpec};
+use monkey_commander_domain::entry::Meta;
+use monkey_commander_domain::{Entry, OpSpec};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};

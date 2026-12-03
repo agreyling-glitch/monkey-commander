@@ -1,7 +1,7 @@
 //! A running background operation: progress, cancellation and the final result.
 //! Adapters do the actual work inside [`Job::spawn`] and report through [`Reporter`].
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use crate::Waker;
 use std::io;
 use std::path::PathBuf;
@@ -84,7 +84,7 @@ impl Job {
         };
         // shell operations (Recycle Bin, shell extensions such as OneDrive or antivirus
         // hooks) can need far more stack than Rust's 2 MB default for spawned threads
-        let spawned = thread::Builder::new().name("quokka-job".into()).stack_size(32 * 1024 * 1024).spawn(move || {
+        let spawned = thread::Builder::new().name("monkey-commander-job".into()).stack_size(32 * 1024 * 1024).spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut rep)))
                 .unwrap_or_else(|e| Err(trf!("Внутренняя ошибка: {}", "Internal error: {}", panic_text(&e))));
             let moved = std::mem::take(&mut rep.moved);

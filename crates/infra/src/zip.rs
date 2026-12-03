@@ -1,7 +1,7 @@
 //! Minimal streaming ZIP writer (deflate, UTF-8 names). Header sizes are patched
 //! in place after each entry is compressed, so files never sit fully in memory.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::time::SystemTime;
@@ -226,13 +226,7 @@ impl ReadEntry {
         for part in self.name.split(['/', '\\']) {
             match part {
                 "" | "." => continue,
-                ".." => return None,
-                p if p.contains([':', '\0']) || p.ends_with(['.', ' ']) => return None,
-                p if {
-                    let base = p.split('.').next().unwrap_or("").to_ascii_uppercase();
-                    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL") ||
-                        (base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && matches!(base.as_bytes()[3], b'1'..=b'9'))
-                } => return None,
+                p if monkey_commander_domain::rename::validate_name(p).is_some() => return None,
                 p => out.push(p),
             }
         }
@@ -404,7 +398,7 @@ mod tests {
 
     #[test]
     fn round_trip_and_unsafe_names() {
-        let dir = std::env::temp_dir().join("quokka-zip-rt");
+        let dir = std::env::temp_dir().join("monkey-commander-zip-rt");
         let _ = std::fs::create_dir_all(&dir);
         let out = dir.join("rt.zip");
         let data = "Привет, архив! ".repeat(5000);
@@ -432,7 +426,7 @@ mod tests {
 
     #[test]
     fn writes_readable_archive() {
-        let dir = std::env::temp_dir().join("quokka-zip-test");
+        let dir = std::env::temp_dir().join("monkey-commander-zip-test");
         let _ = std::fs::create_dir_all(&dir);
         let out = dir.join("t.zip");
         let mut z = ZipWriter::create(&out).unwrap();

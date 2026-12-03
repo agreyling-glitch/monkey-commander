@@ -1,35 +1,22 @@
 <p align="center">
-  <img src="assets/quokka.svg" width="120" alt="Quokka logo">
+  <img src="assets/monkey-commander.svg" width="120" alt="Monkey Commander logo">
 </p>
 
-<h1 align="center">Quokka File Manager</h1>
+<h1 align="center">Monkey Commander</h1>
 
 <p align="center">
-  <b>A fast two-pane file manager for Windows — tabs, ZIP, SFTP/FTP, batch rename and image conversion. Written in Rust.</b>
-</p>
-
-<p align="center">
-  <a href="https://github.com/Natterum/quokka-file-manager/releases/latest"><img src="https://img.shields.io/github/v/release/Natterum/quokka-file-manager?style=flat-square" alt="Latest release"></a>
-  <a href="https://github.com/Natterum/quokka-file-manager/releases"><img src="https://img.shields.io/github/downloads/Natterum/quokka-file-manager/total?style=flat-square" alt="Downloads"></a>
-  <a href="https://github.com/Natterum/quokka-file-manager/actions/workflows/windows.yml"><img src="https://img.shields.io/github/actions/workflow/status/Natterum/quokka-file-manager/windows.yml?branch=main&style=flat-square" alt="Build"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Natterum/quokka-file-manager?style=flat-square" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square" alt="Windows">
-  <img src="https://img.shields.io/badge/built%20with-Rust-CE422B?style=flat-square&logo=rust" alt="Rust">
-  <a href="https://github.com/Natterum/quokka-file-manager/stargazers"><img src="https://img.shields.io/github/stars/Natterum/quokka-file-manager?style=flat-square" alt="Stars"></a>
+  <b>A fast two-pane file manager for Windows — tabs, ZIP, SMB, SFTP/FTP, batch rename and image conversion. Written in Rust.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Natterum/quokka-file-manager/releases/latest"><b>⬇️ Download</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#installation">Installation</a> ·
   <a href="#keyboard-shortcuts">Keyboard shortcuts</a>
 </p>
 
-![Quokka File Manager with a two-pane layout](assets/screenshot.jpg)
-
 A two-pane file manager built with Rust and [egui/eframe](https://github.com/emilk/egui), with F1–F12 keyboard controls, tabs, and background copy, move, and delete operations.
 
-The executable is named `quokka`; the window is titled “Quokka File Manager”.
+The Windows executable is `monkey-commander.exe`. For changes since the fork, see the [Monkey Commander enhancement history](CHANGELOG.md).
 
 ## Features
 
@@ -38,18 +25,22 @@ The executable is named `quokka`; the window is titled “Quokka File Manager”
 - 🧭 **Easy navigation** — clickable path bar, back and forward, quick links to Desktop, Downloads, Pictures and your drives in the sidebar.
 - 🔍 **Search** — filter the current folder by name (`Ctrl+F`) or find files anywhere, even by the text inside them (`Alt+F7`).
 - 📊 **Columns you choose** — name, date, size, type and more; sort by clicking a column.
-- 💾 **Remembers your tabs** — everything reopens the next time you start Quokka.
+- 💾 **Remembers your tabs** — everything reopens the next time you start Monkey Commander.
 
 ### Looking at files
 - ⚡ **Quick view** (`Ctrl+Q`) — the other pane shows the picture or text file under the cursor. Flip through photos with the arrow keys.
-- 👁️ **Viewer** (F3) — open pictures and text files without leaving Quokka; zoom in and out.
+- 👁️ **Viewer** (F3) — open pictures and text files and zoom in on photos. Select an iPhone HEIC or HEIF still photo (`.heic`, `.heif`, `.hif`) or a TIFF (`.tif`, `.tiff`) and press F3. Ctrl+Q previews the same formats in the other pane, including photos on SMB shares and inside ZIP archives.
 - 📝 **Edit** — F4 opens your editor (Notepad by default), Shift+F4 a simple built-in one.
 
 ### Working with files
+- **Find duplicate photos and videos** — open the folder or SMB share you want to check, then choose **Tools → Find duplicate photos and videos**. Select photos, videos, or both and scan the folder and its subfolders. Files with the same size and SHA-256 hash appear together, even when their names differ.
+  The suggested keeper is the first path alphabetically whose filename lacks a standalone `Copy` marker. If every name has the marker, the first path wins. You can choose a different keeper in each group. Drag an edge or corner to resize the review window. The move, recycle, review, and undo controls stay visible while you scroll.
+  **Move to archive** puts extra copies in a `Duplicates` folder inside the folder you scanned. Change its name under **Settings → Search → Duplicate media → Duplicate folder name**. **Undo last move** can restore an earlier batch after you change the name and skips occupied paths. To share new move journals with the standalone DupeHarbor app, choose its original folder name, `DupeHarbor Duplicates`. You can also send copies to the Windows Recycle Bin where supported and restore them through the Recycle Bin.
 - 📁 **Copy, move, delete** — with F5, F6, F8, `Ctrl+C` / `Ctrl+V` or drag and drop, also to and from other programs. Big jobs run in the background, and you can pause or cancel them.
 - ↩️ **Undo** (`Ctrl+Z`) — bring back deleted files, undo a move or a rename.
 - 🏷️ **Rename many files at once** (`Ctrl+M`) — see the new names before anything changes. [More below](#batch-rename-ctrlm).
-- 🖼️ **Convert pictures** (`Ctrl+Shift+E`) — to JPEG, PNG, WebP and other formats, many at once.
+- 🖼️ **Convert pictures** — select photos or a folder, press `Ctrl+Shift+E`, and choose an output format. iPhone photos (`.heic`, `.heif`, `.hif`) export upright. Copies are saved beside the originals by default, such as `IMG_1234_conv.jpg`.
+  For JPEG or PNG, select **Keep original EXIF (date taken and GPS location)** to include the capture date, camera details, and any recorded coordinates. The checkbox defaults to off. **Keep file modification date** controls the output file's timestamp.
 - 🗜️ **ZIP archives** — open them like folders and take out what you need; pack files into a new ZIP.
 - 📏 **Folder sizes** (`Alt+Enter`) — see how much space each folder takes. [More below](#folder-sizes).
 - 🎯 **Select by pattern** — for example, all `*.jpg` files at once (`Ctrl+S`).
@@ -57,22 +48,21 @@ The executable is named `quokka`; the window is titled “Quokka File Manager”
 ### Fits into Windows
 - 🖱️ **The usual Windows menu and Properties** — every command you know from Explorer is one click away.
 - 💽 **Drives and devices** — free space at a glance; USB sticks, memory cards and phones show up as soon as you plug them in.
-- 🌐 **Servers** (`Ctrl+K`) — open folders on SFTP and FTP servers like ordinary ones. Passwords are stored safely by Windows.
-- 📌 **Tray icon** — keep Quokka running in the background.
+- 🌐 **Servers** (`Ctrl+K`) — on Windows, choose **SMB** and enter `\\nas4` to browse the server’s published file shares. Double-click a share to open it, or enter `\\nas4\photos` to open it directly. Enter a username and password to use another account, or leave both blank to use your Windows account. The dialog also supports SFTP, FTP and FTPS.
+- 📌 **Tray icon** — keep Monkey Commander running in the background.
 - ⌨️ **Your own shortcuts** — change any keyboard shortcut in Settings.
-- ⬆️ **Updates itself** — tells you when a new version is out and installs it in one click.
+- **Color themes** — open **Settings → Appearance → Theme** to choose from 16 palettes, each available in light and dark variants.
+- **Transfer settings** — use **Export…** in Settings on one computer and **Import…** on the other. This transfers favorites, shortcuts, appearance, saved server profiles, and your duplicate folder name. The receiving computer keeps its open tabs. Enter saved passwords again on the new computer.
 
 ## Installation
 
-Download from [GitHub Releases](https://github.com/Natterum/quokka-file-manager/releases):
+To test Monkey Commander on Windows, run `release/monkey-commander.exe` from this checkout after completing the build below.
 
-- **Installer** `quokka-v<version>-windows-x64.msi` (or `-x86`): installs into Program Files, adds a Start menu shortcut, and upgrades an existing installation in place.
-- **Portable** `quokka-v<version>-windows-x64.zip`: extract anywhere and run `quokka.exe`; settings live in `%APPDATA%\Quokka`.
-- **winget** (once the package is accepted into the community repository): `winget install Natterum.QuokkaFileManager`.
+In-app update checks and installation are disabled in this fork. Keep them disabled until Monkey Commander has its own Cloudflare-hosted update service. The replacement should verify releases with a signing key controlled by the project before installing them.
 
 ## Build and run
 
-Requires stable Rust (edition 2021).
+Requires stable Rust with edition 2024 support.
 
 Before every build, run the tests for all workspace crates. Build only in `--release` mode and only after the tests pass; do not build if tests fail. Place the finished executable only in the `release/` folder at the project root.
 
@@ -86,34 +76,36 @@ cargo build --release
 if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 
 New-Item -ItemType Directory -Path release -Force | Out-Null
-Copy-Item -LiteralPath target/release/quokka.exe -Destination release/quokka.exe -Force
+Copy-Item -LiteralPath target/release/monkey-commander.exe -Destination release/monkey-commander.exe -Force
 ```
 
-Run the finished executable at `release/quokka.exe` (`release/quokka` on Linux/macOS). Cargo uses `target/` for build artifacts; distribute and run the finished build from `release/`. Windows release builds do not open a console window.
+Run the finished executable at `release/monkey-commander.exe` (`release/monkey-commander` on Linux/macOS). Cargo uses `target/` for build artifacts; distribute and run the finished build from `release/`. Windows release builds do not open a console window.
 
 Benchmark with a folder containing 50,000 files (ignored by default):
 
 ```bash
-cargo test -p quokka-infra --release --test big_folder -- --ignored --nocapture
+cargo test -p monkey-commander-infra --release --test big_folder -- --ignored --nocapture
 ```
 
 ### Dependencies
 
 | Crate | Used in | Purpose |
 |-------|---------|---------|
-| `eframe` | `quokka` | Window and UI (egui) |
+| `eframe` | `monkey-commander` | Window and UI (egui) |
 | `chrono` | domain, infra, UI | Modification date formatting |
 | `regex` | domain, infra | File filtering and search |
 | `fs2` | infra | Total and free disk space |
 | `notify` | infra | Watching open folders for changes |
 | `flate2`, `crc32fast` | infra | ZIP compression and checksums |
 | `image`, `webp` | infra | Image conversion (`webp` builds libwebp for lossy WebP) |
+| `heic-rs` | infra | Built-in HEIC and HEIF still-photo decoding |
+| `sha2`, `serde_json` | infra | Duplicate content verification and DupeHarbor move journals |
+| `kamadak-exif` | UI | Capture date and camera details in duplicate photo previews |
 | `image` | infra, UI | Icon decoding |
-| `windows-sys` | infra (Windows) | Clipboard, drag and drop, Recycle Bin, shell icons |
+| `windows-sys` | infra (Windows) | SMB connections, clipboard, drag and drop, Recycle Bin, shell icons |
 | `resvg` | infra, UI | Rasterizing the SVG logo into a window icon |
 | `russh`, `russh-sftp`, `tokio` | infra | SFTP client |
 | `suppaftp`, `native-tls` | infra | FTP and FTPS client |
-| `ureq`, `serde_json`, `sha2` | infra | Update check against GitHub Releases, download, and checksum verification |
 
 ### Platforms
 
@@ -155,7 +147,7 @@ The primary platform is **Windows**, using Segoe UI / Consolas fonts, drives `C:
 | `Ctrl+S` / `Ctrl+Shift+S` | Select/deselect by mask |
 | `Ctrl+Shift+I` | Invert selection of visible items |
 | `Ctrl+Shift+P` | Open terminal in current folder (SSH terminal on an SFTP server) |
-| `Ctrl+K` | Connect to a server (SFTP, FTP, FTPS) |
+| `Ctrl+K` | Connect to a server (SMB on Windows, SFTP, FTP, FTPS) |
 | `Ctrl+C` | Copy files to clipboard |
 | `Ctrl+X` | Cut files |
 | `Ctrl+V` | Paste into current folder |
@@ -247,4 +239,4 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details, including background folder 
 
 ## License
 
-[MIT](LICENSE).
+Monkey Commander is derived from [Quokka File Manager](https://github.com/Natterum/quokka-file-manager). The original copyright notice is included in the [MIT license](LICENSE).

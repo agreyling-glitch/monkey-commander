@@ -13,12 +13,12 @@ mod tray;
 mod util;
 
 // the other layers under their familiar module names
-use quokka_core::{panel, queue};
-use quokka_infra::{clipboard, fsops, iconsrc, search};
+use monkey_commander_core::{panel, queue};
+use monkey_commander_infra::{clipboard, fsops, iconsrc, search};
 
 use eframe::egui;
 
-/// Write panics to %APPDATA%\\Quokka\\crash.log and tell the user, since the release
+/// Write panics to %APPDATA%\\Monkey Commander\\crash.log and tell the user, since the release
 /// build has no console where the message would otherwise go.
 fn install_crash_log() {
     let default = std::panic::take_hook();
@@ -28,7 +28,7 @@ fn install_crash_log() {
             chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
             std::backtrace::Backtrace::force_capture()
         );
-        if let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Quokka")) {
+        if let Some(dir) = std::env::var_os("APPDATA").map(|d| std::path::PathBuf::from(d).join("Monkey Commander")) {
             let _ = std::fs::create_dir_all(&dir);
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
@@ -40,45 +40,26 @@ fn install_crash_log() {
 }
 
 /// Window title; also how a second launch finds the running window.
-pub const TITLE: &str = "Quokka — файловый менеджер";
+pub const TITLE: &str = "Monkey Commander — файловый менеджер";
 /// Window titles in every interface language (index = `Lang as usize`); a second
 /// launch looks for the running window by any of them.
-pub const TITLES: [&str; 2] = [TITLE, "Quokka — file manager"];
+pub const TITLES: [&str; 2] = [TITLE, "Monkey Commander — file manager"];
 
 /// Window title in the current interface language.
 pub fn title() -> &'static str {
-    TITLES[quokka_domain::lang::get() as usize]
+    TITLES[monkey_commander_domain::lang::get() as usize]
 }
 
 fn main() -> eframe::Result<()> {
     install_crash_log();
-    // after a self-update: `--updated-from <pid>` (portable: wait for the old process to
-    // exit so the single-window check does not find it) or `--updated` (after the MSI)
-    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let mut updated = false;
-    let mut rest = args.as_slice();
-    match rest.first().and_then(|a| a.to_str()) {
-        Some("--updated-from") => {
-            if let Some(pid) = rest.get(1).and_then(|p| p.to_str()).and_then(|p| p.parse().ok()) {
-                quokka_infra::update::wait_for_exit(pid, std::time::Duration::from_secs(30));
-            }
-            updated = true;
-            rest = rest.get(2..).unwrap_or_default();
-        }
-        Some("--updated") => {
-            updated = true;
-            rest = &rest[1..];
-        }
-        _ => {}
-    }
-    // files left by the previous update (the replaced executable, packages)
-    std::thread::spawn(quokka_infra::update::cleanup);
     // optional first argument: folder to open
-    let start = rest.first().map(std::path::PathBuf::from).filter(|p| p.is_dir());
+    let start = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| {
+        monkey_commander_domain::paths::is_smb_server(p) || p.is_dir()
+    });
     // defaults (names of the standard favourites) follow the system language
-    quokka_domain::lang::set(config::system_language());
+    monkey_commander_domain::lang::set(config::system_language());
     let settings = config::Settings::load();
-    quokka_domain::lang::set(settings.language);
+    monkey_commander_domain::lang::set(settings.language);
     if tray::forward_to_running(&TITLES, start.as_deref(), settings.multi_instance) {
         return Ok(());
     }
@@ -95,7 +76,7 @@ fn main() -> eframe::Result<()> {
         TITLE,
         options,
         Box::new(move |cc| {
-            Ok(Box::new(app::QuokkaApp::new(cc, start, updated)))
+            Ok(Box::new(app::MonkeyCommanderApp::new(cc, start)))
         }),
     )
 }

@@ -6,13 +6,13 @@
 //! responsive. Actions that need the new list (select a name, put the cursor on a
 //! row) are remembered and applied when it arrives.
 
-use quokka_domain::tr;
+use monkey_commander_domain::tr;
 use crate::folder_size::FolderSizes;
 use crate::listing::{self, Loaded, Pending, Request, Source};
 use crate::ports::{Services, WatchGuard};
-use quokka_domain::entry::{self, Entry, Filter};
-pub use quokka_domain::paths::{parent_of, root_label};
-pub use quokka_domain::SortKey;
+use monkey_commander_domain::entry::{self, Entry, Filter};
+pub use monkey_commander_domain::paths::{parent_of, root_label};
+pub use monkey_commander_domain::SortKey;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -158,6 +158,11 @@ impl Panel {
         self.path.as_os_str().is_empty()
     }
 
+    /// Drive and share browsers contain navigable roots. Their background cannot receive files.
+    pub fn lists_roots(&self) -> bool {
+        self.is_pc() || monkey_commander_domain::paths::is_smb_server(&self.path)
+    }
+
     /// A listing is being read; the rows shown may be the previous ones or none.
     pub fn is_loading(&self) -> bool {
         self.loading.is_some()
@@ -273,7 +278,7 @@ impl Panel {
 
     /// Watch the shown folder so changes made by other programs appear on their own.
     fn update_watch(&mut self) {
-        let want = (self.results.is_none() && !self.is_pc() && self.error.is_none()).then(|| self.path.clone());
+        let want = (self.results.is_none() && !self.lists_roots() && self.error.is_none()).then(|| self.path.clone());
         if self.watch.as_ref().map(|(p, _)| p) == want.as_ref() {
             return;
         }
@@ -482,7 +487,7 @@ impl Panel {
 
     /// Add/remove matching visible items without affecting marks outside the filter.
     pub fn mark_mask(&mut self, mask: &str, select: bool) -> Result<(), String> {
-        let re = quokka_domain::selection::masks(mask)?;
+        let re = monkey_commander_domain::selection::masks(mask)?;
         for &i in &self.visible {
             let e = &self.all[i];
             if !e.is_parent && !e.is_drive && re.is_match(e.path.file_name().unwrap_or_default().to_string_lossy().as_ref()) {
@@ -583,6 +588,8 @@ impl Panel {
                 if let Some(first) = rest.components().next() {
                     self.after.select = Some(first.as_os_str().to_string_lossy().into_owned());
                 }
+            } else if monkey_commander_domain::paths::smb_share_server(&prev).as_ref() == Some(&self.path) {
+                self.after.select = Some(root_label(&prev));
             }
             // a folder seen before: same scroll position and, unless coming up from
             // a subfolder, the same current item

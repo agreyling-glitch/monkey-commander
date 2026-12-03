@@ -2,9 +2,9 @@
 //! wildcard masks with exclusions, regular expressions, text inside files (several
 //! encodings), size / date / kind filters, depth limit and a look inside ZIP archives.
 
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::{tr, trf};
 use crate::zip::ZipReader;
-use quokka_core::Waker;
+use monkey_commander_core::Waker;
 use regex::bytes::{Regex as BytesRegex, RegexBuilder as BytesRegexBuilder};
 use regex::{Regex, RegexBuilder};
 use std::fs::{self, File};
@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn walk_and_filters() {
-        let dir = std::env::temp_dir().join("quokka-search-test");
+        let dir = std::env::temp_dir().join("monkey-commander-search-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sub/deep")).unwrap();
         fs::create_dir_all(dir.join("skip")).unwrap();

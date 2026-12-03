@@ -66,7 +66,7 @@ jobs:
       - name: Upload Windows package
         uses: actions/upload-artifact@v7
         with:
-          name: quokka-windows-${{ matrix.arch }}
+          name: monkey-commander-windows-${{ matrix.arch }}
           path: |
             release/*.zip
             release/*.msi
@@ -85,7 +85,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: quokka-windows-*
+          pattern: monkey-commander-windows-*
           path: release
           merge-multiple: true
 
@@ -123,7 +123,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 15
     env:
-      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+      SUBMIT_WINGET: ${{ secrets.WINGET_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -131,7 +131,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          pattern: quokka-windows-*
+          pattern: monkey-commander-windows-*
           path: release
           merge-multiple: true
 
@@ -149,15 +149,24 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # Opens a pull request in microsoft/winget-pkgs. Needs the WINGET_TOKEN secret:
-      # a classic personal access token with the public_repo scope.
+      - name: Download and verify WinGet manifest creator
+        if: env.SUBMIT_WINGET == 'true'
+        run: |
+          $tool = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          $url = 'https://github.com/microsoft/winget-create/releases/download/v1.28.1.0/wingetcreate.exe'
+          $expected = '63d980ba79e97042395bd6eb5992c2db9e01e9e7a8a22958a95c288f27310413'
+          Invoke-WebRequest -Uri $url -OutFile $tool -ErrorAction Stop
+          if ((Get-FileHash -LiteralPath $tool -Algorithm SHA256).Hash -ne $expected) {
+            throw 'WinGet manifest creator failed SHA-256 verification.'
+          }
+
       - name: Submit to winget-pkgs
-        if: env.WINGET_TOKEN != ''
+        if: env.SUBMIT_WINGET == 'true'
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
-          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
-          $dir = "release/winget/manifests/n/Natterum/QuokkaFileManager/$($env:RELEASE_TAG.TrimStart('v'))"
-          ./wingetcreate.exe submit --token $env:WINGET_TOKEN --prtitle "New version: Natterum.QuokkaFileManager $($env:RELEASE_TAG.TrimStart('v'))" $dir
+          $dir = "release/winget/manifests/m/MonkeyCommander/MonkeyCommander/$($env:RELEASE_TAG.TrimStart('v'))"
+          & (Join-Path $env:RUNNER_TEMP 'wingetcreate.exe') submit --token $env:WINGET_TOKEN --prtitle "New version: MonkeyCommander.MonkeyCommander $($env:RELEASE_TAG.TrimStart('v'))" $dir
           if ($LASTEXITCODE -ne 0) { throw 'winget submission failed.' }

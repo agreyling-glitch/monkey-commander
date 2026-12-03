@@ -8,7 +8,7 @@
 
 use super::Action;
 use eframe::egui::{self, Key, Modifiers};
-use quokka_domain::tr;
+use monkey_commander_domain::tr;
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
@@ -206,6 +206,7 @@ pub fn commands() -> Vec<Command> {
         c("focus_search", Action::FocusSearch, View, tr!("Поиск по имени", "Search by name"), &[ctrl(Key::F)]),
         c("toggle_regex", Action::ToggleRegex, View, tr!("Регулярные выражения в поиске", "Regular expressions in search"), &[alt(Key::R)]),
         c("find_files", Action::FindFiles, Tools, tr!("Найти файлы", "Find files"), &[alt(Key::F7)]),
+        c("find_duplicates", Action::FindDuplicates, Tools, tr!("Найти дубликаты фото и видео", "Find duplicate photos and videos"), &[]),
         c("terminal", Action::OpenTerminal, Tools, tr!("Терминал в текущей папке", "Terminal in current folder"), &[ctrl_shift(Key::P)]),
         c("connect", Action::Connect, Tools, tr!("Подключение к серверу", "Connect to a server"), &[ctrl(Key::K)]),
         c("explorer", Action::OpenInExplorer, Tools, tr!("Открыть в Проводнике", "Open in Explorer"), &[]),
@@ -431,7 +432,7 @@ impl EditState {
             return;
         }
         if let Some(why) = reserved(&combo) {
-            self.error = Some((cmd, quokka_domain::trf!("{} нельзя назначить: эта клавиша всегда означает «{}»", "{} cannot be assigned: this key always means “{}”", combo.label(), why)));
+            self.error = Some((cmd, monkey_commander_domain::trf!("{} нельзя назначить: эта клавиша всегда означает «{}»", "{} cannot be assigned: this key always means “{}”", combo.label(), why)));
             return;
         }
         match map.owner(&combo) {
@@ -457,13 +458,13 @@ fn chip(ui: &mut egui::Ui, text: &str, active: bool, changed: bool) -> egui::Res
     use crate::theme::*;
     use egui::{vec2, Sense, Stroke};
     let font = super::semibold(12.5);
-    let col = if active { BLUE } else { TEXT() };
+    let col = if active { BLUE() } else { TEXT() };
     let g = ui.painter().layout_no_wrap(text.to_string(), font, col);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 26.0), Sense::click());
     let (fill, stroke) = if active {
-        (BLUE_SOFT(), Stroke::new(1.5, BLUE))
+        (BLUE_SOFT(), Stroke::new(1.5, BLUE()))
     } else if resp.hovered() {
-        (BLUE_SOFT(), Stroke::new(1.0, BLUE))
+        (BLUE_SOFT(), Stroke::new(1.0, BLUE()))
     } else if changed {
         (WARN_BG(), Stroke::new(1.0, WARN_BORDER()))
     } else {
@@ -482,8 +483,8 @@ pub fn page(ui: &mut egui::Ui, overrides: &mut BTreeMap<String, String>, st: &mu
     let mut map = Keymap::with_overrides(overrides);
     ui.spacing_mut().item_spacing.y = 2.0;
     super::jb_comment(ui, 0.0, tr!(
-        "Щёлкните сочетание, чтобы назначить другое, или «+», чтобы добавить ещё одно. Esc — отменить запись. Если сочетание уже занято, Quokka спросит, переназначить ли его. Стрелки, Enter, Esc, Tab, пробел и Ctrl+C / X / V не переназначаются.",
-        "Click a shortcut to assign another one, or “+” to add one more. Esc cancels recording. If the combination is already taken, Quokka asks whether to reassign it. Arrows, Enter, Esc, Tab, Space and Ctrl+C / X / V cannot be reassigned."
+        "Щёлкните сочетание, чтобы назначить другое, или «+», чтобы добавить ещё одно. Esc — отменить запись. Если сочетание уже занято, Monkey Commander спросит, переназначить ли его. Стрелки, Enter, Esc, Tab, пробел и Ctrl+C / X / V не переназначаются.",
+        "Click a shortcut to assign another one, or “+” to add one more. Esc cancels recording. If the combination is already taken, Monkey Commander asks whether to reassign it. Arrows, Enter, Esc, Tab, Space and Ctrl+C / X / V cannot be reassigned."
     ));
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.add_space(6.0);
@@ -532,7 +533,7 @@ pub fn page(ui: &mut egui::Ui, overrides: &mut BTreeMap<String, String>, st: &mu
                     let tip = if defaults.is_empty() {
                         tr!("Сбросить: без сочетания", "Reset: no shortcut").to_string()
                     } else {
-                        quokka_domain::trf!("Сбросить: {}", "Reset: {}", defaults.iter().map(Combo::label).collect::<Vec<_>>().join(", "))
+                        monkey_commander_domain::trf!("Сбросить: {}", "Reset: {}", defaults.iter().map(Combo::label).collect::<Vec<_>>().join(", "))
                     };
                     if super::jb_tool(ui, super::Glyph::Refresh, true, &tip).clicked() {
                         action = Some(Box::new(move |m, st| {
@@ -600,7 +601,7 @@ pub fn page(ui: &mut egui::Ui, overrides: &mut BTreeMap<String, String>, st: &mu
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let owner_name = map.commands[owner].name;
-                        ui.add(egui::Label::new(RichText::new(quokka_domain::trf!(
+                        ui.add(egui::Label::new(RichText::new(monkey_commander_domain::trf!(
                             "{} уже назначено команде «{}». Переназначить на «{}»? У «{}» это сочетание будет убрано.",
                             "{} is already assigned to “{}”. Reassign it to “{}”? It will be removed from “{}”.",
                             combo.label(), owner_name, name, owner_name

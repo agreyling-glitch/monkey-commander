@@ -6,6 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
+mod smb;
+pub use smb::smb_server;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Protocol {
     #[default]
@@ -13,12 +16,17 @@ pub enum Protocol {
     Ftp,
     /// FTP with explicit TLS (`AUTH TLS`).
     Ftps,
+    /// Windows SMB share, navigated using a native UNC path after authentication.
+    Smb,
     /// A phone, camera or player connected over MTP (Windows Portable Devices):
     /// `mtp://Device name/Storage/folder`. Not a server: no login, no port.
     Mtp,
 }
 
 impl Protocol {
+    #[cfg(windows)]
+    pub const ALL: [Protocol; 4] = [Protocol::Sftp, Protocol::Ftp, Protocol::Ftps, Protocol::Smb];
+    #[cfg(not(windows))]
     pub const ALL: [Protocol; 3] = [Protocol::Sftp, Protocol::Ftp, Protocol::Ftps];
 
     pub fn scheme(self) -> &'static str {
@@ -26,6 +34,7 @@ impl Protocol {
             Protocol::Sftp => "sftp",
             Protocol::Ftp => "ftp",
             Protocol::Ftps => "ftps",
+            Protocol::Smb => "smb",
             Protocol::Mtp => "mtp",
         }
     }
@@ -35,6 +44,7 @@ impl Protocol {
             Protocol::Sftp => "SFTP",
             Protocol::Ftp => "FTP",
             Protocol::Ftps => "FTPS",
+            Protocol::Smb => "SMB",
             Protocol::Mtp => "MTP",
         }
     }
@@ -43,12 +53,14 @@ impl Protocol {
         match self {
             Protocol::Sftp => 22,
             Protocol::Ftp | Protocol::Ftps => 21,
+            Protocol::Smb => 445,
             Protocol::Mtp => 0,
         }
     }
 
     pub fn from_scheme(s: &str) -> Option<Protocol> {
-        Protocol::ALL.into_iter().chain([Protocol::Mtp]).find(|p| p.scheme().eq_ignore_ascii_case(s))
+        [Self::Sftp, Self::Ftp, Self::Ftps, Self::Smb, Self::Mtp]
+            .into_iter().find(|p| p.scheme().eq_ignore_ascii_case(s))
     }
 }
 
@@ -64,6 +76,9 @@ pub struct Site {
 impl Site {
     /// `user@host` or `user@host:port` (the port only when it is not the default).
     pub fn authority(&self) -> String {
+        if self.protocol == Protocol::Smb {
+            return self.smb_authority();
+        }
         if self.protocol == Protocol::Mtp {
             return self.host.clone();
         }
@@ -77,17 +92,30 @@ impl Site {
 
     /// `sftp://user@host[:port]` — how the server is shown and remembered.
     pub fn url(&self) -> String {
+        if self.protocol == Protocol::Smb {
+            return self.smb_url();
+        }
         format!("{}://{}", self.protocol.scheme(), self.authority())
     }
 
     /// The path of `remote` (an absolute POSIX path) on this site.
     pub fn path(&self, remote: &str) -> PathBuf {
+        if self.protocol == Protocol::Smb {
+            let mut path = PathBuf::from(&self.host);
+            for component in remote.split('/').filter(|s| !s.is_empty()) {
+                path.push(component);
+            }
+            return path;
+        }
         let rest = remote.trim_start_matches('/');
         PathBuf::from(format!("{}/{rest}", self.url()))
     }
 
     /// Parse `user@host[:port]` for `protocol`; `[::1]:2222` style hosts are accepted too.
     pub fn parse(protocol: Protocol, authority: &str) -> Option<Site> {
+        if protocol == Protocol::Smb {
+            return Self::parse_smb_url(authority);
+        }
         if protocol == Protocol::Mtp {
             // the device name as Windows shows it
             let name = authority.trim();
@@ -119,6 +147,9 @@ impl Site {
     pub fn parse_url(url: &str) -> Option<Site> {
         let (scheme, rest) = url.split_once("://")?;
         let protocol = Protocol::from_scheme(scheme)?;
+        if protocol == Protocol::Smb {
+            return Site::parse_smb_url(rest);
+        }
         let authority = rest.split(['/', '\\']).next()?;
         Site::parse(protocol, authority)
     }
@@ -129,7 +160,9 @@ impl Site {
 fn text(path: &Path) -> Option<(Protocol, String)> {
     let s = path.to_str()?.replace('\\', "/");
     let (scheme, rest) = s.split_once("://")?;
-    Some((Protocol::from_scheme(scheme)?, rest.to_string()))
+    let protocol = Protocol::from_scheme(scheme)?;
+    // SMB profiles use URLs for storage. The connected folder is always a native UNC path.
+    (protocol != Protocol::Smb).then(|| (protocol, rest.to_string()))
 }
 
 pub fn is_remote(path: &Path) -> bool {

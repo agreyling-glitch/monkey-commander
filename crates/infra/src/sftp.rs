@@ -2,8 +2,8 @@
 //! every call here blocks the calling thread (see [`crate::net`]).
 
 use crate::net::{child_path as child, not_connected, ConnectError, Login, RemoteWriter, Stat};
-use quokka_domain::remote::Site;
-use quokka_domain::{tr, trf};
+use monkey_commander_domain::remote::Site;
+use monkey_commander_domain::{tr, trf};
 use russh::keys::{self, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::fs::{File, Metadata};
@@ -26,7 +26,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("quokka-ssh")
+            .thread_name("monkey-commander-ssh")
             .enable_io()
             .enable_time()
             .build()
@@ -460,12 +460,12 @@ pub(crate) fn test_runtime() -> &'static tokio::runtime::Runtime {
 pub(crate) mod tests {
     use super::*;
     use crate::net::{check_dir, read_dir, stat, tree_size};
-    use quokka_domain::remote::Protocol;
+    use monkey_commander_domain::remote::Protocol;
     use std::fs;
 
     /// A served temp folder (with `home/`) and a logged-in site for it.
     pub(crate) fn served(tag: &str) -> (PathBuf, Site) {
-        let root = std::env::temp_dir().join(format!("quokka-sftp-{tag}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("monkey-commander-sftp-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("home")).unwrap();
         let port = crate::sftp_test_server::start(root.clone());
@@ -535,15 +535,15 @@ pub(crate) mod tests {
     }
 }
 
-/// Not a real test: serves a folder over SFTP for trying Quokka by hand.
-/// `set QUOKKA_SFTP_ROOT=C:\some\folder` then
-/// `cargo test -p quokka-infra serve_sftp_by_hand -- --ignored --nocapture`;
+/// Not a real test: serves a folder over SFTP for trying Monkey Commander by hand.
+/// `set MONKEY_COMMANDER_SFTP_ROOT=C:\some\folder` then
+/// `cargo test -p monkey-commander-infra serve_sftp_by_hand -- --ignored --nocapture`;
 /// log in as `tester` / `pw` at the printed address. Stops after an hour.
 #[cfg(test)]
 #[test]
 #[ignore]
 fn serve_sftp_by_hand() {
-    let root = std::env::var_os("QUOKKA_SFTP_ROOT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("quokka-sftp-manual"));
+    let root = std::env::var_os("MONKEY_COMMANDER_SFTP_ROOT").map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("monkey-commander-sftp-manual"));
     std::fs::create_dir_all(root.join("home")).unwrap();
     let port = crate::sftp_test_server::start(root.clone());
     println!("SFTP server for {} at sftp://tester@127.0.0.1:{port}  (password: pw)", root.display());

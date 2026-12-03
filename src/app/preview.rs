@@ -1,5 +1,6 @@
 //! Background text and photo viewer, also for files inside ZIP folders.
 use super::*;
+use monkey_commander_domain::kind::is_heif_extension;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     mpsc::{self, Receiver, TryRecvError},
@@ -12,6 +13,30 @@ pub(super) enum Content {
         pixels: egui::ColorImage,
         dimensions: (u32, u32),
     },
+}
+
+#[derive(Default)]
+pub(super) struct CaptureInfo {
+    pub(super) date_taken: Option<String>,
+    pub(super) camera: Option<String>,
+}
+
+impl CaptureInfo {
+    fn read(data: &[u8]) -> Self {
+        let Ok(exif) = exif::Reader::new().read_from_container(&mut std::io::Cursor::new(data)) else {
+            return Self::default();
+        };
+        let field = |tag| {
+            let exif::Value::Ascii(values) = &exif.get_field(tag, exif::In::PRIMARY)?.value else { return None };
+            let value = std::str::from_utf8(values.first()?).ok()?.trim();
+            (!value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)).then(|| value.to_owned())
+        };
+        let camera = match (field(exif::Tag::Make), field(exif::Tag::Model)) {
+            (Some(make), Some(model)) if !model.to_lowercase().starts_with(&make.to_lowercase()) => Some(format!("{make} {model}")),
+            (make, model) => model.or(make),
+        };
+        Self { date_taken: field(exif::Tag::DateTimeOriginal), camera }
+    }
 }
 
 pub(super) struct Preview {
@@ -35,14 +60,26 @@ impl Drop for Preview {
 
 impl Preview {
     pub(super) fn new(path: PathBuf) -> Self {
+        Self::start(path, false)
+    }
+
+    pub(super) fn for_duplicate(path: PathBuf) -> Self {
+        Self::start(path, true)
+    }
+
+    fn start(path: PathBuf, duplicate: bool) -> Self {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let file = path.clone();
         let spawned = std::thread::Builder::new()
-            .name("quokka-preview".into())
+            .name("monkey-commander-preview".into())
             .spawn(move || {
-                let result = load(&file, &flag, 4096).map_err(|e| e.to_string());
+                let result = if duplicate {
+                    load_with_capture(&file, &flag, 4096).map(|(content, info, _)| (content, info))
+                } else {
+                    load(&file, &flag, 4096)
+                }.map_err(|e| e.to_string());
                 if !flag.load(Ordering::Relaxed) {
                     let _ = tx.send(result);
                 }
@@ -98,7 +135,7 @@ impl Preview {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         let width = (screen.width() * 0.85).min(1200.0);
         dialog(ctx, "viewer", width, |ui| {
-            dialog_header(ui, Glyph::Eye, BLUE, &name, Some(&self.info));
+            dialog_header(ui, Glyph::Eye, BLUE(), &name, Some(&self.info));
             if self.loading {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -168,7 +205,7 @@ impl Preview {
             }
             ui.add_space(12.0);
             buttons_row(ui, |ui| {
-                if btn(ui, tr!("Закрыть", "Close"), BLUE, Color32::WHITE).clicked() {
+                if btn(ui, tr!("Закрыть", "Close"), BLUE(), Color32::WHITE).clicked() {
                     close = true;
                 }
                 ui.label(
@@ -188,45 +225,66 @@ pub(super) fn load(
     cancel: &AtomicBool,
     max_side: u32,
 ) -> Result<(Content, String), Box<dyn std::error::Error>> {
+    load_inner(path, cancel, max_side, None)
+}
+
+pub(super) fn load_with_capture(
+    path: &Path,
+    cancel: &AtomicBool,
+    max_side: u32,
+) -> Result<(Content, String, CaptureInfo), Box<dyn std::error::Error>> {
+    let mut capture = CaptureInfo::default();
+    let (content, info) = load_inner(path, cancel, max_side, Some(&mut capture))?;
+    Ok((content, info, capture))
+}
+
+fn load_inner(
+    path: &Path,
+    cancel: &AtomicBool,
+    max_side: u32,
+    capture: Option<&mut CaptureInfo>,
+) -> Result<(Content, String), Box<dyn std::error::Error>> {
     let ext = path
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
         .to_ascii_lowercase();
-    let photo = is_photo_extension(&ext);
+    let native = is_photo_extension(&ext);
+    let photo = native || (capture.is_some() && monkey_commander_infra::duplicates::is_photo(path));
     if !photo && !is_text_extension(&ext) {
         return Err(unsupported_text_preview().into());
     }
     let limit = if photo { 64 * 1024 * 1024 } else { 512 * 1024 };
-    let (data, total) = if quokka_domain::remote::is_remote(path) {
-        quokka_infra::xfer::read_limited(path, limit)?
+    let (data, total) = if monkey_commander_domain::remote::is_remote(path) {
+        // Some servers do not report a size. Read one extra byte to detect a truncated photo.
+        monkey_commander_infra::xfer::read_limited(path, limit + usize::from(photo))?
     } else {
-        quokka_infra::archive::read(path, limit, !photo, cancel)?
+        monkey_commander_infra::archive::read(path, limit, !photo, cancel)?
     };
     if cancel.load(Ordering::Relaxed) {
         return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
     }
     if photo {
-        use image::ImageDecoder;
-        let mut reader =
-            image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(256 * 1024 * 1024);
-        limits.max_image_width = Some(16384);
-        limits.max_image_height = Some(16384);
-        reader.limits(limits);
-        let mut decoder = reader.into_decoder()?;
-        let orientation = decoder.orientation().ok();
-        let mut image = image::DynamicImage::from_decoder(decoder)?;
-        if let Some(orientation) = orientation {
-            image.apply_orientation(orientation);
+        if total > limit as u64 || data.len() > limit {
+            return Err(tr!("Файл слишком большой для просмотра", "File is too large to preview").into());
         }
-        let dimensions = (image.width(), image.height());
-        // Bound GPU memory and texture dimensions independently of decoder limits.
-        let reduced = dimensions.0 > max_side || dimensions.1 > max_side;
-        if reduced {
-            image = image.thumbnail(max_side, max_side);
+        if let Some(capture) = capture {
+            *capture = CaptureInfo::read(&data);
         }
+        let (image, dimensions) = if native {
+            let image = decode_photo(&ext, data)?;
+            let dimensions = (image.width(), image.height());
+            let reduced = dimensions.0 > max_side || dimensions.1 > max_side;
+            (if reduced { image.thumbnail(max_side, max_side) } else { image }, dimensions)
+        } else {
+            #[cfg(windows)]
+            {
+                let (pixels, dimensions) = monkey_commander_infra::codec_preview::decode(&data, max_side)?;
+                (image::DynamicImage::ImageRgba8(pixels), dimensions)
+            }
+            #[cfg(not(windows))]
+            return Err(unsupported_text_preview().into());
+        };
         if cancel.load(Ordering::Relaxed) {
             return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
         }
@@ -238,7 +296,7 @@ pub(super) fn load(
         let info = format!(
             "{}{}",
             format_size(total),
-            if reduced && max_side >= 4096 {
+            if dimensions.0.max(dimensions.1) > max_side && max_side >= 4096 {
                 tr!(" · уменьшено до 4096 px", " · reduced to 4096 px")
             } else {
                 ""
@@ -261,6 +319,26 @@ pub(super) fn load(
     }
 }
 
+fn decode_photo(ext: &str, data: Vec<u8>) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    if is_heif_extension(ext) {
+        return monkey_commander_infra::heif::decode(&data, &limits);
+    }
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()?;
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation().ok();
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    if let Some(orientation) = orientation {
+        image.apply_orientation(orientation);
+    }
+    Ok(image)
+}
+
 fn unsupported_text_preview() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidData,
@@ -272,7 +350,8 @@ fn unsupported_text_preview() -> std::io::Error {
 }
 
 pub(super) fn is_photo_extension(ext: &str) -> bool {
-    matches!(ext, "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "ico")
+    is_heif_extension(ext)
+        || matches!(ext, "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "ico" | "tif" | "tiff")
 }
 
 pub(super) fn is_text_extension(ext: &str) -> bool {
@@ -388,9 +467,22 @@ fn preview_text(data: &[u8], truncated: bool) -> std::io::Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_preview_shows_capture_information_from_the_selected_heic() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/infra/tests/fixtures/apple");
+        let cancel = AtomicBool::new(false);
+        let (image, _, capture) = load_with_capture(&root.join("capture-metadata.heic"), &cancel, 256).unwrap();
+        assert!(matches!(image, Content::Photo { dimensions: (32, 64), .. }));
+        assert_eq!(capture.camera.as_deref(), Some("Monkey Commander test Synthetic camera"));
+        assert_eq!(capture.date_taken.as_deref(), Some("2024:06:15 12:34:56"));
+        let (_, _, untagged) = load_with_capture(&root.join("colors.heic"), &cancel, 256).unwrap();
+        assert!(untagged.camera.is_none() && untagged.date_taken.is_none());
+    }
+
     #[test]
     fn previews_photos_from_disk_and_zip_and_reports_invalid_images() {
-        let root = std::env::temp_dir().join(format!("quokka-preview-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("monkey-commander-preview-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("photo.png");
         image::RgbaImage::from_pixel(32, 16, image::Rgba([10, 20, 30, 255]))
@@ -405,7 +497,7 @@ mod tests {
             _ => panic!("expected photo"),
         }
         let archive = root.join("photos.zip");
-        let mut writer = quokka_infra::zip::ZipWriter::create(&archive).unwrap();
+        let mut writer = monkey_commander_infra::zip::ZipWriter::create(&archive).unwrap();
         writer
             .add_file(
                 "photos/photo.png",
@@ -428,9 +520,63 @@ mod tests {
     }
 
     #[test]
+    fn previews_heif_stills_from_disk_and_zip() {
+        let root = std::env::temp_dir().join(format!("monkey-commander-heif-view-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let fixture = include_bytes!("../../crates/infra/tests/fixtures/apple/colors.heic");
+        let cancel = AtomicBool::new(false);
+        for name in ["photo.HEIC", "photo.heif", "photo.hif"] {
+            let path = root.join(name);
+            fs::write(&path, fixture).unwrap();
+            let Content::Photo { pixels, dimensions } = load(&path, &cancel, 4096).unwrap().0 else {
+                panic!("expected a photo for {name}");
+            };
+            assert_eq!(dimensions, (64, 32));
+            assert_eq!(pixels.size, [64, 32]);
+            let left = pixels[(10, 10)];
+            let right = pixels[(50, 10)];
+            assert!(left.r() > 180 && left.b() < 80 && right.r() < 80 && right.b() > 180);
+        }
+        let archive = root.join("photos.zip");
+        let mut writer = monkey_commander_infra::zip::ZipWriter::create(&archive).unwrap();
+        // This 10-bit picture has two tiles and a 90-degree rotation in the HEIF container.
+        let rotated = include_bytes!("../../crates/infra/tests/fixtures/apple/rotated-grid.heic");
+        writer.add_file("photo.HEIC", &mut &rotated[..], None, |_| Ok(())).unwrap();
+        writer.finish().unwrap();
+        let Content::Photo { pixels, dimensions } = load(&archive.join("photo.HEIC"), &cancel, 16).unwrap().0 else {
+            panic!("expected a photo from the ZIP");
+        };
+        assert_eq!(dimensions, (64, 128));
+        assert_eq!(pixels.size, [8, 16]);
+        assert!(pixels[(4, 2)].r() > 180 && pixels[(4, 13)].b() > 180);
+        let path = root.join("invalid.heic");
+        fs::write(&path, b"invalid image").unwrap();
+        assert!(load(&path, &cancel, 4096).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn previews_tiff_exports_with_either_extension() {
+        let root = std::env::temp_dir().join(format!("monkey-commander-tiff-view-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let source = image::RgbaImage::from_pixel(16, 8, image::Rgba([15, 75, 155, 255]));
+        for name in ["photo.tif", "photo.TIFF"] {
+            let path = root.join(name);
+            source.save_with_format(&path, image::ImageFormat::Tiff).unwrap();
+            let Content::Photo { pixels, dimensions } = load(&path, &AtomicBool::new(false), 8).unwrap().0 else {
+                panic!("expected a photo for {name}");
+            };
+            assert_eq!(dimensions, (16, 8));
+            assert_eq!(pixels.size, [8, 4]);
+            assert_eq!(pixels[(0, 0)].to_array(), [15, 75, 155, 255]);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn text_binary_and_cancelled_previews() {
         let path =
-            std::env::temp_dir().join(format!("quokka-preview-text-{}.txt", std::process::id()));
+            std::env::temp_dir().join(format!("monkey-commander-preview-text-{}.txt", std::process::id()));
         let cancel = AtomicBool::new(false);
         fs::write(&path, "Текст").unwrap();
         assert!(matches!(load(&path, &cancel, 4096).unwrap().0, Content::Text(text) if text == "Текст"));
@@ -444,7 +590,7 @@ mod tests {
     #[test]
     fn rejects_archives_and_unsupported_files_on_disk_and_in_zip() {
         let root =
-            std::env::temp_dir().join(format!("quokka-preview-types-{}", std::process::id()));
+            std::env::temp_dir().join(format!("monkey-commander-preview-types-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let cancel = AtomicBool::new(false);
         for name in [
@@ -463,7 +609,7 @@ mod tests {
             assert!(load(&path, &cancel, 4096).is_err(), "{name}");
         }
         let archive = root.join("files.zip");
-        let mut writer = quokka_infra::zip::ZipWriter::create(&archive).unwrap();
+        let mut writer = monkey_commander_infra::zip::ZipWriter::create(&archive).unwrap();
         for (name, data) in [
             ("nested.zip", b"plain text".as_slice()),
             ("binary.txt", b"abc\0def".as_slice()),

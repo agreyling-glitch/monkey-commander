@@ -7,7 +7,7 @@
 use crate::job::Job;
 use crate::ports::FileOps;
 use crate::Waker;
-pub use quokka_domain::{OpKind, OpSpec};
+pub use monkey_commander_domain::{OpKind, OpSpec};
 use std::sync::atomic::Ordering;
 
 pub enum State {

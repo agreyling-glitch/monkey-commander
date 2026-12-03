@@ -1,6 +1,6 @@
 //! Remote file systems (SFTP, FTP, FTPS) behind one interface. Remote items are
 //! addressed by `sftp://user@host:port/path`, `ftp://…` or `ftps://…` (see
-//! [`quokka_domain::remote`]); [`crate::stdfs::StdFs`] routes such paths here, and
+//! [`monkey_commander_domain::remote`]); [`crate::stdfs::StdFs`] routes such paths here, and
 //! [`crate::xfer`] moves data between them and local folders.
 //!
 //! Every call blocks the calling thread — callers are background threads (listing,
@@ -10,10 +10,10 @@
 //! re-established transparently on the next call.
 
 use crate::{ftp, mtp, sftp};
-use quokka_core::ports::Size;
-use quokka_domain::entry::Meta;
-use quokka_domain::remote::{self, Protocol, Site};
-use quokka_domain::{tr, trf, Entry};
+use monkey_commander_core::ports::Size;
+use monkey_commander_domain::entry::Meta;
+use monkey_commander_domain::remote::{self, Protocol, Site};
+use monkey_commander_domain::{tr, trf, Entry};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,6 +59,7 @@ pub fn connect(site: &Site, login: Login, trust: Option<String>) -> Result<PathB
     match site.protocol {
         Protocol::Sftp => sftp::connect(site, login, trust),
         Protocol::Ftp | Protocol::Ftps => ftp::connect(site, login),
+        Protocol::Smb => crate::smb::connect(site, login.password),
         Protocol::Mtp => {
             let _ = login;
             mtp::Remote::open(site.clone(), "/".into()).map(|r| site.path(&r.path)).map_err(|e| ConnectError::Failed(e.to_string()))
@@ -70,7 +71,8 @@ pub fn disconnect(site: &Site) {
     match site.protocol {
         Protocol::Sftp => sftp::disconnect(site),
         Protocol::Ftp | Protocol::Ftps => ftp::disconnect(site),
-        Protocol::Mtp => {}
+        // SMB connections belong to the Windows logon session and may be shared with Explorer.
+        Protocol::Mtp | Protocol::Smb => {}
     }
 }
 
@@ -79,6 +81,7 @@ pub fn is_connected(site: &Site) -> bool {
         Protocol::Sftp => sftp::is_connected(site),
         Protocol::Ftp | Protocol::Ftps => ftp::is_connected(site),
         Protocol::Mtp => mtp::is_connected(site),
+        Protocol::Smb => false, // native UNC paths have no application-managed connection
     }
 }
 
@@ -136,6 +139,7 @@ pub fn resolve(path: &Path) -> io::Result<Node> {
         Protocol::Sftp => Node::Sftp(sftp::Remote::open(site, p)?),
         Protocol::Ftp | Protocol::Ftps => Node::Ftp(ftp::Remote::open(site, p)?),
         Protocol::Mtp => Node::Mtp(mtp::Remote::open(site, p)?),
+        Protocol::Smb => return Err(io::Error::new(io::ErrorKind::InvalidInput, "SMB uses native UNC paths")),
     })
 }
 
@@ -186,7 +190,11 @@ impl Node {
 
     /// Children with their metadata; links are followed so linked folders open.
     pub fn list(&self, cancel: &AtomicBool) -> io::Result<Vec<(String, Stat)>> {
-        each!(self, r => r.list(cancel))
+        let items = each!(self, r => r.list(cancel))?;
+        for (name, _) in &items {
+            check_entry_name(name)?;
+        }
+        Ok(items)
     }
 
     pub fn mkdir(&self) -> io::Result<()> {
@@ -248,6 +256,14 @@ impl Node {
             Node::Mtp(r) => r.space(),
         }
     }
+}
+
+/// These names must remain single components when converted to remote URLs and back.
+pub(crate) fn check_entry_name(name: &str) -> io::Result<()> {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, tr!("Недопустимое имя файла на сервере", "Invalid filename in remote directory")));
+    }
+    Ok(())
 }
 
 // ───────────────────────────── FileSystem routing ─────────────────────────────

@@ -6,7 +6,7 @@
 # Datasource local storage ignored files
 /dataSources/
 /dataSources.local.xml
-/quokka-file-manager.iml
+/monkey-commander.iml
 /copilot.data.migration.ask2agent.xml
 /modules.xml
 /vcs.xml

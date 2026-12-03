@@ -22,6 +22,11 @@ pub fn ext_of(name: &str) -> String {
     }
 }
 
+/// Extensions used for HEIF still images, including iPhone HEIC photos.
+pub fn is_heif_extension(ext: &str) -> bool {
+    matches!(ext, "heic" | "heif" | "hif")
+}
+
 impl FileKind {
     pub fn from_name(name: &str) -> Self {
         Self::from_ext(&ext_of(name))
@@ -30,7 +35,8 @@ impl FileKind {
     pub fn from_ext(ext: &str) -> Self {
         match ext {
             "" => FileKind::Other,
-            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff" | "heic" | "psd"
+            ext if is_heif_extension(ext) => FileKind::Image,
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" | "tif" | "tiff" | "psd"
             | "ai" | "raw" | "avif" => FileKind::Image,
             "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "wma" | "opus" | "mid" => FileKind::Audio,
             "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg" => FileKind::Video,

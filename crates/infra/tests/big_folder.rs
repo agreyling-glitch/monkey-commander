@@ -1,14 +1,14 @@
 //! Performance check on a folder with many files: the tab must not block while it
 //! is read, and the listing itself must stay fast. Run with
-//! `cargo test -p quokka-infra --release --test big_folder -- --ignored --nocapture`.
+//! `cargo test -p monkey-commander-infra --release --test big_folder -- --ignored --nocapture`.
 
-use quokka_core::panel::Panel;
+use monkey_commander_core::panel::Panel;
 use std::time::{Duration, Instant};
 
 #[test]
 #[ignore = "creates 50 000 files; run on demand"]
 fn fifty_thousand_files() {
-    let dir = std::env::temp_dir().join("quokka-big-folder");
+    let dir = std::env::temp_dir().join("monkey-commander-big-folder");
     if !dir.join("49999.txt").exists() {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -16,7 +16,7 @@ fn fifty_thousand_files() {
             std::fs::write(dir.join(format!("{i}.txt")), b"x").unwrap();
         }
     }
-    let services = quokka_infra::services(quokka_core::Waker::noop());
+    let services = monkey_commander_infra::services(monkey_commander_core::Waker::noop());
     let mut p = Panel::new(std::env::temp_dir(), false, services);
     p.wait_loaded();
 
@@ -35,7 +35,7 @@ fn fifty_thousand_files() {
     assert_eq!(p.visible.len(), 15);
 
     let t2 = Instant::now();
-    p.set_sort(quokka_domain::SortKey::Size);
+    p.set_sort(monkey_commander_domain::SortKey::Size);
     let resort = t2.elapsed();
 
     println!("UI blocked {blocked:?}, listing {total:?}, filter {filter:?}, re-sort {resort:?}");

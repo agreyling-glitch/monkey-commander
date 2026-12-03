@@ -3,9 +3,10 @@
 //! [`crate::fsops`], which hands over here as soon as a remote path is involved.
 
 use crate::net::{self, Node};
-use quokka_core::job::Reporter;
-use quokka_domain::remote;
-use quokka_domain::{tr, trf};
+use crate::safe_write::{check_target, write_staged};
+use monkey_commander_core::job::Reporter;
+use monkey_commander_domain::remote;
+use monkey_commander_domain::{tr, trf};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,6 +43,72 @@ fn name_of(p: &Path) -> String {
 
 fn join(dir: &Path, name: &str) -> PathBuf {
     remote::join(dir, name).unwrap_or_else(|| dir.join(name))
+}
+
+fn download_child(dir: &Path, name: &str) -> io::Result<PathBuf> {
+    net::check_entry_name(name)?;
+    #[cfg(windows)]
+    if let Some(problem) = monkey_commander_domain::rename::validate_name(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {problem}")));
+    }
+    Ok(dir.join(name))
+}
+
+/// Downloads opened externally get their own directory, so another file with the
+/// same name cannot be mistaken for the selected file when its job finishes.
+pub fn prepare_open_copy(base: &Path, name: &str) -> io::Result<PathBuf> {
+    download_child(base, name)?;
+    check_target(base)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("monkey-commander-open-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir_in(base)?;
+    // External editors may keep using the downloaded copy after the app exits.
+    Ok(dir.keep().join(name))
+}
+
+#[cfg(windows)]
+fn zone_stream(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(":Zone.Identifier");
+    PathBuf::from(name)
+}
+
+#[cfg(windows)]
+const INTERNET_ZONE: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+#[cfg(windows)]
+fn mark_download(staging: &Path, file: &fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let Err(error) = fs::write(zone_stream(staging), INTERNET_ZONE) else { return Ok(()) };
+    // FAT volumes cannot store the origin marker. Ordinary copy still works
+    // there, while open_downloaded requires a marked file before launching it.
+    let mut flags = 0;
+    const FILE_NAMED_STREAMS: u32 = 0x40000;
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(file.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0)
+    };
+    if ok != 0 && flags & FILE_NAMED_STREAMS == 0 { Ok(()) } else { Err(error) }
+}
+
+pub fn open_downloaded(source: &Path, copy: &Path) -> io::Result<()> {
+    check_target(copy)?;
+    if !fs::symlink_metadata(copy)?.is_file() {
+        return Err(io::Error::other(tr!("Загружен не обычный файл", "Downloaded item is not a regular file")));
+    }
+    #[cfg(windows)]
+    if !remote::is_device(source) && !fs::read(zone_stream(copy)).is_ok_and(|mark| mark == INTERNET_ZONE) {
+        return Err(io::Error::other(tr!("Невозможно подтвердить интернет-зону файла", "Cannot open a download without its Internet security zone")));
+    }
+    #[cfg(not(windows))]
+    let _ = source;
+    crate::fsops::open_external(copy)
 }
 
 fn err_msg(e: io::Error, p: &Path) -> String {
@@ -150,40 +217,50 @@ fn tree_size(l: &Loc, rep: &Reporter) -> io::Result<(u64, u64)> {
     }
 }
 
-fn copy_file(src: &Loc, dst: &Loc, rep: &mut Reporter) -> io::Result<()> {
+fn copy_file(src: &Loc, dst: &Loc, size: u64, overwrite: bool, rep: &mut Reporter) -> io::Result<()> {
     let mut r = src.reader()?;
-    let result = (|| -> io::Result<()> {
-        let mut buf = vec![0u8; 256 * 1024];
-        match dst {
-            Loc::Local(p) => {
-                let mut w = fs::File::create(p)?;
-                pump(&mut *r, &mut w, &mut buf, rep)?;
-                w.flush()
+    let mut buf = vec![0u8; 256 * 1024];
+    match dst {
+        Loc::Local(p) => {
+            let result = write_staged(p, overwrite, |file, _staging| {
+                #[cfg(windows)]
+                if matches!(src, Loc::Remote(Node::Sftp(_) | Node::Ftp(_))) {
+                    mark_download(_staging, file)?;
+                }
+                pump(&mut *r, file, &mut buf, size, rep)?;
+                rep.check()
+            });
+            if !overwrite && result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists) {
+                rep.skipped += 1;
+                return Ok(());
             }
-            Loc::Remote(t) => {
-                let mut w = t.writer()?;
-                pump(&mut *r, &mut *w, &mut buf, rep)?;
-                w.finish()
-            }
+            result
         }
-    })();
-    if result.is_err() {
-        // never leave a truncated copy that looks complete
-        let _ = dst.remove_file();
+        Loc::Remote(t) => {
+            let mut w = t.writer()?;
+            let result = pump(&mut *r, &mut *w, &mut buf, size, rep).and_then(|()| w.finish());
+            if result.is_err() {
+                let _ = dst.remove_file();
+            }
+            result
+        }
     }
-    result
 }
 
-fn pump(r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], rep: &mut Reporter) -> io::Result<()> {
+fn pump(r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], size: u64, rep: &mut Reporter) -> io::Result<()> {
+    let mut copied = 0;
     loop {
         rep.check()?;
         let n = match r.read(buf) {
-            Ok(0) => return Ok(()),
+            // Some servers omit the size, which their metadata adapter reports as zero.
+            Ok(0) if size == 0 || copied == size => return Ok(()),
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, tr!("Размер файла изменился во время передачи", "File size changed during transfer"))),
             Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && copied == size && size != 0 => return Ok(()),
             Err(e) => return Err(e),
         };
         w.write_all(&buf[..n])?;
+        copied += n as u64;
         if rep.count_bytes {
             rep.done += n as u64;
         }
@@ -193,13 +270,20 @@ fn pump(r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], rep: &mut Reporter)
 
 fn copy_rec(src: &Loc, dst: &Loc, overwrite: bool, rep: &mut Reporter) -> io::Result<()> {
     rep.check()?;
+    if let Loc::Local(path) = dst {
+        check_target(path)?;
+    }
     match src.kind()?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))? {
         Kind::Dir => {
             if !dst.is_dir() {
                 dst.mkdir_all()?;
             }
             for n in src.names()? {
-                copy_rec(&src.child(&n), &dst.child(&n), overwrite, rep)?;
+                let child = match dst {
+                    Loc::Local(path) => Loc::Local(download_child(path, &n)?),
+                    Loc::Remote(_) => dst.child(&n),
+                };
+                copy_rec(&src.child(&n), &child, overwrite, rep)?;
             }
             Ok(())
         }
@@ -219,7 +303,7 @@ fn copy_rec(src: &Loc, dst: &Loc, overwrite: bool, rep: &mut Reporter) -> io::Re
                 return Ok(());
             }
             rep.tick(false);
-            copy_file(src, dst, rep)
+            copy_file(src, dst, len, overwrite, rep)
         }
     }
 }
@@ -248,11 +332,23 @@ fn remove_rec(l: &Loc, rep: &mut Reporter) -> io::Result<()> {
 /// into `dest` as a folder (created if needed).
 fn pairs(sources: &[PathBuf], dest: &Path) -> Result<Vec<(PathBuf, PathBuf)>, String> {
     let d = loc(dest).map_err(|e| err_msg(e, dest))?;
+    if let Loc::Local(path) = &d {
+        check_target(path).map_err(|e| err_msg(e, dest))?;
+    }
     if sources.len() > 1 && !d.is_dir() {
         d.mkdir_all().map_err(|e| err_msg(e, dest))?;
     }
     let into = d.is_dir();
-    Ok(sources.iter().map(|s| (s.clone(), if into { join(dest, &name_of(s)) } else { dest.to_path_buf() })).collect())
+    sources.iter().map(|s| {
+        let target = if !into {
+            dest.to_path_buf()
+        } else if remote::is_remote(s) && matches!(d, Loc::Local(_)) {
+            download_child(dest, &name_of(s)).map_err(|e| err_msg(e, s))?
+        } else {
+            join(dest, &name_of(s))
+        };
+        Ok((s.clone(), target))
+    }).collect()
 }
 
 fn inside(child: &Path, parent: &Path) -> bool {
@@ -272,7 +368,7 @@ fn same(a: &Path, b: &Path) -> bool {
 }
 
 fn summary(verb: &str, n: usize, skipped: usize) -> String {
-    let mut s = format!("{verb}: {}", quokka_domain::format::items_text(n as u64));
+    let mut s = format!("{verb}: {}", monkey_commander_domain::format::items_text(n as u64));
     if skipped > 0 {
         s.push_str(&trf!(", пропущено существующих: {skipped}", ", existing skipped: {skipped}"));
     }
@@ -337,7 +433,9 @@ pub fn move_items(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut R
         }
         let skipped_before = rep.skipped;
         let copied = copy_rec(&src, &dst, overwrite, rep);
-        if copied.is_err() && !target_exists {
+        // A failed download may race another local writer. Staging cleans its
+        // own files; never recursively delete a local tree based on an old stat.
+        if copied.is_err() && !target_exists && matches!(dst, Loc::Remote(_)) {
             let _ = remove_rec(&dst, rep);
         }
         copied.map_err(|e| err_msg(e, s))?;
@@ -425,8 +523,8 @@ pub fn write_all(p: &Path, data: &[u8]) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::sftp::tests::served;
-    use quokka_core::job::Job;
-    use quokka_core::Waker;
+    use monkey_commander_core::job::Job;
+    use monkey_commander_core::Waker;
 
     fn run(f: impl FnOnce(&mut Reporter) -> Result<String, String> + Send + 'static) -> Result<String, String> {
         let mut job = Job::spawn("t".into(), true, Waker::noop(), f);
@@ -452,8 +550,50 @@ mod tests {
         round_trip(root, site);
     }
 
+    #[test]
+    fn download_uses_a_single_local_filename() {
+        let dir = Path::new("downloads");
+        for name in ["", ".", "..", "/tmp", "a/b", r"a\b", "a\nfile"] {
+            assert!(download_child(dir, name).is_err(), "{name:?}");
+        }
+        #[cfg(windows)]
+        for name in ["A:drive", "file:stream", "con.txt", "COM².log", "trailing."] {
+            assert!(download_child(dir, name).is_err(), "{name:?}");
+        }
+        assert_eq!(download_child(dir, "写真 1.png").unwrap(), dir.join("写真 1.png"));
+    }
+
+    #[test]
+    fn remote_open_isolates_files_with_identical_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = prepare_open_copy(dir.path(), "report.txt").unwrap();
+        let second = prepare_open_copy(dir.path(), "report.txt").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.file_name(), second.file_name());
+        assert!(first.starts_with(dir.path()) && second.starts_with(dir.path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let permissions = first.parent().unwrap().metadata().unwrap().permissions();
+            assert_eq!(permissions.mode() & 0o077, 0);
+        }
+    }
+
+    #[test]
+    fn an_incomplete_transfer_preserves_the_local_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source");
+        let dest = dir.path().join("destination");
+        fs::write(&src, b"short").unwrap();
+        fs::write(&dest, b"original").unwrap();
+        let target = dest.clone();
+        assert!(run(move |rep| copy_file(&Loc::Local(src), &Loc::Local(target), 15, true, rep)
+            .map(|()| String::new()).map_err(|e| e.to_string())).is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"original");
+    }
+
     /// The server's `/home` is `root/home` for both test servers.
-    fn round_trip(root: PathBuf, site: quokka_domain::remote::Site) {
+    fn round_trip(root: PathBuf, site: monkey_commander_domain::remote::Site) {
         let local = root.with_extension("local");
         let _ = fs::remove_dir_all(&local);
         fs::create_dir_all(local.join("src/вложенная")).unwrap();
@@ -477,6 +617,8 @@ mod tests {
         let (s, d) = (vec![home.join("src")], local.join("back"));
         run(move |rep| copy(&s, &d, false, rep)).unwrap();
         assert_eq!(fs::read(local.join("back/big.bin")).unwrap(), big);
+        #[cfg(windows)]
+        assert_eq!(fs::read(zone_stream(&local.join("back/big.bin"))).unwrap(), INTERNET_ZONE);
 
         // move within the server = rename
         let (s, d) = (vec![site.path("/home/src/вложенная")], site.path("/moved"));
