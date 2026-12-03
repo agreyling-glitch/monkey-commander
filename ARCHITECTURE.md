@@ -1,156 +1,70 @@
-# Архитектура Monkey Commander
+# Monkey Commander architecture
 
-Приложение — одно окно на `eframe` (immediate-mode UI egui). Код разделён на слои по принципам чистой (гексагональной) архитектуры: зависимости направлены только внутрь, и каждый слой — отдельный крейт workspace, поэтому нарушение правила просто не скомпилируется.
+Monkey Commander is a dual-pane Windows file manager written in Rust. The main window and the C64 Live screen run in the same process. A pane can browse a local folder, a remote server, or the contents of a supported image. The C64 Ultimate's firmware handles machine commands and produces the live video and audio. Monkey Commander can inspect and edit a local D64 with the device switched off.
 
-```
-monkey-commander (src/, UI на egui) ──► infra ──► core ──► domain
-       └─────────────────────────────────────────► core, domain
-```
+## Rust workspace
 
-| Крейт | Слой | Знает о | Не знает о |
-|---|---|---|---|
-| `crates/domain` | Домен: данные и правила | — | ФС, ОС, egui |
-| `crates/core` | Приложение: сценарии и порты | domain | ФС, ОС, egui |
-| `crates/infra` | Инфраструктура: адаптеры портов | domain, core | egui |
-| `src/` (`monkey-commander`) | Интерфейс и точка сборки | все слои | — |
+The root package builds the desktop executable. Three library crates separate file-manager rules, application state, and I/O. The workspace manifest records the dependency boundaries. [Cargo.toml](Cargo.toml)
 
-## Модули
+| Package | Responsibilities | Workspace dependencies |
+| --- | --- | --- |
+| [monkey-commander-domain](crates/domain/src/lib.rs) | Directory entries, path conventions, sorting and selection, PETSCII conversion, and file-operation descriptions (`OpSpec`). | None |
+| [monkey-commander-core](crates/core/src/lib.rs) | Tab state (`Panel`), directory loading, folder-size jobs, and the operation queue. Defines the `FileSystem`, `FileOps`, and `Watcher` interfaces. | Domain |
+| [monkey-commander-infra](crates/infra/src/lib.rs) | Implements those interfaces and provides Windows shell integration, network clients, archive and disk-image I/O, and Ultimate streaming. | Core and domain |
+| [monkey-commander](src/main.rs) | Starts eframe, loads settings, and connects the egui interface to the production adapters. Uses the glow/OpenGL renderer. | All three libraries |
 
-### `monkey-commander-domain`
+## Panes and background directory loading
 
-| Модуль | Ответственность |
-|---|---|
-| `entry.rs` | `Entry` — строка списка, `SortKey`, порядок сортировки (`compare`), фильтр имени (`Filter`: подстрока / regex), описание типа файла. Описания типов разделяются между строками (`Arc<str>`), поэтому большая папка хранит одну копию «Текстовый документ». |
-| `kind.rs` | `FileKind` по расширению. |
-| `format.rs` | `format_size`, `format_time`, `items_text`, `hex_dump`. |
-| `paths.rs` | `parent_of` (родитель корня диска — «Этот компьютер»), `root_label`. |
-| `rename.rs` | Групповое переименование: язык масок (`[N2-5]`, `[C10+5:3]`, `[Y-M-D]` …), поиск и замена, регистр, счётчик; `plan` — новые имена и проблемы (недопустимое имя, дубликат внутри пакета, занятое имя). Диск доступен только через переданную функцию `exists`. |
-| `imgconv.rs` | Конвертация изображений: форматы (`ImageFormat`), настройки (`ConvertOptions`: качество, WebP без потерь, сжатие PNG), читаемые расширения, путь результата. |
-| `ops.rs` | `OpSpec` — что должна сделать фоновая операция, её заголовок и `touched_dirs` — какие папки она меняет. |
-| `transfer.rs` | Правила перетаскивания: копировать или перемещать, можно ли бросить сюда. |
+`MonkeyCommanderApp` owns two `Side` values. Each side holds a list of tabs and an active tab index. Each tab is a core `Panel` with its own location, navigation history, cursor, marks, and sort order. Keyboard shortcuts and menus dispatch file-manager actions against the active pane. [Application state](src/app.rs) · [Panel](crates/core/src/panel.rs)
 
-### `monkey-commander-core`
+When a tab changes directory, it starts a listing worker. The worker calls the filesystem adapter, sorts the entries, sends the result through a channel, and wakes the UI for repaint. Navigating again cancels the old request so a late network response cannot replace the new folder. A watched folder can refresh while its previous rows remain visible. Inactive tabs can defer a refresh until they become visible. [Listing worker](crates/core/src/listing.rs) · [Core interfaces](crates/core/src/ports.rs)
 
-| Модуль | Ответственность |
-|---|---|
-| `ports.rs` | Порты: `FileSystem` (листинг, метаданные, диски, место на диске, размер дерева), `FileOps` (запуск операций), `Watcher` (уведомления об изменениях папки); `Services` — набор адаптеров, который получает вкладка. |
-| `waker.rs` | `Waker` — сигнал «перерисуй», который фоновые задачи посылают интерфейсу. UI реализует его через `egui::Context::request_repaint`. |
-| `panel.rs` | `Panel` — вкладка: путь, список, курсор, отметки, фильтр, сортировка, история, размеры папок, наблюдение за папкой. |
-| `listing.rs` | Чтение папки в фоне: запрос, отмена устаревших запросов, сортировка в рабочем потоке. |
-| `queue.rs` | Очередь операций (`Queue`): по одной, в порядке добавления; перестановка, отмена, повтор. |
-| `job.rs` | `Job` / `Reporter` — прогресс и отмена фоновой операции. |
-| `folder_size.rs` | Фоновый подсчёт размеров папок вкладки. |
-| `fake.rs` | (только тесты) ФС, наблюдатель и операции в памяти. |
+The production filesystem adapter dispatches listings by path. This lets the same panel display native folders, ZIP members, and D64 entries. FTP and FTPS reuse a control connection for listings and small commands and open separate connections for file transfers. Navigation can reuse a recent FTP listing. Refresh requests a new one. [Filesystem adapter](crates/infra/src/stdfs.rs) · [Archive paths](crates/infra/src/archive.rs) · [FTP client](crates/infra/src/ftp.rs)
 
-### `monkey-commander-infra`
+## Background file operations
 
-| Модуль | Ответственность |
-|---|---|
-| `stdfs.rs` | `StdFs: FileSystem` на `std::fs`; список дисков — одним вызовом `GetLogicalDrives`. |
-| `watcher.rs` | `NotifyWatcher: Watcher` на крейте `notify` (ReadDirectoryChangesW). |
-| `fsops.rs` | `StdFileOps: FileOps` — копирование, перемещение, удаление, корзина, ZIP; открытие во внешней программе. |
-| `rename.rs` | `rename_batch` — переименование пакета: цепочки и обмены (`a ↔ b`) через временные имена, откат при ошибке. |
-| `imgconv.rs` | Пакетная конвертация изображений (`image`, lossy WebP — `webp`): параллельно по ядрам, запись через временный файл, ошибки отдельных файлов не прерывают пакет; `estimate` — оценка размера результата по выборке. |
-| `zip.rs` | Потоковые запись и чтение ZIP (deflate / stored, имена UTF-8 или CP866). |
-| `search.rs` | Фоновый поиск файлов (Alt+F7): маски TC и regex, текст внутри файлов, фильтры, имена в ZIP. |
-| `clipboard.rs`, `shell_dnd.rs`, `iconsrc.rs` | Буфер обмена, перетаскивание и значки оболочки Windows. |
-| `lib.rs` | `services(waker)` — рабочий набор адаптеров. |
+An F5 copy illustrates how work moves from the UI to storage.
 
-### `monkey-commander` (UI, `src/`)
+1. The UI resolves the selected sources and destination into an `OpSpec` and puts it in the core `Queue`. The queue starts one pending operation at a time by calling `FileOps::start`. Pending operations can be reordered and failed operations retried. [Operation descriptions](crates/domain/src/ops.rs) · [Queue](crates/core/src/queue.rs)
+2. The production adapter starts a worker and returns a `Job`. The worker uses a `Reporter` to send progress and completion messages and checks a shared cancellation flag. The UI polls the job while the worker copies data. [File operations](crates/infra/src/fsops.rs) · [Job and reporter](crates/core/src/job.rs)
+3. On completion, the UI uses `OpSpec::touched_dirs` to refresh affected folders. Storage-specific code handles partial writes. For example, a download to a local file can stage the bytes before replacing its destination, and a D64 import checks that its source image is still current before publishing the edit. [Transfer adapter](crates/infra/src/xfer.rs) · [Staged writes](crates/infra/src/safe_write.rs) · [Disk import](crates/infra/src/disk_import.rs)
 
-| Модуль | Ответственность |
-|---|---|
-| `main.rs` | Окно и точка сборки: подключает слои под привычными именами (`panel`, `queue`, `fsops`, `search` …). |
-| `app.rs` | Всё, что видно на экране: верхняя панель, сайдбар, панели с вкладками, таблица файлов, F-бар, диалоги, тосты, очередь. Клавиатура и диспетчеризация действий. |
-| `app/find.rs`, `app/drag.rs`, `app/rename.rs`, `app/convert.rs` | Диалог поиска; перетаскивание внутри окна; диалог группового переименования; диалог конвертации изображений с фоновой оценкой размера. |
-| `tray.rs` | Windows: значок в трее (окно подклассируется, клики приходят без кадров egui), скрытие окна в трей, режим одного экземпляра (мьютекс + `WM_COPYDATA` с папкой). |
-| `file_icons.rs` | Кэш значков Windows: по расширению, по файлу — только для `exe`, `lnk`, `ico` и подобных. |
-| `config.rs` | Настройки, места сайдбара и сеанс — вкладки обеих панелей. |
-| `theme.rs`, `icons.rs`, `util.rs`, `logo.rs`, `dnd.rs` | Палитра и шрифты, нарисованные иконки, цвета типов файлов, логотип, связка перетаскивания с окном. |
+## C64 Ultimate integration
 
-## Производительность
+An **Ultimate** connection profile identifies both the FTP filesystem and the firmware's HTTP control service. FTP handles pane browsing and file transfers. The blocking `UltimateClient` handles device information, drive and peripheral status, machine commands, media launches, and stream control. The UI sends device requests on workers and polls their replies. The target connection matters: a file selected on that Ultimate's FTP pane can be addressed by its device path, while a local program or cartridge is uploaded for launch. [Connection UI](src/app/remote.rs) · [Device dialog and media dispatch](src/app/ultimate.rs) · [Firmware client](crates/infra/src/ultimate.rs)
 
-- **Папки читаются в фоне.** `Panel` запускает `listing::start` и ждёт результат не дольше 30 мс. Обычная папка появляется в том же кадре, а большая, сетевая или медленная показывает «Загрузка…», и окно продолжает отвечать. Устаревший запрос (пользователь уже ушёл в другую папку) отменяется, его результат отбрасывается. Действия, которым нужен новый список (выделить имя, поставить курсор), откладываются до его прихода.
-- **Переход в папку** проверяет, что она открывается, но ждёт ответа не дольше 400 мс. Мёртвый сетевой ресурс больше не замораживает окно: ошибку покажет сам листинг.
-- **Обновление — по изменениям, а не целиком.** Видимые вкладки следят за своей папкой (`Watcher`) и обновляются сами, не чаще раза в 250 мс; для больших папок пауза растёт до 4× времени листинга. Во время обновления на экране остаются прежние строки. После операции из очереди обновляются только вкладки с затронутыми папками (`OpSpec::touched_dirs`). Скрытые вкладки лишь помечаются `stale` и перечитываются, когда их покажут.
-- **Фильтр не пересортировывает список** (`apply_filter`), сортировка выполняется в потоке листинга.
-- **Значки** кэшируются по расширению: на 10 000 `.txt` приходится один вызов оболочки и одна текстура.
-- **Место на дисках** для подсказок сайдбара считается в фоне, а не в каждом кадре.
+A disk set associates an ordered list of device image paths with a client and drive. Next and Previous use the last confirmed mount and check the drive's actual image before swapping, so an external disk change invalidates the old position. SID playback has its own controls. The Freeze to CRT prototype captures the supported PAL OneLoad64 Wizball session on firmware 1.2.1. [Disk-set state](src/app/ultimate/disk_set.rs) · [Drive checks](crates/infra/src/ultimate/disk_set.rs) · [Freeze implementation](crates/infra/src/ultimate/freeze.rs)
 
-Замер (`cargo test -p monkey-commander-infra --release --test big_folder -- --ignored --nocapture`), 50 000 файлов: листинг ≈ 45 мс, окно занято ≤ 36 мс, фильтр ≈ 1,5 мс, пересортировка ≈ 2 мс.
+## Live screen
 
-## Модель состояния
+The Ultimate dialog owns the Live screen and presents it in a separate egui viewport. Its stream session runs independently of the file-operation queue, so the user can switch to the main window and copy files over FTP during playback. Stopping the stream leaves the viewport open. Closing the viewer ends the session. [Live viewport](src/app/ultimate/live_window.rs) · [Session lifecycle](crates/infra/src/ultimate/live.rs)
 
-```
-MonkeyCommanderApp
-├── sides: [Side; 2]        левая и правая панель
-│   └── Side { tabs: Vec<Panel>, cur }
-├── active: usize           индекс активной панели
-├── dual, show_hidden       глобальные режимы (F12, F11)
-├── modal: Modal            открытый диалог (не более одного)
-├── queue: Queue            очередь фоновых операций (Ctrl+J — панель очереди)
-├── toast: Option<Toast>    всплывающее сообщение
-├── places, drives          содержимое сайдбара
-└── actions: Vec<Action>    очередь действий на этот кадр
+| Path | How it works |
+| --- | --- |
+| Video | The session binds a UDP receiver and asks the firmware over HTTP to send VIC video to it. It can retry using LAN multicast if the firmware cannot resolve the unicast destination. The receiver assembles packets into complete frames, converts VIC color indices to RGB, and supplies the latest frame for rendering. [Video receiver](crates/infra/src/ultimate/video.rs) |
+| Picture | The viewer applies cropping, scaling, color controls, optional sharp bilinear filtering and CRT effects when drawing the frame. The Cyberpunk monitor and clickable keyboard are viewer artwork. Full screen can show just the active C64 picture. [Picture renderer](src/app/ultimate/live_screen/picture.rs) · [Fragment shader](src/app/ultimate/live_screen/picture.frag) |
+| Audio | A separate UDP receiver buffers stereo samples. Native playback feeds the PC's default audio output through CPAL. The viewer can mute or restart audio while video continues. [Audio receiver](crates/infra/src/ultimate/audio.rs) · [Playback](crates/infra/src/ultimate/playback.rs) |
+| Keyboard | The viewer maps physical keys, pictured keys, and PETSCII palette choices to C64 input. An ordered worker sends events through the firmware API. Releasing capture clears the viewer's held inputs. [Keyboard mapping](src/app/ultimate/keyboard.rs) · [Input worker](crates/infra/src/ultimate/keyboard.rs) |
+
+Windows Firewall setup is optional in the MSI and available from **Live screen → Stream → Configure firewall**. The helper scopes inbound UDP to the executable, selected Ultimate IPv4 address, adapter, and network profile. On firmware 1.2.1 the Ultimate sends video from port 53248 and audio from port 54272. The PC chooses its receiving ports when the session starts. [Firewall helper](src/live_firewall.rs) · [Firewall rules](installer/live-firewall.ps1)
+
+## Disk images and cartridge inspection
+
+| User operation | Supported formats and implementation |
+| --- | --- |
+| View a directory | F3 reads D64, D71, and D81 images from a local folder or the Ultimate's FTP pane. The viewer bounds the read by format and passes the bytes to the directory parser. The display includes PETSCII names, file types, block counts, and free blocks when available. Ctrl+Q provides an in-pane D64 preview. [F3 viewer](src/app/preview/disk.rs) · [Format selection](crates/infra/src/d64/directory_view.rs) · [Quick View](src/app/quickview.rs) |
+| Browse and extract | Enter opens a D64 as a virtual directory. F5 copies selected extractable entries to the opposite pane. A directory slot identifies an entry even when two names match. The reader follows the file's sector chain to obtain its payload. [D64 reader](crates/infra/src/d64.rs) · [Virtual filesystem](crates/infra/src/archive.rs) |
+| Create or edit | A blank D64 uses the requested label and ID and starts with 35 tracks and 664 free blocks. F5 into an open D64 accepts PRG and SEQ files. The writer updates the directory, sector chains, and block allocation map together. [Blank image creation](crates/infra/src/d64/blank.rs) · [D64 writer](crates/infra/src/d64/writer.rs) |
+| Inspect a cartridge | F3 parses a CRT header and its CHIP packets to show cartridge hardware and bank layout. Launching that cartridge on the C64 is a separate firmware command. [CRT viewer](src/app/preview/crt.rs) |
+
+**Writing a D64 on the Ultimate** needs both FTP and HTTP. The import worker checks that the image is unmounted, downloads a snapshot, and prepares the edit locally. It stages the edited image on the device, verifies its bytes, and rechecks the original and mount state before replacement. It retains a backup during the rename and verifies the final file. If recovery would overwrite a competing file, it reports the backup location. Local imports use a checked, staged replacement on the PC. [Local import](crates/infra/src/disk_import.rs) · [Ultimate FTP import and recovery](crates/infra/src/disk_import/ultimate_ftp.rs)
+
+## Testing
+
+Run the workspace suite from the repository root. Windows integration tests share shell state, so the release script runs them serially. [Local release script](.github/scripts/build-windows.ps1)
+
+```powershell
+cargo test --workspace --locked -- --test-threads=1
 ```
 
-`Panel` с пустым `path` — это виртуальный вид «This PC» со списком дисков. Родителем корня диска на Windows считается «This PC» (`monkey_commander_domain::paths::parent_of`).
-
-## Кадр (`MonkeyCommanderApp::update`)
-
-1. `poll_queue` — опрашивает текущую задачу очереди; по завершении обновляет вкладки с затронутыми папками, показывает тост и запускает следующую задачу. Затем каждая вкладка вызывает `Panel::poll`: забирает готовый листинг и размеры папок, обновляется после изменений на диске.
-2. `handle_keys` — только когда нет диалога (`idle`); переводит нажатия в `Action`. Очередь работает в фоне и интерфейс не блокирует.
-3. Отрисовка: `top_bar`, `fkey_bar`, `sidebar`, `central` (панели), `modal_ui`, `job_ui`, `toast_ui`. Виджеты не меняют состояние напрямую, а кладут `Action` в очередь.
-4. Выполнение накопленных действий через `run(action)`.
-5. `focus_policy` — управление фокусом клавиатуры (поиск, ввод пути).
-
-Такая схема — «собрать действия, потом выполнить» — позволяет клавиатуре, кнопкам, F-бару и контекстному меню использовать один и тот же код в `run`.
-
-## Действия и диалоги
-
-`Action` — перечисление всех команд (F-клавиши, навигация, курсор, отметки, вкладки). Команды, требующие подтверждения или ввода, открывают `Modal`:
-
-| `Modal`          | Откуда            | Что делает |
-|------------------|-------------------|------------|
-| `Help`           | F1                | Таблица горячих клавиш |
-| `Settings`       | кнопка ⚙          | Скрытые файлы, режим панелей |
-| `Input`          | F2, F7, F9        | Имя для переименования / новой папки / нового файла |
-| `Transfer`       | F5, F6            | Путь назначения (по умолчанию — другая панель), флаг перезаписи |
-| `ConfirmDelete`  | F8, Delete        | Подтверждение удаления |
-| `Viewer`         | F3                | Текст или hex-дамп (первые 512 КБ, hex — до 64 КБ) |
-| `Editor`         | F4                | Редактирование UTF-8 файла до 4 МБ |
-| `Message`        | ошибки открытия   | Информационное окно |
-| `MultiRename`    | Ctrl+M, F2 при нескольких отмеченных | Групповое переименование с предпросмотром; результат можно отменить Ctrl+Z (`Undo::Rename`) |
-| `Find`           | Alt+F7            | Поиск файлов. При закрытии диалог сохраняется в `MonkeyCommanderApp::find` (повторный Alt+F7 возвращает его с результатами); просмотр F3 открывается поверх, после закрытия просмотрщика поиск возвращается (`resume_find`) |
-
-Пока открыт диалог, глобальные горячие клавиши не обрабатываются; диалог сам читает `Esc`/`Enter` и свои клавиши.
-
-## Фоновые операции (`core/job.rs`, `infra/fsops.rs`)
-
-- Очередь вызывает порт `FileOps::start(spec, waker)`; адаптер `StdFileOps` запускает поток через `Job::spawn` и сразу возвращает `Job`.
-- Поток общается с UI через `mpsc`-канал сообщениями `Msg::Progress` и `Msg::Done`; `Reporter` ограничивает частоту обновлений (~50 мс) и вызывает `Waker::wake()`.
-- Отмена — общий `Arc<AtomicBool>`, проверяемый `Reporter::check` между файлами и между блоками больших файлов.
-- Копирование считает прогресс в байтах (`Job::bytes = true`), перемещение и удаление — в элементах.
-- `resolve` сопоставляет источники с целями; при нескольких источниках несуществующая цель создаётся как папка.
-
-## Тесты
-
-- `monkey-commander-domain` — чистые функции: сортировка, фильтр, правила перетаскивания, `OpSpec`.
-- `monkey-commander-core` — `Panel` и `Queue` проверяются на `fake.rs` (ФС, наблюдатель и операции в памяти), без диска и без egui.
-- `monkey-commander-infra` — адаптеры на временных папках; `tests/big_folder.rs` — замер на 50 000 файлов (`#[ignore]`, запускается вручную).
-- `monkey-commander` — разбор клавиш, настройки, кэш значков.
-
-Все тесты: `cargo test --workspace`.
-
-## Отрисовка
-
-Таблица файлов рисуется вручную (`table` в `app.rs`): виртуальная прокрутка, столбцы Name / Modified / Size / Type (часть скрывается на узкой панели, см. `Cols`), иконки из `icons.rs` или значки Windows из `file_icons.rs`. Иконки и логотип не используют растровых ресурсов, кроме SVG, вшитого через `include_str!`.
-
-## Известные ограничения
-
-- ZIP-папки реализованы адаптером `infra::archive`: виртуальный путь `archive.zip/member/path`, листинг через `StdFs` читает только центральный каталог. Обычный `Panel` сохраняет сортировку, фильтр и историю. Копирование виртуальных элементов извлекает их в фоновом задании с CRC и временным файлом перед заменой назначения; изменение архива запрещено в UI и адаптере операций. Вложенные ZIP и другие форматы пока не открываются как папки.
-- `src/app/preview.rs` читает текст и декодирует фотографии в рабочем потоке. Ограничены размер входа, память декодера и размер GPU-текстуры; закрытие просмотрщика отменяет дальнейшую работу, уже начатое декодирование завершается в фоне.
-- Операции очереди выполняются строго по одной; ZIP64 (архивы больше 4 ГБ) не поддерживается.
-- Поиск по тексту не заглядывает внутрь архивов (в ZIP ищутся только имена); совпадение regex длиннее 4 КБ на границе блоков может быть пропущено.
-- Ссылки и junction-точки при поиске не обходятся, чтобы не зациклиться.
-- Открытые вкладки, в том числе ZIP-папки, сохраняются между запусками при включённом восстановлении сеанса (настройки хранятся в `%APPDATA%`, см. `config.rs`).
+Core tests exercise panels and the queue with in-memory filesystem and operation adapters. Infrastructure tests cover disk parsing and writing, temporary files, loopback servers, and packet handling. Tests that exercise a physical Ultimate are opt-in and marked `#[ignore]`. Read the setup and device effects for the specific test before running it. [Core test adapters](crates/core/src/fake.rs) · [Infrastructure integration tests](crates/infra/tests)
