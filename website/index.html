@@ -21,7 +21,7 @@
       <nav aria-label="Main navigation">
         <a href="#features">Features</a><a href="#c64-ultimate">C64 Ultimate</a><a href="#quick-start">Quick start</a>
       </nav>
-      <a class="header-download" href="downloads/monkey-commander-windows-x64.zip" download><span class="download-icon" aria-hidden="true">⤓</span> Download</a>
+      <a class="header-download" href="#download"><span class="download-icon" aria-hidden="true">⤓</span> Download</a>
     </div>
   </header>
   <main id="main">
@@ -31,11 +31,14 @@
           <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Windows file manager</p>
           <h1 id="hero-title">Monkey<br><em>Commander</em></h1>
           <p class="intro">A dual-pane file manager for Windows with tabs and background transfers. Browse C64 disk images, swap disks on your C64 Ultimate, and watch, hear, and control it live from your PC.</p>
-          <div class="hero-actions">
-            <a class="button primary" href="downloads/monkey-commander-windows-x64.zip" download><span class="windows-icon" aria-hidden="true"></span>Download for Windows</a>
-            <a class="button secondary" href="#features">Explore features</a>
+          <div id="download">
+            <p id="update-status" role="status" hidden></p>
+            <div class="hero-actions">
+              <a class="button primary" href="downloads/monkey-commander-windows-x64.msi" download><span class="windows-icon" aria-hidden="true"></span>Windows installer</a>
+              <a class="button secondary" href="downloads/monkey-commander-windows-x64.zip" download>Portable ZIP</a>
+            </div>
           </div>
-          <p class="meta">Windows x64 <b>·</b> Portable ZIP <b>·</b> MIT licensed</p>
+          <p class="meta">Windows x64 <b>·</b> MIT licensed</p>
         </div>
         <img class="hero-art" src="assets/c64-studio.png" alt="Pixel art of a Commodore keyboard and CRT displaying an amber mountain sunset." width="1536" height="1024" fetchpriority="high">
       </div>
@@ -84,8 +87,8 @@
     <section id="quick-start" class="guide"><div class="wrap guide-inner">
       <div><p class="eyebrow"><span class="bars" aria-hidden="true"></span> Quick start</p><h2>Get up<br> and running<span>.</span></h2></div>
       <div class="guide-steps">
-        <details open><summary>Run Monkey Commander on Windows</summary><p><a href="downloads/monkey-commander-windows-x64.zip" download>Download the x64 portable ZIP</a>, extract it to a folder, and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes or <kbd>F1</kbd> for the shortcut list.</p></details>
-        <details><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>Tools → C64 Ultimate → Live screen</strong> for video and sound. The included README covers Windows Firewall setup.</p></details>
+        <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes or <kbd>F1</kbd> for the shortcut list.</p></details>
+        <details><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>Tools → C64 Ultimate → Live screen</strong> for video and sound. To allow the two streams through Windows Firewall, select the optional firewall step in the installer or choose <strong>Stream → Configure firewall</strong> in the viewer.</p></details>
         <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Choose <strong>Tools → Create disk set</strong>, order the images, and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> when the game prompts you.</p></details>
       </div>
     </div></section>
@@ -94,7 +97,8 @@
     <a class="wordmark" href="#main"><img src="assets/monkey-commander.svg" alt="" width="28" height="28">Monkey Commander</a>
     <span>Built on <a href="https://github.com/Natterum/quokka-file-manager">Quokka File Manager</a></span>
     <a href="third-party-notices.html">Third-party notices</a>
-    <a href="downloads/monkey-commander-windows-x64.zip.sha256" download>Download checksum</a>
+    <a href="downloads/monkey-commander-windows-x64.msi.sha256" download>MSI checksum</a>
+    <a href="downloads/monkey-commander-windows-x64.zip.sha256" download>ZIP checksum</a>
   </div></footer>
   <script src="tour.js"></script>
 </body>

@@ -28,3 +28,26 @@ document.addEventListener("click", event => {
 window.addEventListener("hashchange", () => {
   showPreview(choices.some(choice => choice.hash === location.hash) ? location.hash : choices[0].hash);
 });
+
+async function checkVersion(installed) {
+  const status = document.getElementById("update-status");
+  const valid = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+  if (!valid.test(installed)) return;
+  status.hidden = false;
+  status.textContent = "Checking for updates…";
+  try {
+    const response = await fetch("downloads/version.json", { cache: "no-store" });
+    if (!response.ok) throw new Error();
+    const { version } = await response.json();
+    if (typeof version !== "string" || !valid.test(version)) throw new Error();
+    const current = installed.split(".").map(Number);
+    const latest = version.split(".").map(Number);
+    const i = current.findIndex((part, i) => part !== latest[i]);
+    if (i === -1) status.textContent = `You're up to date with Monkey Commander ${version}.`;
+    else if (latest[i] > current[i]) status.textContent = `Monkey Commander ${version} is available. You're running ${installed}.`;
+    else status.textContent = `Your version (${installed}) is newer than the published release (${version}).`;
+  } catch {
+    status.textContent = "Couldn’t check the published version. Refresh the page to try again.";
+  }
+}
+checkVersion(new URLSearchParams(location.search).get("installed"));

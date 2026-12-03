@@ -2,9 +2,11 @@
 
 The static site is prepared for `https://commander.monkeytactics.com/`. It works without a framework or external assets.
 
-Run `./website/prepare-download.ps1` in PowerShell after building the current x64 Windows executable. It packages the executable, README, changelog, license, and third-party notices and generates the download checksum. The generated downloads are excluded from Git.
+After a local x64 release build, run `./website/prepare-download.ps1` in PowerShell. It verifies and copies the versioned MSI and ZIP, writes their public SHA-256 files and generates the version manifest used by **Help → Check for updates**. The generated downloads are excluded from Git.
 
-Publish `index.html`, `third-party-notices.html`, `styles.css`, `tour.js`, `assets/`, and `downloads/` at the domain root. When updating the app’s license or attribution files, update the corresponding text on the notices page.
+From the repository root, use `./website/publish-cloudflare.ps1 -DryRun` to check the package and `./website/publish-cloudflare.ps1` to publish it with an authenticated Wrangler CLI. The script verifies both downloads and stages the public files. The Worker serves them at `commander.monkeytactics.com` through a Cloudflare-managed custom domain. Windows builds and site uploads run locally.
+
+When updating the app’s license or attribution files, update the corresponding text on the notices page.
 
 <details>
 <summary>Hero artwork production notes</summary>

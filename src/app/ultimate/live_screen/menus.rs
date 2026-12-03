@@ -60,6 +60,14 @@ impl LiveScreen {
                     ui.close();
                 }
                 menu_sep(ui);
+                #[cfg(windows)]
+                if menu_item_icon(ui, Some(Glyph::Gear), tr!("Настроить брандмауэр…", "Configure firewall…"), "", available, false).clicked() {
+                    self.release_keyboard();
+                    if let Err(err) = crate::live_firewall::open(&self.target.site.host) {
+                        self.keyboard().error = Some(err.to_string());
+                    }
+                    ui.close();
+                }
                 if let Ok(session) = &self.session {
                     if live_option(
                         ui,

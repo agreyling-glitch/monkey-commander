@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Removed the unused Commodore monitor and keyboard photographs from the source tree. The firewall guide now uses an example LAN address and the default MSI installation folder.
+
+## [0.5.0] — 2026-12-03
+
 ### Fixed
 
 - Restored visible tracks and filled ranges for the Live screen brightness, contrast, and saturation sliders. Live screen menu commands now have icons, with separate checkmarks for active settings.
@@ -13,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Added optional Windows Firewall setup to the MSI and **Live screen → Stream → Configure firewall** for installed and portable copies. Setup scopes video and stereo audio to the chosen Ultimate, program, adapter, and network profile.
+- **Help → Check for updates** compares the running version with the current release on the download page.
+- The website offers the locally built Windows x64 MSI and portable ZIP with SHA-256 checksums through Cloudflare.
 - Linked a third-party notices page from the website footer, with credits and license texts for the upstream file manager, libraries, and bundled fonts.
 - Added a website for commander.monkeytactics.com with Windows downloads, a feature tour, and C64 Ultimate setup instructions.
 - The main window title shows the active tab’s full folder path and follows navigation and pane switches. At the drive list it shows **This PC**.

@@ -11,6 +11,8 @@ mod logo;
 mod theme;
 mod tray;
 mod util;
+#[cfg(windows)]
+mod live_firewall;
 
 // the other layers under their familiar module names
 use monkey_commander_core::{panel, queue};
@@ -50,6 +52,10 @@ pub fn title() -> &'static str {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    if let Some(code) = live_firewall::handle_command() {
+        std::process::exit(code);
+    }
     install_crash_log();
     // optional first argument: folder to open
     let start = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| {

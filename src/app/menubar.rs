@@ -254,6 +254,12 @@ impl MonkeyCommanderApp {
             top_menu(ui, tr!("Справка", "Help"), 230.0, |ui| {
                 out.item(ui, Some(Glyph::Question), tr!("Горячие клавиши", "Keyboard shortcuts"), "F1", true, Action::Help);
                 menu_sep(ui);
+                if menu_item_icon(ui, Some(Glyph::Refresh), tr!("Проверить обновления…", "Check for updates…"), "", true, false).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(concat!(
+                        "https://commander.monkeytactics.com/?installed=", env!("CARGO_PKG_VERSION"), "#download"
+                    )));
+                    ui.close();
+                }
                 out.item(ui, None, tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
             });
         });

@@ -2456,7 +2456,7 @@ impl MonkeyCommanderApp {
                                             jb_option(ui, &mut st.close_to_tray, tr!("Скрывать в трей при закрытии", "Hide to tray on close"), tr!("Крестик окна прячет Monkey Commander в трей, а не завершает работу; фоновые операции продолжаются. Выход — F10 или «Выход» в меню значка. Значок в трее при этом показывается всегда.", "The window’s close button hides Monkey Commander to the tray instead of quitting; background operations continue. Exit — F10 or “Exit” in the icon menu. The tray icon is always shown in this case."), &q);
                                         }
                                         jb_group(ui, tr!("Обновления", "Updates"));
-                                        jb_comment(ui, 0.0, tr!("Проверка обновлений отключена. В будущем Monkey Commander будет получать обновления через Cloudflare.", "Update checks are disabled. A future version of Monkey Commander will deliver updates through Cloudflare."));
+                                        jb_comment(ui, 0.0, tr!("Справка → Проверить обновления открывает сайт и сравнивает версии.", "Help → Check for updates opens the download page and compares versions."));
                                         ui.add_space(10.0);
                                         jb_group(ui, tr!("Внешний редактор", "External editor"));
                                         ui.horizontal(|ui| {

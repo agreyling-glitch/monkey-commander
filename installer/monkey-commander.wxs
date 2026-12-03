@@ -24,7 +24,7 @@
                   DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="MonkeyCommanderIcon" SourceFile="$(var.ExePath)" />
+    <Icon Id="MonkeyCommanderIcon" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="MonkeyCommanderIcon" />
 
     <!-- an upgrade goes into the folder the previous version was installed to -->
@@ -75,9 +75,38 @@
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Monkey Commander" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
     <CustomAction Id="LaunchMonkeyCommander" Directory="INSTALLFOLDER" ExeCommand="&quot;[INSTALLFOLDER]monkey-commander.exe&quot;" Return="asyncNoWait" Impersonate="yes" />
+    <CustomAction Id="OpenFirewallSetup" FileRef="MonkeyCommanderExeFile" ExeCommand="--configure-firewall" Return="asyncNoWait" Impersonate="yes" />
+    <CustomAction Id="RemoveLiveFirewallRules" Directory="SystemFolder"
+                  ExeCommand="&quot;[SystemFolder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $(var.FirewallCleanup)"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="RemoveLiveFirewallRules" Before="RemoveRegistryValues" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
     <UI>
+      <Dialog Id="LiveFirewallDlg" Width="370" Height="270" Title="[ProductName] Setup">
+        <Control Id="Title" Type="Text" X="15" Y="15" Width="340" Height="22" Text="{\WixUI_Font_Title}C64 Ultimate Live screen" />
+        <Control Id="Description" Type="Text" X="20" Y="55" Width="330" Height="44"
+                 Text="To receive video and sound over Ethernet, Windows Firewall may need two inbound rules for Monkey Commander." />
+        <Control Id="Enable" Type="CheckBox" X="20" Y="104" Width="330" Height="28" Property="CONFIGURELIVEFIREWALL"
+                 CheckBoxValue="1" Text="Configure firewall after installation" />
+        <Control Id="Later" Type="Text" X="20" Y="146" Width="330" Height="46"
+                 Text="Setup will ask for your Ultimate's IP address and show the network and ports before requesting administrator approval. You can also do this later under Live screen / Stream." />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Back">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="Next">
+          <Publish Event="NewDialog" Value="LicenseAgreementDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LiveFirewallDlg" Order="10" Condition="NOT Installed AND NOT PATCH" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="LiveFirewallDlg" Order="10" Condition="NOT Installed AND NOT PATCH" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="OpenFirewallSetup" Order="1"
+               Condition="CONFIGURELIVEFIREWALL = 1 AND NOT Installed" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchMonkeyCommander"
-               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+               Order="2" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
     </UI>
   </Package>
 </Wix>

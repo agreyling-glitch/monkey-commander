@@ -3109,8 +3109,9 @@ dependencies = [
 
 [[package]]
 name = "monkey-commander"
-version = "0.4.1"
+version = "0.5.0"
 dependencies = [
+ "base64",
  "chrono",
  "eframe",
  "image",

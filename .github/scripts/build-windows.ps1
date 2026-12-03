@@ -49,7 +49,11 @@ try {
         $reader.Dispose()
     }
 
-    Copy-Item -LiteralPath $exe -Destination "$packageDir/monkey-commander.exe" -Force
+    $stagedExe = Join-Path $packageDir 'monkey-commander.exe'
+    if (-not (Test-Path -LiteralPath $stagedExe) -or
+        (Get-FileHash -LiteralPath $stagedExe).Hash -ne (Get-FileHash -LiteralPath $exe).Hash) {
+        Copy-Item -LiteralPath $exe -Destination $stagedExe -Force
+    }
     if ($arch -eq 'x64') {
         try {
             Copy-Item -LiteralPath $exe -Destination 'release/monkey-commander.exe' -Force
@@ -87,11 +91,22 @@ try {
         $licenseRtf = Join-Path $wixDir 'License.rtf'
         Set-Content -LiteralPath $licenseRtf -Value $rtf -Encoding ascii
 
+        # Windows Installer stores the entire Icon source in the MSI. Extract
+        # the app icon so Add/Remove Programs does not embed a second executable.
+        Add-Type -AssemblyName System.Drawing
+        $iconPath = Join-Path $wixDir 'monkey-commander.ico'
+        $icon = [Drawing.Icon]::ExtractAssociatedIcon($exe)
+        $iconFile = [IO.File]::Create($iconPath)
+        try { $icon.Save($iconFile) } finally { $iconFile.Dispose(); $icon.Dispose() }
+
         $msi = "release/monkey-commander-v$version-windows-$arch.msi"
+        $view = if ($arch -eq 'x64') { 'Registry64' } else { 'Registry32' }
+        $cleanup = (Get-Content installer/remove-live-firewall.ps1 -Raw).Replace('__REGISTRY_VIEW__', $view)
+        $encodedCleanup = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanup))
         wix build installer/monkey-commander.wxs -arch $arch -ext WixToolset.UI.wixext `
             -d "Version=$msiVersion" -d "ExePath=$packageDir/monkey-commander.exe" `
             -d "ReadmePath=README.md" -d "ChangelogPath=CHANGELOG.md" -d "LicensePath=LICENSE" `
-            -d "LicenseRtf=$licenseRtf" -intermediatefolder $wixDir -o $msi
+            -d "LicenseRtf=$licenseRtf" -d "FirewallCleanup=$encodedCleanup" -d "IconPath=$iconPath" -intermediatefolder $wixDir -o $msi
         if ($LASTEXITCODE -ne 0) { throw 'MSI build failed.' }
         Remove-Item -LiteralPath ([IO.Path]::ChangeExtension($msi, '.wixpdb')) -ErrorAction SilentlyContinue
         $hash = (Get-FileHash -LiteralPath $msi -Algorithm SHA256).Hash.ToLowerInvariant()

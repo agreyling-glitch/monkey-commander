@@ -82,9 +82,13 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 
 To test Monkey Commander on Windows, run `release/monkey-commander.exe` from this checkout after completing the build below.
 
-In-app update checks and installation are disabled in this fork. Keep them disabled until Monkey Commander has its own Cloudflare-hosted update service. The replacement should verify releases with a signing key controlled by the project before installing them.
+Download the Windows x64 MSI or extract the portable ZIP from the [Monkey Commander website](https://commander.monkeytactics.com/#download). Choose **Help → Check for updates** to compare your version with the published release in your browser. You choose when to download and install it.
 
 ### Live screen firewall setup on Windows
+
+Select **Configure firewall after installation** in the MSI, or open **Live screen → Stream → Configure firewall…** at any time, including in the portable version. Confirm the Ultimate's wired IPv4 address, review the adapter and network profile, and approve the Windows administrator prompt. Then start or restart the stream. Run setup again if you move the executable or change networks. Uninstalling the MSI removes the setup-created rules for its installed executable.
+
+For manual setup, use the following PowerShell instructions.
 
 Live screen receives two inbound UDP streams from the Ultimate. On firmware 1.2.1, the device sends video from port **53248** and stereo audio from port **54272**. Monkey Commander chooses its **local** receiving ports each time you open the preview. Use the C64’s ports as **remote ports** in Windows Firewall.
 
@@ -96,13 +100,13 @@ Keyboard control uses Monkey Commander’s outgoing HTTP connection to the Ultim
    Get-NetConnectionProfile | Format-Table InterfaceAlias, NetworkCategory
    ```
 
-2. Set the values below for your PC. This example matches an Ultimate at `192.168.0.69` and the release build in `D:\git\monkey-commander`. For a portable or installed copy, use the full path of the executable you actually launch. Use the adapter alias and profile from step 1. Windows Firewall calls the `DomainAuthenticated` profile `Domain`.
+2. Replace the example IP address with your Ultimate’s wired IPv4 address. Set the adapter alias and profile from step 1. Windows Firewall calls the `DomainAuthenticated` profile `Domain`. The example uses the default x64 MSI installation folder. For a portable or custom installation, set `$appPath` to the executable you launch.
 
    ```powershell
-   $ultimateIP = '192.168.0.69'
+   $ultimateIP = '192.168.1.64'
    $adapter = 'Ethernet'
    $profileName = 'Public'
-   $appPath = (Resolve-Path -LiteralPath 'D:\git\monkey-commander\release\monkey-commander.exe').Path
+   $appPath = (Resolve-Path -LiteralPath (Join-Path $env:ProgramFiles 'Monkey Commander\monkey-commander.exe')).Path
    $streams = [ordered]@{ VIC = 53248; Audio = 54272 }
    $ruleNames = foreach ($kind in $streams.Keys) {
        $name = "MonkeyCommander-Ultimate-$kind-$ultimateIP-$adapter"

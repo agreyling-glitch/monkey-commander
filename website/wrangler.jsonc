@@ -1,0 +1,9 @@
+{
+  "name": "monkey-commander",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "commander.monkeytactics.com", "custom_domain": true }
+  ]
+}
