@@ -5,7 +5,7 @@
 <h1 align="center">Monkey Commander</h1>
 
 <p align="center">
-  <b>A fast two-pane file manager for Windows — tabs, ZIP, SMB, SFTP/FTP, batch rename and image conversion. Written in Rust.</b>
+  <b>A dual-pane Windows file manager with live video and stereo audio from your C64 Ultimate, plus tools for Commodore disk images.</b>
 </p>
 
 <p align="center">
@@ -14,7 +14,9 @@
   <a href="#keyboard-shortcuts">Keyboard shortcuts</a>
 </p>
 
-A two-pane file manager built with Rust and [egui/eframe](https://github.com/emilk/egui), with F1–F12 keyboard controls, tabs, and background copy, move, and delete operations.
+Keep Live screen open while you copy files between your PC and the Ultimate over FTP. Press **F3** to inspect a D64, D71, or D81 directory, or open a D64 like a folder to extract files and add PRG or SEQ files. Local disk images work even when the Ultimate is off.
+
+Built with Rust and [egui/eframe](https://github.com/emilk/egui), Monkey Commander supports tabs, F1–F12 shortcuts, and background file operations.
 
 The Windows executable is `monkey-commander.exe`. For changes since the fork, see the [Monkey Commander enhancement history](CHANGELOG.md).
 
