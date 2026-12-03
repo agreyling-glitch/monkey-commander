@@ -51,6 +51,7 @@ mod imp {
 
     const WM_TRAY: u32 = WM_APP + 0x51;
     const SUBCLASS_ID: usize = 0x514B;
+    const MAIN_WINDOW_PROP: windows_sys::core::PCWSTR = windows_sys::core::w!("MonkeyCommander.MainWindow");
     /// `COPYDATASTRUCT::dwData` of a folder sent by another launch.
     const COPY_OPEN: usize = 0x514B_4B41;
     const CMD_SHOW: usize = 1;
@@ -78,7 +79,9 @@ mod imp {
         let _ = CTX.set(ctx.clone());
         TASKBAR_CREATED.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) });
         unsafe {
-            SetWindowSubclass(raw as HWND, Some(subclass_proc), SUBCLASS_ID, 0);
+            if SetWindowSubclass(raw as HWND, Some(subclass_proc), SUBCLASS_ID, 0) != 0 {
+                SetPropW(raw as HWND, MAIN_WINDOW_PROP, raw as HWND);
+            }
         }
     }
 
@@ -144,6 +147,11 @@ mod imp {
 
     pub fn icon_shown() -> bool {
         ADDED.load(Ordering::Relaxed)
+    }
+
+    pub fn window_hidden() -> bool {
+        let h = hwnd();
+        !h.is_null() && unsafe { IsWindowVisible(h) == 0 }
     }
 
     /// Hide the window (it stays alive in the tray).
@@ -225,6 +233,7 @@ mod imp {
                 }
             }
             WM_NCDESTROY => {
+                RemovePropW(h, MAIN_WINDOW_PROP);
                 set_icon(false);
                 RemoveWindowSubclass(h, Some(subclass_proc), SUBCLASS_ID);
             }
@@ -239,6 +248,16 @@ mod imp {
         DefSubclassProc(h, msg, wp, lp)
     }}
 
+    unsafe extern "system" fn find_main_window(h: HWND, found: LPARAM) -> i32 {
+        unsafe {
+            if GetPropW(h, MAIN_WINDOW_PROP) == h {
+                *(found as *mut HWND) = h;
+                return 0;
+            }
+        }
+        1
+    }
+
     /// Single-instance mode (`multi == false`): if Monkey Commander already runs, give it `folder`,
     /// bring it to the front and return `true` (this launch should quit).
     pub fn forward_to_running(titles: &[&str], folder: Option<&std::path::Path>, multi: bool) -> bool {
@@ -251,7 +270,12 @@ mod imp {
             }
             let titles: Vec<Vec<u16>> = titles.iter().map(|t| wide(t)).collect();
             for _ in 0..30 {
-                let h = titles.iter().map(|t| FindWindowW(std::ptr::null(), t.as_ptr())).find(|h| !h.is_null()).unwrap_or(std::ptr::null_mut());
+                let mut h: HWND = std::ptr::null_mut();
+                EnumWindows(Some(find_main_window), (&mut h as *mut HWND) as LPARAM);
+                if h.is_null() {
+                    // An older running version still has a fixed, localized caption.
+                    h = titles.iter().map(|t| FindWindowW(std::ptr::null(), t.as_ptr())).find(|h| !h.is_null()).unwrap_or(std::ptr::null_mut());
+                }
                 if !h.is_null() {
                     let data: Vec<u16> = folder.map(|f| f.as_os_str().to_string_lossy().encode_utf16().collect()).unwrap_or_default();
                     let cds = COPYDATASTRUCT { dwData: COPY_OPEN, cbData: (data.len() * 2) as u32, lpData: data.as_ptr() as *mut _ };
@@ -279,10 +303,11 @@ mod imp {
         false
     }
     pub fn hide_window() {}
+    pub fn window_hidden() -> bool { false }
     pub fn show_window() {}
     pub fn forward_to_running(_titles: &[&str], _folder: Option<&std::path::Path>, _multi: bool) -> bool {
         false
     }
 }
 
-pub use imp::{forward_to_running, hide_window, icon_shown, install, set_icon};
+pub use imp::{forward_to_running, hide_window, icon_shown, install, set_icon, window_hidden};

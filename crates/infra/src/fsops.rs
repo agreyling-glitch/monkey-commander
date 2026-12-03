@@ -699,6 +699,9 @@ impl FileOps for StdFileOps {
         }
         match spec.clone() {
             OpSpec::Copy { sources, dest, overwrite } => start_copy(sources, dest, overwrite, waker),
+            OpSpec::ImportD64 { sources, dest, overwrite } => Job::spawn(spec.title(), false, waker, move |rep| {
+                crate::disk_import::run(&sources, &dest, overwrite, rep)
+            }),
             OpSpec::Move { sources, dest, overwrite } => start_move(sources, dest, overwrite, waker),
             OpSpec::Delete { sources } => start_delete(sources, waker),
             OpSpec::Recycle { sources } => start_recycle(sources, waker),
@@ -857,14 +860,40 @@ pub(crate) fn validate_smb_item(path: &Path) -> Result<(), String> {
 
 /// Check the virtual folders involved before starting a background operation.
 pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
-    let readonly = || Err(tr!("Архив открыт только для чтения. F5 — извлечь выбранное в обычную папку.", "Archive is read-only. F5 extracts selected items to a regular folder.").into());
+    use monkey_commander_domain::remote;
+    let readonly = || Err(tr!("Эта операция недоступна внутри архива или образа диска. F5 извлекает выбранные файлы или добавляет PRG и SEQ в отдельный D64.", "This operation is unavailable inside an archive or disk image. F5 extracts files or imports PRG and SEQ files into a standalone D64.").into());
+    // A virtual FTP image is only a source of members. Its ordinary FTP path
+    // remains a file when selected from its containing server folder.
+    for p in spec.paths() {
+        if !remote::is_d64_view(p) { continue; }
+        let Some((image, member)) = remote::d64_parts(p) else { return readonly(); };
+        let dest = match spec {
+            OpSpec::Copy { dest, .. } | OpSpec::ImportD64 { dest, .. } => dest,
+            _ => return readonly(),
+        };
+        if p == dest && member.as_os_str().is_empty() && matches!(spec, OpSpec::ImportD64 { .. }) { continue; }
+        if p == dest || member.as_os_str().is_empty() { return readonly(); }
+        // The Ultimate's filesystem is case-insensitive. An extraction must
+        // never replace the source image itself with one of its own members.
+        if let (Some((source_site, image_path)), Some((dest_site, dest_path))) = (remote::split(&image), remote::split(dest)) {
+            if source_site == dest_site && image_path.eq_ignore_ascii_case(&dest_path) {
+                return Err(tr!("Нельзя извлечь файл поверх исходного образа D64.", "Cannot extract a member over its source D64 image.").into());
+            }
+        }
+    }
     let (sources, dest, allow_members): (&[PathBuf], Option<&Path>, bool) = match spec {
+        OpSpec::ImportD64 { sources, dest, .. } => {
+            #[cfg(windows)]
+            for source in sources { validate_smb_item(source)?; }
+            return crate::disk_import::validate(sources, dest);
+        }
         OpSpec::Copy { sources, dest, .. } => (sources, Some(dest), true),
         OpSpec::Move { sources, dest, .. } | OpSpec::Zip { sources, dest } | OpSpec::ConvertImages { sources, dest: Some(dest), .. } => (sources, Some(dest), false),
         OpSpec::ConvertImages { sources, dest: None, .. } => (sources, None, false),
         OpSpec::Delete { sources } | OpSpec::Recycle { sources } => (sources, None, false),
         OpSpec::Unzip { archive, dest, .. } => (std::slice::from_ref(archive), Some(dest), false),
         OpSpec::Restore { .. } | OpSpec::MoveBack { .. } => {
+            if spec.paths().into_iter().any(|p| crate::archive::is_member(p)) { return readonly(); }
             #[cfg(windows)]
             for path in spec.paths() { validate_smb_item(path)?; }
             return Ok(());

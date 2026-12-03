@@ -39,13 +39,12 @@ fn install_crash_log() {
     }));
 }
 
-/// Window title; also how a second launch finds the running window.
+/// Stable eframe application ID, retained for existing installations.
 pub const TITLE: &str = "Monkey Commander — файловый менеджер";
-/// Window titles in every interface language (index = `Lang as usize`); a second
-/// launch looks for the running window by any of them.
+/// Localized tray descriptions and legacy captions used to find older instances.
 pub const TITLES: [&str; 2] = [TITLE, "Monkey Commander — file manager"];
 
-/// Window title in the current interface language.
+/// Tray description in the current interface language.
 pub fn title() -> &'static str {
     TITLES[monkey_commander_domain::lang::get() as usize]
 }
@@ -65,7 +64,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(title())
+            .with_title("Monkey Commander")
             .with_inner_size([1400.0, 860.0])
             .with_min_inner_size([960.0, 600.0])
             .with_icon(std::sync::Arc::new(logo::icon_data(256))),

@@ -63,9 +63,12 @@ pub fn parent_of(path: &Path) -> Option<PathBuf> {
     if let Some(server) = smb_share_server(path) {
         return Some(server);
     }
+    if let Some(parent) = crate::remote::parent(path) {
+        return Some(parent);
+    }
     if crate::remote::is_remote(path) {
-        // above the server root is "This PC", like above a drive
-        return Some(crate::remote::parent(path).unwrap_or_default());
+        // Above the server root is "This PC", like above a drive.
+        return Some(PathBuf::new());
     }
     match path.parent() {
         Some(p) => Some(p.to_path_buf()),

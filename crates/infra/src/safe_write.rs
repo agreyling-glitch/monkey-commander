@@ -5,6 +5,15 @@ use std::path::Path;
 
 /// Reject links and junctions anywhere on the destination path, including its leaf.
 pub(crate) fn check_target(path: &Path) -> io::Result<()> {
+    if monkey_commander_domain::remote::is_d64_view(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            tr!(
+                "Образ FTP доступен только для чтения.",
+                "This FTP disk image is read-only."
+            ),
+        ));
+    }
     for part in path.ancestors().filter(|p| !p.as_os_str().is_empty()) {
         match fs::symlink_metadata(part) {
             Ok(meta) if crate::stdfs::is_link(&meta) => {
@@ -30,12 +39,45 @@ pub(crate) fn write_staged(
     overwrite: bool,
     write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    write_staged_checked(target, overwrite, write, || Ok(()))
+}
+
+pub(crate) fn write_staged_checked(
+    target: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+    before_commit: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     check_target(target)?;
-    let parent = target
+    let parent = parent_folder(target);
+    fs::create_dir_all(parent)?;
+    stage_in(parent, target, overwrite, write, before_commit)
+}
+
+/// Create a complete new file in a folder the user already opened. Never
+/// recreate the parent if it disappeared while the dialog was open.
+pub(crate) fn create_staged(
+    target: &Path,
+    write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    check_target(target)?;
+    stage_in(parent_folder(target), target, false, write, || Ok(()))
+}
+
+fn parent_folder(target: &Path) -> &Path {
+    target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
+        .unwrap_or(Path::new("."))
+}
+
+fn stage_in(
+    parent: &Path,
+    target: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+    before_commit: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let previous = if overwrite {
         match fs::metadata(target) {
             Ok(meta) => Some(meta),
@@ -79,7 +121,7 @@ pub(crate) fn write_staged(
             if !previous.is_file() || previous.permissions().readonly() {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            return replace_existing(staging, target, parent);
+            return replace_existing(staging, target, parent, before_commit);
         }
         #[cfg(not(windows))]
         {
@@ -92,9 +134,11 @@ pub(crate) fn write_staged(
                         previous.permissions().mode() & 0o777,
                     ))?;
             }
+            before_commit()?;
             return staging.persist(target).map(|_| ()).map_err(|err| err.error);
         }
     }
+    before_commit()?;
     staging
         .persist_noclobber(target)
         .map(|_| ())
@@ -108,6 +152,7 @@ fn replace_existing(
     staging: tempfile::NamedTempFile,
     target: &Path,
     parent: &Path,
+    before_commit: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use std::ptr::null;
@@ -126,6 +171,7 @@ fn replace_existing(
     let dest = wide(&parent.join(target.file_name().ok_or(io::ErrorKind::InvalidInput)?));
     let source = wide(&parent.join(staging.file_name().ok_or(io::ErrorKind::InvalidInput)?));
     let original = wide(&backup);
+    before_commit()?;
     if unsafe {
         ReplaceFileW(
             dest.as_ptr(),

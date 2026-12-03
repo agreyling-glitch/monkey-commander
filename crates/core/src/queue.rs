@@ -80,7 +80,12 @@ impl Queue {
             let State::Running(job) = &mut t.state else { continue };
             job.poll();
             let Some(res) = job.finished.take() else { continue };
-            let cancelled = job.cancel.load(Ordering::Relaxed) && res.is_err();
+            // A remote D64 write can return a recovery path after the user pressed
+            // Cancel. Keep that error in the queue when publication has begun.
+            let remote_disk = matches!(&t.spec, OpSpec::ImportD64 { dest, .. }
+                if monkey_commander_domain::remote::is_d64_view(dest));
+            let cancelled = job.cancel.load(Ordering::Relaxed) && res.as_ref().is_err_and(|e|
+                !remote_disk || e == monkey_commander_domain::tr!("Отменено", "Cancelled"));
             let moved = std::mem::take(&mut job.moved);
             t.state = match (&res, cancelled) {
                 (_, true) => State::Cancelled,
@@ -178,6 +183,18 @@ mod tests {
         assert!(matches!(q.tasks[2].state, State::Failed(_)));
         let started = ops.started.lock().unwrap();
         assert!(started[0].starts_with("Архивация") && started[1].starts_with("Распаковка"));
+    }
+
+    #[test]
+    fn cancelling_an_ultimate_import_preserves_a_reported_recovery_error() {
+        let mut q = Queue { paused: true, ..Default::default() };
+        q.push(OpSpec::ImportD64 { sources: Vec::new(), dest: "d64+ftp://user@host/spare.d64".into(), overwrite: false });
+        let error = "Kept the previous image at /SD/recovery/original.bak";
+        q.tasks[0].state = State::Running(Job::spawn(String::new(), false, Waker::noop(), move |_| Err(error.into())));
+        q.cancel(q.tasks[0].id);
+        let finished = wait(&mut q, &FakeOps { started: Default::default() });
+        assert!(!finished[0].cancelled);
+        assert!(matches!(&q.tasks[0].state, State::Failed(message) if message == error));
     }
 
     #[test]

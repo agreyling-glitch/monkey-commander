@@ -10,7 +10,7 @@ pub struct NotifyWatcher;
 impl Watcher for NotifyWatcher {
     fn watch(&self, dir: &Path, on_change: Box<dyn Fn() + Send + Sync>) -> Option<WatchGuard> {
         // SFTP has no change notifications; tabs refresh after their own operations
-        if monkey_commander_domain::remote::is_remote(dir) {
+        if monkey_commander_domain::remote::is_remote(dir) || monkey_commander_domain::remote::is_d64_view(dir) {
             return None;
         }
         let archive = crate::archive::location(dir);

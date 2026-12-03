@@ -1,0 +1,120 @@
+use super::*;
+
+pub(super) fn live_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("ultimate-live-screen")
+}
+
+impl UltimateDialog {
+    pub(super) fn live_window_ui(
+        &mut self,
+        ctx: &egui::Context,
+        embedded_close: bool,
+    ) -> Option<config::LivePicture> {
+        let mut screen = self.live_screen.take()?;
+        let title = format!(
+            "{} — {}",
+            tr!("Экран C64", "Live screen"),
+            target_label(&screen.target)
+        );
+        let mut request = None;
+        let mut save_picture = None;
+        let embedded_fullscreen = ctx.embed_viewports() && screen.fullscreen;
+        let mut draw = |ui: &mut Ui, close: bool, escape: bool| {
+            let ctx = ui.ctx().clone();
+            let keyboard_escape = screen.take_keyboard_escape();
+            let toggle_fullscreen = screen.take_fullscreen_shortcut();
+            if let Some(action) = self.confirm_machine {
+                if close {
+                    self.confirm_machine = None;
+                } else {
+                    let dismiss = escape || take_dialog_close(&ctx);
+                    if let Some(confirmed) = self.confirm_machine_ui(&ctx, action, dismiss) {
+                        request = Some(confirmed);
+                    }
+                    return true;
+                }
+            }
+            if toggle_fullscreen && !close {
+                screen.toggle_fullscreen(&ctx);
+            }
+            let menu_open = egui::Popup::is_any_open(&ctx);
+            if (escape || keyboard_escape) && menu_open {
+                egui::Popup::close_all(&ctx);
+            }
+            let close = close || (escape && !menu_open);
+            let powering_off = self
+                .pending
+                .as_ref()
+                .is_some_and(|p| matches!(p.disk_change, Some(DiskChange::PowerOff)));
+            let mut chosen = None;
+            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), &mut chosen, |ui| self.command_feedback(ui));
+            if let Some(action) = chosen {
+                if action == MachineAction::MenuButton { request = Some(Request::Machine(action)); }
+                else { self.confirm_machine = Some(action); }
+            }
+            if self.confirm_machine.is_some() {
+                screen.release_keyboard();
+            }
+            if !ui.input(|i| i.pointer.primary_down()) || close {
+                save_picture = Some(screen.picture);
+            }
+            keep
+        };
+        let size = vec2(800.0, 680.0);
+        let min_size = vec2(360.0, 280.0);
+        let keep = if embedded_fullscreen {
+            let rect = ctx.content_rect();
+            egui::Area::new(Id::unique("ultimate-live-fullscreen"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.min)
+                .movable(false)
+                .show(ctx, |ui| {
+                    ui.set_min_size(rect.size());
+                    ui.set_max_size(rect.size());
+                    draw(ui, false, embedded_close)
+                }).inner
+        } else if ctx.embed_viewports() {
+            let mut open = true;
+            let window = egui::Window::new(title)
+                .id(Id::unique("ultimate-live-screen"))
+                .order(egui::Order::Foreground)
+                .collapsible(false)
+                .open(&mut open)
+                .default_size(size.min(ctx.content_rect().size()))
+                .min_size(min_size.min(ctx.content_rect().size()))
+                .show(ctx, |ui| draw(ui, false, embedded_close));
+            let keep = window.and_then(|w| w.inner).unwrap_or(true);
+            if !open {
+                self.confirm_machine = None;
+                keep && !screen.request_close()
+            } else {
+                keep
+            }
+        } else {
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size(size)
+                .with_min_inner_size(min_size)
+                .with_resizable(true)
+                .with_visible(!crate::tray::window_hidden());
+            ctx.show_viewport_immediate(live_viewport_id(), builder, |ui, _| {
+                let (close, escape) =
+                    ui.input(|i| (i.viewport().close_requested(), i.key_pressed(Key::Escape)));
+                draw(ui, close, escape)
+            })
+        };
+        if keep {
+            self.live_screen = Some(screen);
+        } else {
+            self.confirm_machine = None;
+            if !ctx.embed_viewports() && !crate::tray::window_hidden() {
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            }
+            ctx.request_repaint();
+        }
+        if let Some(request) = request {
+            self.start(ctx, request);
+        }
+        save_picture
+    }
+}

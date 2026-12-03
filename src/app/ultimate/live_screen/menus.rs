@@ -1,0 +1,183 @@
+use super::*;
+use crate::app::menubar::{bar, settings_menu, top_menu};
+
+pub(super) fn machine_controls(ui: &mut Ui, ready: bool, chosen: &mut Option<MachineAction>) {
+    for (action, icon) in [
+        (MachineAction::MenuButton, Glyph::Game), (MachineAction::Reset, Glyph::Refresh),
+        (MachineAction::Reboot, Glyph::Refresh), (MachineAction::PowerOff, Glyph::Close),
+    ] {
+        if action == MachineAction::PowerOff { menu_sep(ui); }
+        if menu_item_icon(ui, Some(icon), machine_label(action), "", ready, action == MachineAction::PowerOff).clicked() {
+            *chosen = Some(action);
+            ui.close();
+        }
+    }
+}
+
+impl LiveScreen {
+    pub(super) fn menus(
+        &mut self,
+        ui: &mut Ui,
+        status: &VideoStatus,
+        close: bool,
+        powering_off: bool,
+        native: [usize; 2],
+        machine_controls: impl FnOnce(&mut Ui),
+    ) -> bool {
+        let running = matches!(status, VideoStatus::Waiting);
+        let finished = matches!(status, VideoStatus::Stopped | VideoStatus::Failed(_));
+        let available = !close && !self.closing;
+        let mut restart = false;
+        bar(ui, "ultimate-live-menubar", |ui| {
+            top_menu(ui, tr!("Поток", "Stream"), 220.0, |ui| {
+                if finished {
+                    if menu_item_icon(
+                        ui,
+                        Some(Glyph::Video),
+                        tr!("Запустить поток", "Start stream"),
+                        "",
+                        available && self.keyboard().idle() && !powering_off,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        restart = true;
+                        ui.close();
+                    }
+                } else if menu_item_icon(
+                    ui,
+                    Some(Glyph::StopPlayback),
+                    tr!("Остановить поток", "Stop stream"),
+                    "",
+                    available && !matches!(status, VideoStatus::Stopping),
+                    false,
+                )
+                .clicked()
+                    && let Ok(session) = &self.session
+                {
+                    self.keyboard().release();
+                    session.stop();
+                    ui.close();
+                }
+                menu_sep(ui);
+                if let Ok(session) = &self.session {
+                    if live_option(
+                        ui,
+                        Glyph::Mute,
+                        tr!("Без звука", "Mute"),
+                        self.muted,
+                        running && available,
+                        "",
+                    )
+                    .clicked()
+                    {
+                        self.muted = !self.muted;
+                        session.set_muted(self.muted);
+                        ui.close();
+                    }
+                    if menu_item_icon(
+                        ui,
+                        Some(Glyph::Refresh),
+                        tr!("Перезапустить звук", "Restart audio"),
+                        "",
+                        running
+                            && available
+                            && !powering_off
+                            && session.audio_status() != AudioStatus::Waiting,
+                        false,
+                    )
+                    .clicked()
+                    {
+                        session.restart_audio();
+                        ui.close();
+                    }
+                    if running && self.texture.is_some() {
+                        let standard = if native[1] == 240 { "NTSC" } else { "PAL" };
+                        menu_sep(ui);
+                        menu_title(ui, &format!("{standard}  ·  {} × {}", native[0], native[1]));
+                    }
+                    if running && session.is_multicast() {
+                        menu_title(ui, tr!("Групповая рассылка в LAN", "LAN multicast"));
+                    }
+                }
+            });
+            settings_menu(ui, tr!("Изображение", "Picture"), 280.0, |ui| {
+                if menu_item_icon(ui, Some(Glyph::Fullscreen), tr!("Полный экран", "Full screen"), "F11", available, false).clicked() {
+                    ui.close();
+                    self.toggle_fullscreen(ui.ctx());
+                }
+                menu_sep(ui);
+                picture::controls(ui, &mut self.picture);
+            });
+            ui.add_enabled_ui(running && available && !powering_off, |ui| {
+                settings_menu(ui, tr!("Клавиатура", "Keyboard"), 252.0, |ui| {
+                    self.keyboard().controls(ui, &self.target.client);
+                });
+            });
+            ui.add_enabled_ui(available, |ui| top_menu(ui, "C64", 220.0, machine_controls));
+        });
+        restart
+    }
+
+    pub(super) fn show_status(&self, ui: &mut Ui, status: &VideoStatus) {
+        match status {
+            VideoStatus::Starting => {
+                ui.weak(tr!("Запуск трансляции…", "Starting stream…"));
+            }
+            VideoStatus::Stopping => {
+                ui.weak(tr!("Остановка трансляции…", "Stopping stream…"));
+            }
+            VideoStatus::Stopped => {
+                ui.weak(tr!("Трансляция остановлена.", "Stream stopped."));
+            }
+            VideoStatus::Failed(error) => {
+                ui.colored_label(RED, error);
+            }
+            VideoStatus::Waiting => {
+                if self.last_frame.unwrap_or(self.started).elapsed() >= Duration::from_secs(4) {
+                    ui.colored_label(YELLOW, tr!(
+                        "Нет новых кадров. Проверьте Ethernet-подключение Ultimate и разрешите Monkey Commander получать UDP в локальной сети.",
+                        "No new frames. Check the Ultimate’s Ethernet connection and allow Monkey Commander to receive UDP on your local network."));
+                } else if self.texture.is_none() {
+                    ui.weak(tr!(
+                        "Ожидание первого кадра…",
+                        "Waiting for the first frame…"
+                    ));
+                }
+                if let Ok(session) = &self.session {
+                    match session.audio_status() {
+                        AudioStatus::Waiting => {
+                            ui.weak(tr!("Ожидание звука…", "Waiting for audio…"));
+                        }
+                        AudioStatus::Playing => {}
+                        AudioStatus::Stalled => {
+                            ui.colored_label(
+                                YELLOW,
+                                tr!(
+                                    "Аудиопакеты не поступают. Звук переподключится автоматически.",
+                                    "No audio packets. Audio will reconnect automatically."
+                                ),
+                            );
+                        }
+                        AudioStatus::Failed(error) => {
+                            ui.colored_label(
+                                YELLOW,
+                                trf!("Аудио недоступно: {error}", "Audio unavailable: {error}"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let keyboard = self.keyboard();
+        if let Some(error) = &keyboard.error {
+            ui.colored_label(
+                YELLOW,
+                trf!("Клавиатура C64: {error}", "C64 keyboard: {error}"),
+            );
+        }
+        if keyboard.host_captured() {
+            ui.weak(tr!("Esc — отпустить клавиатуру", "Esc to release keyboard"));
+        }
+    }
+}

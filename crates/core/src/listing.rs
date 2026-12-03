@@ -27,6 +27,7 @@ pub enum Source {
 #[derive(Clone, Debug)]
 pub struct Request {
     pub source: Source,
+    pub refresh: bool,
     pub show_hidden: bool,
     pub sort: SortKey,
     pub asc: bool,
@@ -114,7 +115,7 @@ fn build(fs: &dyn crate::ports::FileSystem, req: &Request, cancel: &AtomicBool) 
             if let Some(parent) = parent_of(dir) {
                 out.entries.push(Entry::parent(parent));
             }
-            match fs.read_dir(dir, cancel) {
+            match fs.read_panel_dir(dir, cancel, req.refresh) {
                 Ok(items) => {
                     out.entries.reserve(items.len());
                     for e in items {

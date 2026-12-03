@@ -63,6 +63,7 @@ fn meta(name: &str, path: &Path, link: &fs::Metadata) -> Meta {
 
 impl FileSystem for StdFs {
     fn read_dir(&self, dir: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
+        if remote::is_d64_view(dir) { return crate::archive::read_dir(dir, cancel); }
         #[cfg(windows)]
         if is_smb_server(dir) { return crate::smb::list_shares(dir, cancel); }
         if remote::is_remote(dir) { return crate::net::read_dir(dir, cancel); }
@@ -84,7 +85,15 @@ impl FileSystem for StdFs {
         Ok(out)
     }
 
+    fn read_panel_dir(&self, dir: &Path, cancel: &AtomicBool, refresh: bool) -> io::Result<Vec<Entry>> {
+        if remote::is_remote(dir) {
+            return crate::net::read_panel_dir(dir, cancel, refresh);
+        }
+        self.read_dir(dir, cancel)
+    }
+
     fn stat(&self, path: &Path) -> Option<Meta> {
+        if remote::is_d64_view(path) { return crate::archive::stat(path); }
         if remote::is_remote(path) { return crate::net::stat(path); }
         if crate::archive::is_member(path) { return crate::archive::stat(path); }
         let link = fs::symlink_metadata(path).ok()?;
@@ -93,6 +102,10 @@ impl FileSystem for StdFs {
     }
 
     fn check_dir(&self, dir: &Path) -> Result<(), String> {
+        // The listing worker downloads and validates the image once per navigation/refresh.
+        if remote::is_d64_view(dir) {
+            return if remote::d64_parts(dir).is_some_and(|(_, m)| m.as_os_str().is_empty()) { Ok(()) } else { Err(io::Error::from(io::ErrorKind::NotADirectory).to_string()) };
+        }
         // The background enumeration reports access and network errors. Probing a
         // bare server with std::fs would reject it before its shares could load.
         if is_smb_server(dir) { return Ok(()); }
@@ -120,6 +133,7 @@ impl FileSystem for StdFs {
     }
 
     fn disk_space(&self, path: &Path) -> Option<(u64, u64)> {
+        if remote::is_d64_view(path) { return None; }
         if is_smb_server(path) { return None; }
         if remote::is_remote(path) { return crate::net::disk_space(path); }
         let archive = crate::archive::location(path);

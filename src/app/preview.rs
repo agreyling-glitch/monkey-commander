@@ -1,4 +1,8 @@
-//! Background text and photo viewer, also for files inside ZIP folders.
+//! Background viewer for text, photos, and Commodore cartridges, including ZIP members.
+mod crt;
+pub(super) mod disk;
+use monkey_commander_infra::d64::DiskFormat;
+
 use super::*;
 use monkey_commander_domain::kind::is_heif_extension;
 use std::sync::{
@@ -39,9 +43,37 @@ impl CaptureInfo {
     }
 }
 
+// Quick View and thumbnails share Content. F3 also has a structured cartridge view.
+enum Document {
+    File(Content),
+    Cartridge(crt::Cartridge),
+}
+
+fn load_document(
+    path: &Path,
+    cancel: &AtomicBool,
+    duplicate: bool,
+) -> Result<(Document, String), Box<dyn std::error::Error>> {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("crt")) {
+        let cart = crt::load(path, cancel)?;
+        let info = format!("{} · CRT · {}", cart.machine, format_size(cart.file_size));
+        return Ok((Document::Cartridge(cart), info));
+    }
+    let (content, info) = if let Some(format) = DiskFormat::for_path(path) {
+        disk::load(format, path, cancel)?
+    } else if duplicate {
+        let (content, info, _) = load_with_capture(path, cancel, 4096)?;
+        (content, info)
+    } else {
+        load(path, cancel, 4096)?
+    };
+    Ok((Document::File(content), info))
+}
+
 pub(super) struct Preview {
     path: PathBuf,
-    rx: Receiver<Result<(Content, String), String>>,
+    rx: Receiver<Result<(Document, String), String>>,
+    cartridge: Option<crt::Cartridge>,
     cancel: Arc<AtomicBool>,
     text: Option<String>,
     texture: Option<egui::TextureHandle>,
@@ -75,11 +107,7 @@ impl Preview {
         let spawned = std::thread::Builder::new()
             .name("monkey-commander-preview".into())
             .spawn(move || {
-                let result = if duplicate {
-                    load_with_capture(&file, &flag, 4096).map(|(content, info, _)| (content, info))
-                } else {
-                    load(&file, &flag, 4096)
-                }.map_err(|e| e.to_string());
+                let result = load_document(&file, &flag, duplicate).map_err(|e| e.to_string());
                 if !flag.load(Ordering::Relaxed) {
                     let _ = tx.send(result);
                 }
@@ -91,6 +119,7 @@ impl Preview {
             rx,
             cancel,
             text: None,
+            cartridge: None,
             texture: None,
             info: String::new(),
             loading,
@@ -106,8 +135,9 @@ impl Preview {
                 Ok(Ok((content, info))) => {
                     self.info = info;
                     match content {
-                        Content::Text(text) => self.text = Some(text),
-                        Content::Photo { pixels, dimensions } => {
+                        Document::Cartridge(cart) => self.cartridge = Some(cart),
+                        Document::File(Content::Text(text)) => self.text = Some(text),
+                        Document::File(Content::Photo { pixels, dimensions }) => {
                             self.info =
                                 format!("{} × {} · {}", dimensions.0, dimensions.1, self.info);
                             self.texture = Some(ctx.load_texture(
@@ -144,6 +174,8 @@ impl Preview {
                 ui.add_space(80.0);
             } else if let Some(error) = &self.error {
                 ui.colored_label(RED, error);
+            } else if let Some(cart) = &self.cartridge {
+                cart.show(ui, screen.height());
             } else if let Some(texture) = &self.texture {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.fit, true, tr!("Вписать", "Fit"));
@@ -197,7 +229,7 @@ impl Preview {
                         let mut value = text.as_str();
                         ui.add(
                             egui::TextEdit::multiline(&mut value)
-                                .font(mono(13.0))
+                                .font(if DiskFormat::for_path(&self.path).is_some() { disk_mono(13.0) } else { mono(13.0) })
                                 .desired_width(f32::INFINITY)
                                 .frame(egui::Frame::NONE),
                         );

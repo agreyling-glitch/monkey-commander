@@ -28,7 +28,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - 💾 **Remembers your tabs** — everything reopens the next time you start Monkey Commander.
 
 ### Looking at files
-- ⚡ **Quick view** (`Ctrl+Q`) — the other pane shows the picture or text file under the cursor. Flip through photos with the arrow keys.
+- ⚡ **Quick view** (`Ctrl+Q`) — preview the selected file in the other pane. Use the arrow keys to browse pictures, text files, or Commodore 64 disk images. Select a `.d64` to see its disk name, ID, directory entries, file types, and block counts. Local images work with the Ultimate switched off.
 - 👁️ **Viewer** (F3) — open pictures and text files and zoom in on photos. Select an iPhone HEIC or HEIF still photo (`.heic`, `.heif`, `.hif`) or a TIFF (`.tif`, `.tiff`) and press F3. Ctrl+Q previews the same formats in the other pane, including photos on SMB shares and inside ZIP archives.
 - 📝 **Edit** — F4 opens your editor (Notepad by default), Shift+F4 a simple built-in one.
 
@@ -42,6 +42,9 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - 🖼️ **Convert pictures** — select photos or a folder, press `Ctrl+Shift+E`, and choose an output format. iPhone photos (`.heic`, `.heif`, `.hif`) export upright. Copies are saved beside the originals by default, such as `IMG_1234_conv.jpg`.
   For JPEG or PNG, select **Keep original EXIF (date taken and GPS location)** to include the capture date, camera details, and any recorded coordinates. The checkbox defaults to off. **Keep file modification date** controls the output file's timestamp.
 - 🗜️ **ZIP archives** — open them like folders and take out what you need; pack files into a new ZIP.
+- **Create a blank C64 disk** — open a local folder or a folder in the Ultimate’s FTP pane and choose **File → Create blank D64…**. Enter the image filename, a disk label of up to 16 PETSCII characters, and a two-character disk ID. The new 35-track image starts with **664 blocks free**. Monkey Commander selects it in the pane, ready to browse or mount. Local creation works offline.
+- **F3 disk directory** — select a D64, D71 or D81 in a local folder or the Ultimate FTP pane and press **F3**. The viewer shows disk name, ID, DOS type, track count, file types and sizes in blocks, lock and unclosed flags, and free blocks when available. Printable PETSCII uses the C64 uppercase/graphics set. Control bytes appear as hex, such as `[0D]`.
+- **Commodore 64 disk images** — highlight a `.d64` in a local folder or the Ultimate’s connected FTP pane and press **Enter** to browse it. Press **F5** inside the image to extract selected files to the opposite pane. **Backspace** returns to the disk image in its containing folder. To add files, open the destination D64, press **Tab**, select one or more `.prg` or `.seq` files in the other pane, and press **F5**. For an image on the Ultimate, connect using **Ctrl+K → Ultimate** and leave the image unmounted. Local images work with the Ultimate switched off.
 - 📏 **Folder sizes** (`Alt+Enter`) — see how much space each folder takes. [More below](#folder-sizes).
 - 🎯 **Select by pattern** — for example, all `*.jpg` files at once (`Ctrl+S`).
 
@@ -50,6 +53,27 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - 💽 **Drives and devices** — free space at a glance; USB sticks, memory cards and phones show up as soon as you plug them in.
 - 🌐 **Servers** (`Ctrl+K`) — on Windows, choose **SMB** and enter `\\nas4` to browse the server’s published file shares. Double-click a share to open it, or enter `\\nas4\photos` to open it directly. Enter a username and password to use another account, or leave both blank to use your Windows account. The dialog also supports SFTP, FTP and FTPS.
 - 📌 **Tray icon** — keep Monkey Commander running in the background.
+- **C64 Ultimate** — press `Ctrl+K`, choose **Ultimate**, enter the device hostname or IP, and connect. Enable the Ultimate’s **Web Remote Control Service** and **FTP File Service**. Right-click a PRG, CRT, SID, or supported disk image in a local folder, on an SMB share, or in the Ultimate’s FTP pane and choose **C64 Ultimate…**. Run a program, play a tune, or mount a disk in an enabled drive. To keep game saves, use F5 to copy the image to the Ultimate, select the device copy, and enable **Save disk writes to the image on the Ultimate** before mounting it. **Tools → C64 Ultimate…** shows mounted disks and lets you eject them.
+- **Tools → C64 Ultimate…** also shows the software IEC drive’s device number, partitions, and last DOS status, along with printer emulation and the cartridge configured for startup. Expand **Device details** for the firmware, FPGA, C64 core, build, and REST API versions. **Refresh status** reads the latest values from the selected Ultimate.
+- To start a cartridge, right-click its `.crt` file and choose **Run Cart**. In an Ultimate FTP pane, the cartridge runs on that device. For a local or SMB file with several Ultimates connected, choose the device from the **Run Cart** submenu. Starting a cartridge replaces the program currently running on the C64.
+- **C64 ▾ → Freeze to CRT…** is a prototype for the PAL OneLoad64 version of **Wizball** on C64 Ultimate firmware 1.2.1. Choose a local filename while the game is running. The game pauses briefly during capture, then continues. Right-click the saved file and choose **Run Cart** to return to that point. The cartridge contains the CPU interrupt frame, RAM, colour RAM, and the display and timer settings used by this game. Capture mutes the SID until play resumes. Run Cart also updates the loader of older local Wizball checkpoints during upload, preserving the file on disk. SID envelopes can sound different immediately after loading. Other game cartridges need separate support.
+- To restart the C64, open **Tools → C64 Ultimate…**, choose **Reset C64** or **Reboot C64**, and confirm. Both stop the running program. **Reset C64** keeps the active cartridge. **Reboot C64** reloads the saved cartridge configuration, which is useful after running a temporary CRT.
+- In **Tools → C64 Ultimate…**, choose **Press menu button** to open the Ultimate menu on the C64. Press it again to return to the C64 screen. To shut down the machine, choose **Power off C64** and confirm the selected device.
+- In a connected Ultimate FTP pane, use the purple **C64 ▾** button beside **Refresh**. **Live View** opens the viewer, **C64 Ultimate Menu** presses the menu button on the device, and **Information** opens the full C64 Ultimate window. Reset, reboot, and power off each ask for confirmation.
+- To play music, right-click a `.sid` file in the Ultimate FTP pane and choose **Play SID**. Open **C64 ▾ → Pause / resume SID** to freeze playback and open the Ultimate menu. Choose it again to close the menu and continue the tune. This uses the Ultimate’s **User Interface Settings → Interface Type → Freeze** setting. In **Overlay on HDMI** mode, Pause uses the player's Space shortcut, which requires a keyboard-responsive tune. **Stop SID (reset C64)** ends either a playing or paused tune with a soft reset. Previous/next subtune and fast forward use the player’s keyboard shortcuts. The controls become available after Monkey Commander starts a SID on that connection. [Ultimate SID player keys](https://github.com/GideonZ/1541u-documentation/blob/master/faq.rst#how-do-i-use-the-built-in-sid-the-ultimate-c64-sid-player)
+- **Live screen** — connect the Ultimate’s Ethernet port to your network, then connect to its wired IPv4 address using **Ctrl+K → Ultimate**. Open **Tools → C64 Ultimate…**, select the device, and choose **Live screen** to watch the C64 and hear its stereo sound through your PC’s default audio output. **Stream → Mute** silences playback while the picture continues. If the Ultimate cannot resolve the PC’s Ethernet address for video, the viewer uses **LAN multicast**. **Stream → Stop stream** stops the picture and sound and leaves the viewer open. Choose **Stream → Start stream** to resume, or click the viewer’s **X** to stop both feeds and close the viewer. [Windows Firewall setup](#live-screen-firewall-setup-on-windows)
+- **Live screen** opens in its own window and dismisses the device dialog. Click either file pane to browse or use **F5** to copy files, including over FTP, while video and audio continue. You can reopen and close **Tools → C64 Ultimate…** during playback. Drag an edge or use the title bar’s **Maximize** button to enlarge the picture. The picture scales to the area beneath the menu bar. Open **Stream** to see the incoming PAL or NTSC dimensions.
+- In **Live screen → Picture**, choose **Cyberpunk** for the monitor and clickable keyboard, or **No frame** to give the picture the full viewing area. The viewer remembers your choice. Click the purple **MENU** button to the right of the space bar to open or close the Ultimate menu.
+- Click the pictured keys to type while the stream is running. Click **Shift**, **CTRL**, or **Commodore** before another key to send a combination. **Shift Lock** stays selected until clicked again or focus leaves the viewer.
+- Open **Keyboard** and click a symbol in the **PETSCII** palette to type graphics such as ♥, ♠ and ▌. The palette stays open for repeated clicks and works with the monitor frame hidden. On the pictured keyboard, click **Shift** or **Commodore** to reveal the available graphics, then click a key. For example, **Shift → S** types ♥ in the C64 uppercase/graphics character set. At the BASIC prompt, **Switch character set (Shift + C=)** toggles between uppercase/graphics and lowercase/uppercase.
+- Select **Picture → Hide C64 border** to enlarge the 320 × 200 game or text area. Select it again to see graphics that games and demos draw in the border.
+- Press **F11** in **Live screen** or choose **Picture → Full screen** to fill the display with the active C64 picture. **F11** returns to your previous window and picture settings. In the windowed viewer, the bottom status bar shows command results, stream health, and keyboard capture.
+- Open the **Picture** menu to adjust **Brightness**, **Contrast**, and **Saturation**. **Sharp bilinear** softens pixel edges when scaling between whole-number sizes. **CRT shader** adds scanlines and a subtle phosphor pattern. You can switch either effect on or off, including on the last frame after stopping the stream. Changes are saved on the PC. **Reset picture** turns both effects off and restores neutral colors.
+- From **Live screen**, choose **C64 → Press menu button** to open or close the menu on the Ultimate. **Reset C64**, **Reboot C64**, and **Power off C64** each ask for confirmation.
+- Focus the **Live screen** window to type on the C64 with your PC keyboard. At the BASIC prompt, try `print 2+2` and press **Enter**. The default C64 character set displays unshifted letters as capitals. **Esc** releases the keyboard and leaves the preview open. To resume typing, switch away and back or choose **Keyboard → C64 keyboard**.
+  - **Enter** sends RETURN, **Backspace** or **Delete** sends DEL, and **Insert** sends INST. Use the arrow keys to move the cursor, **Home** for HOME, and **Shift+Home** for CLR.
+  - **F1–F8** send the C64 function keys. **F9** sends RUN/STOP and **F12** sends RESTORE. For C64 key combinations, hold **Ctrl** for CTRL or **Alt** for the Commodore key while pressing the other key.
+- **Multi-disk games** — connect using **Ctrl+K → Ultimate**, then mark two or more disk images in its FTP pane. Choose **Tools → Create disk set…**, or right-click a marked image and choose **Create disk set…**. Arrange the images with **Move up** and **Move down**, choose an empty drive, and click **Mount first disk**. When the game asks for another disk, use **Next disk** or **Previous disk** in **Tools → C64 Ultimate…**. The C64 keeps running while the drive changes images. Disk sets use read-only mounts and stay available for that Ultimate connection after you close the dialog.
 - ⌨️ **Your own shortcuts** — change any keyboard shortcut in Settings.
 - **Color themes** — open **Settings → Appearance → Theme** to choose from 16 palettes, each available in light and dark variants.
 - **Transfer settings** — use **Export…** in Settings on one computer and **Import…** on the other. This transfers favorites, shortcuts, appearance, saved server profiles, and your duplicate folder name. The receiving computer keeps its open tabs. Enter saved passwords again on the new computer.
@@ -60,9 +84,65 @@ To test Monkey Commander on Windows, run `release/monkey-commander.exe` from thi
 
 In-app update checks and installation are disabled in this fork. Keep them disabled until Monkey Commander has its own Cloudflare-hosted update service. The replacement should verify releases with a signing key controlled by the project before installing them.
 
+### Live screen firewall setup on Windows
+
+Live screen receives two inbound UDP streams from the Ultimate. On firmware 1.2.1, the device sends video from port **53248** and stereo audio from port **54272**. Monkey Commander chooses its **local** receiving ports each time you open the preview. Use the C64’s ports as **remote ports** in Windows Firewall.
+
+Keyboard control uses Monkey Commander’s outgoing HTTP connection to the Ultimate’s **Web Remote Control Service**. The two inbound rules below cover the picture and sound.
+
+1. Open **PowerShell as Administrator** on the PC running Monkey Commander. Identify the network adapter that reaches the Ultimate and its active profile.
+
+   ```powershell
+   Get-NetConnectionProfile | Format-Table InterfaceAlias, NetworkCategory
+   ```
+
+2. Set the values below for your PC. This example matches an Ultimate at `192.168.0.69` and the release build in `D:\git\monkey-commander`. For a portable or installed copy, use the full path of the executable you actually launch. Use the adapter alias and profile from step 1. Windows Firewall calls the `DomainAuthenticated` profile `Domain`.
+
+   ```powershell
+   $ultimateIP = '192.168.0.69'
+   $adapter = 'Ethernet'
+   $profileName = 'Public'
+   $appPath = (Resolve-Path -LiteralPath 'D:\git\monkey-commander\release\monkey-commander.exe').Path
+   $streams = [ordered]@{ VIC = 53248; Audio = 54272 }
+   $ruleNames = foreach ($kind in $streams.Keys) {
+       $name = "MonkeyCommander-Ultimate-$kind-$ultimateIP-$adapter"
+       $scope = @{
+           Name = $name
+           Program = $appPath
+           Direction = 'Inbound'
+           Action = 'Allow'
+           Enabled = 'True'
+           Protocol = 'UDP'
+           RemoteAddress = $ultimateIP
+           RemotePort = $streams[$kind]
+           InterfaceAlias = $adapter
+           Profile = $profileName
+           EdgeTraversalPolicy = 'Block'
+           ErrorAction = 'Stop'
+       }
+       if (Get-NetFirewallRule -Name $name -ErrorAction SilentlyContinue) {
+           Set-NetFirewallRule @scope | Out-Null
+       } else {
+           New-NetFirewallRule @scope -DisplayName "Monkey Commander - C64 Ultimate $kind ($ultimateIP)" | Out-Null
+       }
+       $name
+   }
+   ```
+
+3. Verify the active rules, then open **Live screen**. Play a SID tune or a game that makes sound. An idle BASIC prompt is normally silent. The viewer automatically retries if audio packets stop arriving or the playback device stops responding. To switch to the current Windows default output or recover sound immediately, choose **Stream → Restart audio**. The picture keeps playing. If **No audio packets** persists, check the audio rule’s executable, adapter, profile, and remote port.
+
+   ```powershell
+   $liveRules = Get-NetFirewallRule -PolicyStore ActiveStore -Name $ruleNames
+   $liveRules | Format-Table DisplayName, Enabled, Direction, Action, Profile
+   $liveRules | Get-NetFirewallPortFilter | Format-Table Protocol, LocalPort, RemotePort
+   $liveRules | Get-NetFirewallApplicationFilter | Format-Table Program
+   ```
+
+To remove these two rules, run `Remove-NetFirewallRule -Name $ruleNames` in the same elevated PowerShell session. [Microsoft’s firewall rule reference](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule)
+
 ## Build and run
 
-Requires stable Rust with edition 2024 support.
+Requires stable Rust with edition 2024 support. Linux builds also require the ALSA development headers for audio playback (`libasound2-dev` on Debian and Ubuntu).
 
 Before every build, run the tests for all workspace crates. Build only in `--release` mode and only after the tests pass; do not build if tests fail. Place the finished executable only in the `release/` folder at the project root.
 
@@ -122,7 +202,7 @@ The primary platform is **Windows**, using Segoe UI / Consolas fonts, drives `C:
 | F3 | View file |
 | F4 | Edit in external editor |
 | Shift+F4 | Built-in editor |
-| F5 | Copy to the other pane |
+| F5 | Copy to the other pane, add PRG or SEQ files to a local or unmounted Ultimate D64, or extract from a D64 or ZIP |
 | F6 | Move to the other pane |
 | F7 | New folder |
 | F8 | Delete |
@@ -214,6 +294,9 @@ In the Size column, `…` means queued or calculating, and `≥` indicates a par
 
 ## File operation behavior
 
+- **F5 into a D64** uses the source extension to choose the Commodore file type. The filename before the extension must fit the 16-byte PETSCII disk name. For example, `demo.prg` becomes `DEMO` of type PRG. File contents are copied byte for byte, including PRG load addresses. Matching names are skipped unless you choose **Overwrite matching files in the disk image**. Monkey Commander saves the batch together using the standard 35-track allocation map, including on supported extended images.
+- **Writing to an Ultimate D64** requires an Ultimate connection with both the web and FTP services enabled. If the image is mounted, eject it using **Tools → C64 Ultimate…** before pressing **F5**. Monkey Commander checks drive status again before replacing the image and verifies the saved bytes over FTP. If a connection failure interrupts the replacement and leaves a backup, the operation queue shows its path.
+- **F5 inside a D64** copies closed PRG, SEQ, USR, and REL files. PRGs retain their load addresses, and REL files export their raw record data. Exported names use the corresponding file extension. Duplicate names get a numbered suffix. Unclosed files and files with unreadable sector chains remain visible in the directory.
 - **F5 inside ZIP archives** extracts selected items while preserving subfolder structure. Existing files are skipped or replaced according to the checkbox. CRC is checked; cancellation or corrupt data does not replace an existing destination file. Unsafe ZIP names are hidden, and extraction through links/junctions is prohibited.
 - **Delete** (F8, Delete) moves files to the Windows Recycle Bin; Undo in the notification or Ctrl+Z restores them. **Shift+F8 / Shift+Delete** deletes permanently (deletion is always permanent on other operating systems). Read-only files are deleted after clearing their attribute.
 - **Copying into the same folder** creates a copy with a `- Copy`, `- Copy (2)`, etc. suffix.

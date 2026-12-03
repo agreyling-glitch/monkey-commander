@@ -4,16 +4,34 @@
 use super::*;
 use crate::config::Connection;
 use monkey_commander_domain::remote::{self, Protocol, Site};
-use monkey_commander_infra::creds;
+use monkey_commander_infra::{creds, ftp, ultimate::UltimateClient};
 use monkey_commander_infra::net::{self, ConnectError, Login};
 use monkey_commander_infra::ssh_term;
 use std::sync::mpsc::{self, Receiver};
+
+/// Device controls and FTP image imports share the client from this explicit Ultimate login.
+#[derive(Clone)]
+pub(super) struct UltimateTarget {
+    pub site: Site,
+    pub name: String,
+    pub http_port: u16,
+    pub client: Arc<UltimateClient>,
+}
+
+#[derive(Default)]
+enum AfterConnect {
+    #[default]
+    Browse,
+    UltimateControls(Option<PathBuf>),
+}
 
 pub(super) struct ConnectDialog {
     /// The saved connection being edited; `None` — a new one.
     selected: Option<usize>,
     name: String,
     protocol: Protocol,
+    ultimate: bool,
+    http_port: String,
     host: String,
     port: String,
     user: String,
@@ -26,6 +44,7 @@ pub(super) struct ConnectDialog {
     remember: bool,
     /// Folder to open once connected (instead of the home folder).
     target: Option<PathBuf>,
+    after_connect: AfterConnect,
     error: Option<String>,
     note: Option<String>,
     /// Fingerprint of an unknown server key, waiting for the user's yes.
@@ -67,6 +86,8 @@ impl ConnectDialog {
             selected: None,
             name: String::new(),
             protocol: Protocol::Sftp,
+            ultimate: false,
+            http_port: "80".into(),
             host: String::new(),
             port: Protocol::Sftp.default_port().to_string(),
             user: String::new(),
@@ -76,6 +97,7 @@ impl ConnectDialog {
             key_file: String::new(),
             remember: false,
             target: None,
+            after_connect: AfterConnect::Browse,
             error: None,
             note: None,
             unknown_key: None,
@@ -115,7 +137,8 @@ impl ConnectDialog {
             let g = p.layout_no_wrap(tr!("Удалить?", "Delete?").to_string(), semibold(13.5), RED);
             p.galley(pos2(text_left, rect.center().y - g.size().y / 2.0), g, RED);
         } else {
-            let proto = Site::parse_url(&c.url).map(|s| s.protocol.label()).unwrap_or("?");
+            let proto = if c.ultimate_http_port.is_some() { "Ultimate" }
+                else { Site::parse_url(&c.url).map(|s| s.protocol.label()).unwrap_or("?") };
             let pg = p.layout_no_wrap(proto.to_string(), semibold(11.5), MUTED());
             let pw = pg.size().x;
             p.galley(pos2(text_left, rect.center().y - pg.size().y / 2.0), pg, MUTED());
@@ -181,13 +204,19 @@ impl ConnectDialog {
                 d.set_protocol(Protocol::Smb);
                 d.host = address;
             }
-        } else if let Some((site, _)) = remote::split(path) {
-            match saved.iter().position(|c| Site::parse_url(&c.url).as_ref() == Some(&site)) {
-                Some(i) => {
-                    d.load(i, &saved[i]);
-                    d.auto_start = !d.secret.is_empty() || (d.use_key && !saved[i].save_password);
-                }
-                None => d.fill(&site),
+        } else if let Some(site) = site_for(path) {
+            let mut matches = saved.iter().enumerate().filter(|(_, c)| Site::parse_url(&c.url).as_ref() == Some(&site));
+            // An FTP tab URL carries no HTTP port. Prefer its ordinary file login, or
+            // use an Ultimate profile only when the URL resolves to exactly one device.
+            let profile = matches.clone().find(|(_, c)| c.ultimate_http_port.is_none()).or_else(|| {
+                let first = matches.next()?;
+                matches.next().is_none().then_some(first)
+            });
+            if let Some((i, c)) = profile {
+                d.load(i, c);
+                d.auto_start = !d.secret.is_empty() || (d.use_key && !c.save_password);
+            } else {
+                d.fill(&site);
             }
             d.target = Some(path.to_path_buf());
         }
@@ -196,6 +225,7 @@ impl ConnectDialog {
 
     fn fill(&mut self, site: &Site) {
         self.protocol = site.protocol;
+        self.ultimate = false;
         self.host = site.host.clone();
         self.port = site.port.to_string();
         self.user = site.user.clone();
@@ -206,17 +236,22 @@ impl ConnectDialog {
 
     /// Put saved connection `i` into the form.
     fn load(&mut self, i: usize, c: &Connection) {
-        *self = ConnectDialog { target: self.target.take(), first: false, ..ConnectDialog::new() };
+        self.reset();
+        self.first = false;
         self.selected = Some(i);
         self.name = c.name.clone();
         if let Some(site) = Site::parse_url(&c.url) {
             self.fill(&site);
         }
+        if let Some(port) = c.ultimate_http_port.filter(|_| self.protocol == Protocol::Ftp) {
+            self.ultimate = true;
+            self.http_port = port.to_string();
+        }
         self.key_file = c.key_file.clone();
         self.use_key = !c.key_file.is_empty() && self.protocol == Protocol::Sftp;
         self.remember = c.save_password;
         if c.save_password {
-            self.secret = creds::load(&c.url).unwrap_or_default();
+            self.secret = creds::load(&c.credential_target()).unwrap_or_default();
             self.secret_from_store = !self.secret.is_empty();
         }
         self.focus_secret = self.secret.is_empty();
@@ -261,6 +296,15 @@ impl ConnectDialog {
     /// The form as a saved connection.
     pub fn profile(&self) -> Result<Connection, String> {
         let site = self.site()?;
+        let ultimate_http_port = if self.ultimate {
+            if site.protocol != Protocol::Ftp {
+                return Err(tr!("Для файлов Ultimate требуется FTP", "Ultimate file browsing requires an FTP address").into());
+            }
+            Some(self.http_port.trim().parse::<u16>().ok().filter(|port| *port > 0)
+                .ok_or_else(|| tr!("Неверный HTTP-порт", "Invalid HTTP port").to_string())?)
+        } else {
+            None
+        };
         let use_key = self.use_key && site.protocol == Protocol::Sftp;
         if use_key && self.key_file.trim().is_empty() {
             return Err(tr!("Укажите файл ключа", "Choose the key file").into());
@@ -270,6 +314,7 @@ impl ConnectDialog {
             url: site.url(),
             key_file: if use_key { self.key_file.trim().to_string() } else { String::new() },
             save_password: self.remember,
+            ultimate_http_port,
         })
     }
 
@@ -283,7 +328,7 @@ impl ConnectDialog {
 
     fn initial_folder(&self, site: &Site, home: PathBuf) -> PathBuf {
         self.target.as_ref()
-            .filter(|path| remote::split(path).is_some_and(|(s, _)| &s == site))
+            .filter(|path| site_for(path).as_ref() == Some(site))
             .cloned().unwrap_or(home)
     }
 
@@ -316,15 +361,33 @@ impl ConnectDialog {
     }
 
     fn set_protocol(&mut self, p: Protocol) {
-        if self.protocol != p {
+        if self.protocol != p || self.ultimate {
             self.clear_stored_secret();
         }
         if self.port.trim().parse::<u16>().ok() == Some(self.protocol.default_port()) || self.port.trim().is_empty() {
             self.port = p.default_port().to_string();
         }
         self.protocol = p;
+        self.ultimate = false;
         if p != Protocol::Sftp {
             self.use_key = false;
+        }
+    }
+
+    fn set_ultimate(&mut self) {
+        self.clear_stored_secret();
+        self.set_protocol(Protocol::Ftp);
+        self.ultimate = true;
+    }
+
+    fn reset(&mut self) {
+        *self = ConnectDialog {
+            target: self.target.take(),
+            after_connect: std::mem::take(&mut self.after_connect),
+            ..ConnectDialog::new()
+        };
+        if matches!(self.after_connect, AfterConnect::UltimateControls(_)) {
+            self.set_ultimate();
         }
     }
 
@@ -339,7 +402,7 @@ impl ConnectDialog {
     /// otherwise keep the form and shift its index.
     pub fn removed(&mut self, index: usize) {
         match self.selected {
-            Some(s) if s == index => *self = ConnectDialog { target: self.target.take(), ..ConnectDialog::new() },
+            Some(s) if s == index => self.reset(),
             Some(s) if s > index => self.selected = Some(s - 1),
             _ => {}
         }
@@ -425,8 +488,7 @@ impl ConnectDialog {
                 ui.vertical(|ui| {
                     ui.set_width(290.0);
                     if menu_item_icon(ui, Some(Glyph::Plus), tr!("Новое подключение", "New connection"), "", !busy, false).clicked() {
-                        let target = self.target.take();
-                        *self = ConnectDialog { target, ..ConnectDialog::new() };
+                        self.reset();
                     }
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical().id_salt("saved-connections").max_height(300.0).show(ui, |ui| {
@@ -470,10 +532,16 @@ impl ConnectDialog {
                             ui.end_row();
 
                             ui.label(RichText::new(tr!("Протокол", "Protocol")).color(TEXT()));
-                            let labels: Vec<&str> = Protocol::ALL.iter().map(|p| p.label()).collect();
-                            let cur = Protocol::ALL.iter().position(|p| *p == self.protocol).unwrap_or(0);
+                            let mut labels: Vec<&str> = Protocol::ALL.iter().map(|p| p.label()).collect();
+                            labels.push("Ultimate");
+                            let cur = if self.ultimate { Protocol::ALL.len() }
+                                else { Protocol::ALL.iter().position(|p| *p == self.protocol).unwrap_or(0) };
                             if let Some(i) = segmented(ui, &labels, cur) {
-                                self.set_protocol(Protocol::ALL[i]);
+                                if let Some(&protocol) = Protocol::ALL.get(i) {
+                                    self.set_protocol(protocol);
+                                } else if !self.ultimate {
+                                    self.set_ultimate();
+                                }
                             }
                             ui.end_row();
 
@@ -481,7 +549,8 @@ impl ConnectDialog {
                             let label = if smb { tr!("Сервер или общая папка", "Server or share") } else { tr!("Сервер", "Server") };
                             ui.label(RichText::new(label).color(TEXT()));
                             ui.horizontal(|ui| {
-                                let (hint, width) = if smb { (tr!(r"\\nas4 или \\nas4\photos", r"\\nas4 or \\nas4\photos"), 380.0) } else { ("example.com", 250.0) };
+                                let (hint, width) = if smb { (tr!(r"\\nas4 или \\nas4\photos", r"\\nas4 or \\nas4\photos"), 380.0) }
+                                    else if self.ultimate { ("ultimate64", 225.0) } else { ("example.com", 250.0) };
                                 let r = field(ui, &mut self.host, hint, false, width);
                                 if r.changed() {
                                     self.clear_stored_secret();
@@ -491,13 +560,22 @@ impl ConnectDialog {
                                     if self.host.is_empty() { r.request_focus(); } else { self.focus_secret = true; }
                                 }
                                 if !smb {
-                                    ui.label(RichText::new(tr!("Порт", "Port")).color(TEXT()));
-                                    if field(ui, &mut self.port, "22", false, 64.0).changed() {
+                                    let label = if self.ultimate { tr!("FTP-порт", "FTP port") } else { tr!("Порт", "Port") };
+                                    ui.label(RichText::new(label).color(TEXT()));
+                                    if field(ui, &mut self.port, &self.protocol.default_port().to_string(), false, 64.0).changed() {
                                         self.clear_stored_secret();
                                     }
                                 }
                             });
                             ui.end_row();
+
+                            if self.ultimate {
+                                ui.label(RichText::new(tr!("HTTP-порт", "HTTP port")).color(TEXT()));
+                                if field(ui, &mut self.http_port, "80", false, 64.0).changed() {
+                                    self.clear_stored_secret();
+                                }
+                                ui.end_row();
+                            }
 
                             ui.label(RichText::new(tr!("Пользователь", "User")).color(TEXT()));
                             let hint = match self.protocol {
@@ -536,6 +614,8 @@ impl ConnectDialog {
                             }
                             let (label, hint) = if self.use_key {
                                 (tr!("Пароль ключа", "Passphrase"), tr!("если ключ зашифрован", "if the key is encrypted"))
+                            } else if self.ultimate {
+                                (tr!("Пароль устройства", "Device password"), tr!("если настроен на Ultimate", "if configured on the Ultimate"))
                             } else if self.protocol == Protocol::Sftp {
                                 (tr!("Пароль", "Password"), tr!("пусто — ключи из ~/.ssh", "empty — keys from ~/.ssh"))
                             } else {
@@ -562,7 +642,12 @@ impl ConnectDialog {
                                 "Save the password for this connection in Windows Credential Manager."));
                             ui.end_row();
                         });
-                        if self.protocol == Protocol::Smb {
+                        if self.ultimate {
+                            ui.label(RichText::new(tr!(
+                                "Включите FTP и веб-управление в сетевых настройках Ultimate.",
+                                "Enable FTP and web remote control in the Ultimate’s network settings."
+                            )).color(MUTED()).size(13.0));
+                        } else if self.protocol == Protocol::Smb {
                             ui.label(RichText::new(tr!(
                                 "Введите адрес сервера, чтобы увидеть список общих папок. Оставьте имя и пароль пустыми, чтобы использовать текущую учётную запись Windows.",
                                 "Enter a server to browse its shares. Leave both credentials blank to use your Windows account."
@@ -635,6 +720,45 @@ fn row_button(ui: &mut Ui, r: Rect, id: Id, g: Glyph, color: Color32, enabled: b
 }
 
 impl MonkeyCommanderApp {
+    /// Credential Manager matches targets without regard to case. Other profiles
+    /// can therefore own the same credential, including profiles imported from disk.
+    fn credential_in_use(&self, key: &str, except: Option<usize>) -> bool {
+        self.settings.connections.iter().enumerate().any(|(i, c)| {
+            Some(i) != except && c.save_password && c.credential_target().eq_ignore_ascii_case(key)
+        })
+    }
+
+    pub(super) fn open_ultimate_connect(&mut self, file: Option<PathBuf>) {
+        let mut form = ConnectDialog::new();
+        form.set_ultimate();
+        // A single saved device can be offered without probing or connecting to it.
+        let mut devices = self.settings.connections.iter().enumerate().filter(|(_, c)| c.ultimate_http_port.is_some());
+        if let (Some((index, profile)), None) = (devices.next(), devices.next()) {
+            form.load(index, profile);
+        }
+        form.after_connect = AfterConnect::UltimateControls(file);
+        self.modal = Modal::Connect(Box::new(form));
+    }
+
+    pub(super) fn on_ultimate_site(&self, path: &std::path::Path) -> bool {
+        site_for(path).is_some_and(|site| self.ultimate_sessions.iter().any(|t| t.site == site))
+    }
+
+    /// A file on a server belongs only to that device. Local files can be sent to any connected Ultimate.
+    pub(super) fn ultimate_targets(&self, source: Option<&std::path::Path>) -> Vec<UltimateTarget> {
+        if let Some(path) = source.filter(|p| remote::is_remote(p)) {
+            return remote::split(path).and_then(|(site, _)| self.ultimate_sessions.iter().find(|t| t.site == site))
+                .cloned().into_iter().collect();
+        }
+        let mut targets = self.ultimate_sessions.clone();
+        let first = site_for(&self.ap_ref().path)
+            .or_else(|| self.settings.dual.then(|| site_for(&self.other_path())).flatten());
+        if let Some(site) = first {
+            targets.sort_by_key(|target| target.site != site);
+        }
+        targets
+    }
+
     pub(super) fn open_connect(&mut self, path: Option<&std::path::Path>) {
         self.modal = Modal::Connect(Box::new(match path {
             Some(p) => ConnectDialog::for_path(p, &self.settings.connections),
@@ -647,18 +771,25 @@ impl MonkeyCommanderApp {
     fn save_connection(&mut self, d: &ConnectDialog) -> Result<usize, String> {
         let profile = d.profile()?;
         let user = Site::parse_url(&profile.url).map(|s| s.user).unwrap_or_default();
-        if profile.save_password && !d.secret().is_empty() {
-            creds::save(&profile.url, &user, d.secret()).map_err(|e| trf!("Не удалось сохранить пароль: {e}", "Could not save the password: {e}"))?;
-        } else {
-            creds::delete(&profile.url).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
+        let key = profile.credential_target();
+        let selected = d.selected().filter(|i| *i < self.settings.connections.len());
+        let existing = self.settings.connections.iter().position(|c| c.same_profile(&profile));
+        if let (Some(edit), Some(other)) = (selected, existing) && edit != other {
+            return Err(tr!("Подключение с такими параметрами уже сохранено", "A connection with these endpoint settings already exists").into());
         }
-        if let Some(old) = d.selected().and_then(|i| self.settings.connections.get(i)) {
-            if !old.url.eq_ignore_ascii_case(&profile.url) {
-                creds::delete(&old.url).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
+        let index = selected.or(existing);
+        if profile.save_password && !d.secret().is_empty() {
+            creds::save(&key, &user, d.secret()).map_err(|e| trf!("Не удалось сохранить пароль: {e}", "Could not save the password: {e}"))?;
+        } else if !self.credential_in_use(&key, index) {
+            creds::delete(&key).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
+        }
+        if let Some(old) = index.map(|i| self.settings.connections[i].credential_target()) {
+            if !old.eq_ignore_ascii_case(&key) && !self.credential_in_use(&old, index) {
+                creds::delete(&old).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
             }
         }
         let list = &mut self.settings.connections;
-        let index = match d.selected().filter(|i| *i < list.len()).or_else(|| list.iter().position(|c| c.url == profile.url)) {
+        let index = match index {
             Some(i) => {
                 list[i] = profile;
                 i
@@ -692,7 +823,10 @@ impl MonkeyCommanderApp {
             }
             Outcome::Delete(i) => {
                 if let Some(c) = self.settings.connections.get(i).cloned() {
-                    let _ = creds::delete(&c.url);
+                    let key = c.credential_target();
+                    if !self.credential_in_use(&key, Some(i)) {
+                        let _ = creds::delete(&key);
+                    }
                     self.settings.connections.remove(i);
                     self.save_settings();
                     self.toast(trf!("Подключение «{}» удалено", "Connection “{}” deleted", c.title()), false);
@@ -701,15 +835,43 @@ impl MonkeyCommanderApp {
                 true
             }
             Outcome::Connected { site, folder } => {
+                self.forget_ultimate(&site);
+                if let Ok(profile) = d.profile() {
+                    if let Some(http_port) = profile.ultimate_http_port {
+                        let client = UltimateClient::new(&site.host, http_port, d.secret())
+                            .and_then(|client| ftp::register_ultimate(&site, client).map_err(|e| e.to_string()));
+                        let client = match client {
+                            Ok(client) => client,
+                            Err(e) => {
+                                d.busy = None;
+                                d.error = Some(e);
+                                return true;
+                            }
+                        };
+                        let name = if profile.name.is_empty() { site.host.clone() } else { profile.name };
+                        self.ultimate_sessions.push(UltimateTarget {
+                            site: site.clone(), name, http_port, client,
+                        });
+                    }
+                }
                 // a saved connection (or one whose password should be remembered) keeps its changes
                 if d.selected().is_some() || d.profile().is_ok_and(|p| p.save_password) {
                     if let Err(e) = self.save_connection(d) {
                         self.toast(e, true);
                     }
                 }
-                let r = self.ap().navigate(folder);
+                let r = if self.settings.dual && matches!(d.after_connect, AfterConnect::UltimateControls(Some(_))) && d.ultimate {
+                    self.sides[1 - self.active].panel_mut().navigate(folder)
+                } else {
+                    self.ap().navigate(folder)
+                };
                 self.report(r);
                 self.toast(trf!("Подключено: {}", "Connected: {}", site.url()), false);
+                if let AfterConnect::UltimateControls(file) = std::mem::take(&mut d.after_connect) {
+                    if d.ultimate {
+                        self.open_ultimate(file);
+                    }
+                }
                 false
             }
         }
@@ -730,7 +892,7 @@ impl MonkeyCommanderApp {
     /// Close the connection of the active tab's server and leave its folders.
     pub(super) fn disconnect_current(&mut self) {
         let path = self.ap_ref().path.clone();
-        if remote::split(&path).is_none() {
+        if site_for(&path).is_none() {
             self.toast(tr!("Откройте папку на сервере, чтобы отключиться", "Open a server folder to disconnect"), true);
             return;
         }
@@ -741,9 +903,9 @@ impl MonkeyCommanderApp {
     /// that has nothing else keeps one tab, sent back to the last local folder of
     /// its history (or «This PC»). The server is also dropped from the histories.
     pub(super) fn disconnect_from(&mut self, path: &std::path::Path) {
-        let Some((site, _)) = remote::split(path) else { return };
+        let Some(site) = site_for(path) else { return };
         net::disconnect(&site);
-        let on_site = |p: &std::path::Path| remote::split(p).is_some_and(|(s, _)| s == site);
+        let on_site = |p: &std::path::Path| site_for(p).as_ref() == Some(&site);
         for side in &mut self.sides {
             let keep: Vec<bool> = side.tabs.iter().map(|t| !on_site(&t.path)).collect();
             if keep.iter().all(|k| *k) {
@@ -763,7 +925,7 @@ impl MonkeyCommanderApp {
                 // every tab was on the server: keep the current one and bring it home
                 let mut tab = side.tabs.swap_remove(side.cur);
                 side.tabs.clear();
-                let home = tab.back.iter().rev().find(|p| !on_site(p) && !p.as_os_str().is_empty() && !is_remote(p)).cloned();
+                let home = tab.back.iter().rev().find(|p| !p.as_os_str().is_empty() && site_for(p).is_none()).cloned();
                 if home.is_none_or(|h| tab.navigate(h).is_err()) {
                     let _ = tab.navigate(PathBuf::new());
                 }
@@ -775,10 +937,18 @@ impl MonkeyCommanderApp {
         self.toast(trf!("Отключено: {}", "Disconnected: {}", site.url()), false);
     }
 
+    fn forget_ultimate(&mut self, site: &Site) {
+        if let Some(i) = self.ultimate_sessions.iter().position(|session| &session.site == site) {
+            let session = self.ultimate_sessions.remove(i);
+            self.ultimate_disk_sets.retain(|set| !set.belongs_to(&session.client));
+        }
+    }
+
     /// Drop `site` from every tab's back/forward history and from the waiting list:
     /// its connection is closed, so those steps would only lead to an error.
     fn forget_site(&mut self, site: &Site) {
-        let on_site = |p: &std::path::Path| remote::split(p).is_some_and(|(s, _)| s == *site);
+        self.forget_ultimate(site);
+        let on_site = |p: &std::path::Path| site_for(p).as_ref() == Some(site);
         for side in &mut self.sides {
             for tab in &mut side.tabs {
                 tab.back.retain(|p| !on_site(p));
@@ -791,7 +961,7 @@ impl MonkeyCommanderApp {
     /// A tab showing `path` was closed. When it was the last tab on its server, the
     /// connection is closed too — right away, or once the queue is done with it.
     pub(super) fn tab_closed(&mut self, path: &std::path::Path) {
-        let Some((site, _)) = remote::split(path) else { return };
+        let Some(site) = site_for(path) else { return };
         // a phone has no session to close
         if site.protocol == Protocol::Mtp {
             return;
@@ -806,7 +976,7 @@ impl MonkeyCommanderApp {
     /// running operation uses. A server opened again in a tab leaves the list.
     pub(super) fn release_idle_sites(&mut self) {
         for site in std::mem::take(&mut self.idle_sites) {
-            let on_site = |p: &std::path::Path| remote::split(p).is_some_and(|(s, _)| s == site);
+            let on_site = |p: &std::path::Path| site_for(p).as_ref() == Some(&site);
             if self.sides.iter().any(|s| s.tabs.iter().any(|t| on_site(&t.path))) {
                 continue;
             }
@@ -822,14 +992,30 @@ impl MonkeyCommanderApp {
     }
 }
 
+/// A tab or job reading a file inside a remote disk still uses its FTP session.
+pub(super) fn site_for(path: &Path) -> Option<Site> {
+    remote::split(path)
+        .or_else(|| remote::d64_parts(path).and_then(|(disk, _)| remote::split(&disk)))
+        .map(|(site, _)| site)
+}
+
 /// Address-bar segments of a remote folder: `sftp://user@host`, then each folder.
 pub(super) fn crumbs(path: &std::path::Path) -> Option<Vec<(String, PathBuf)>> {
-    let (site, p) = remote::split(path)?;
+    let disk = remote::d64_parts(path);
+    let backing = disk.as_ref().map_or(path, |(image, _)| image.as_path());
+    let (site, p) = remote::split(backing)?;
     let mut out = vec![(site.url(), site.path("/"))];
     let mut cur = String::new();
     for seg in p.split('/').filter(|s| !s.is_empty()) {
         cur = format!("{cur}/{seg}");
         out.push((seg.to_string(), site.path(&cur)));
+    }
+    if let Some((image, member)) = disk {
+        let view = remote::d64_view(&image)?;
+        out.last_mut()?.1 = view.clone();
+        if !member.as_os_str().is_empty() {
+            out.push((member.to_string_lossy().into_owned(), view.join(member)));
+        }
     }
     Some(out)
 }
@@ -855,6 +1041,54 @@ pub(super) fn is_sftp(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ultimate_profiles_restore_both_services_without_reusing_generic_ftp_secrets() {
+        let mut d = ConnectDialog::new();
+        d.set_ultimate();
+        d.host = "c64.test".into();
+        d.port = "2121".into();
+        d.http_port = "8080".into();
+        d.secret = "ephemeral".into();
+        let profile = d.profile().unwrap();
+        assert_eq!(profile.url, "ftp://anonymous@c64.test:2121");
+        assert_eq!(profile.ultimate_http_port, Some(8080));
+        let restored = ConnectDialog::for_path(&d.site().unwrap().path("/USB0"), &[profile.clone()]);
+        assert!(restored.ultimate);
+        assert_eq!(restored.profile().unwrap(), profile);
+        assert!(restored.secret.is_empty());
+        d.http_port = "0".into();
+        assert!(d.profile().is_err());
+        d.http_port = "80".into();
+        assert_ne!(profile.credential_target(), d.profile().unwrap().credential_target());
+        d.host = "sftp://root@c64.test".into();
+        assert!(d.profile().is_err());
+        d.host = "c64.test".into();
+        d.secret_from_store = true;
+        d.set_protocol(Protocol::Ftp);
+        assert!(d.secret.is_empty());
+        let generic = d.profile().unwrap();
+        assert_eq!(generic.ultimate_http_port, None);
+        assert_eq!(generic.credential_target(), generic.url);
+        assert_ne!(profile.credential_target(), generic.credential_target());
+    }
+
+    #[test]
+    fn ftp_path_reconnection_uses_ordinary_ftp_or_an_unambiguous_device() {
+        let ftp = Connection { url: "ftp://guest@c64".into(), ..Default::default() };
+        let device = Connection { ultimate_http_port: Some(80), ..ftp.clone() };
+        let alternate = Connection { ultimate_http_port: Some(8080), ..ftp.clone() };
+        let path = PathBuf::from("ftp://guest@c64/USB0");
+
+        let form = ConnectDialog::for_path(&path, &[device.clone(), ftp]);
+        assert_eq!(form.selected, Some(1));
+        assert!(!form.ultimate);
+        let form = ConnectDialog::for_path(&path, &[device.clone(), alternate]);
+        assert!(form.selected.is_none() && !form.ultimate && !form.auto_start);
+        let form = ConnectDialog::for_path(&path, &[device]);
+        assert_eq!(form.selected, Some(0));
+        assert!(form.ultimate);
+    }
 
     #[test]
     fn smb_profile_restores_share_and_account_without_writing_the_password() {
@@ -905,7 +1139,7 @@ mod tests {
     fn server_browser_sign_in_prefills_only_an_unambiguous_server_profile() {
         let path = std::path::Path::new(r"\\NAS4\");
         let profile = |url: &str| Connection {
-            name: String::new(), url: url.to_string(), key_file: String::new(), save_password: false,
+            url: url.to_string(), ..Default::default()
         };
         let share = profile("smb://other@nas4/photos");
         let alice = profile("smb://alice@nas4");
@@ -959,7 +1193,7 @@ mod tests {
 
     #[test]
     fn opening_a_server_path_uses_its_saved_connection() {
-        let saved = [Connection { name: "Прод".into(), url: "sftp://bob@h:2222".into(), key_file: r"C:\k".into(), save_password: false }];
+        let saved = [Connection { name: "Прод".into(), url: "sftp://bob@h:2222".into(), key_file: r"C:\k".into(), ..Default::default() }];
         let d = ConnectDialog::for_path(std::path::Path::new("sftp://bob@h:2222/srv/www"), &saved);
         assert_eq!((d.user.as_str(), d.host.as_str(), d.port.as_str(), d.selected), ("bob", "h", "2222", Some(0)));
         assert!(d.use_key && d.key_file == r"C:\k");

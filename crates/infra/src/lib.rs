@@ -6,6 +6,8 @@ pub mod archive;
 pub mod clipboard;
 #[cfg(windows)]
 pub mod codec_preview;
+pub mod d64;
+mod disk_import;
 pub mod drives;
 pub mod duplicates;
 pub mod creds;
@@ -32,6 +34,7 @@ pub mod shell_props;
 mod smb;
 pub mod ssh_term;
 pub mod stdfs;
+pub mod ultimate;
 pub mod watcher;
 pub mod xfer;
 pub mod zip;

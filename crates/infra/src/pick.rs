@@ -94,35 +94,42 @@ pub fn folder(_owner: isize, _start: &Path) -> Option<PathBuf> {
 
 /// Choose a Monkey Commander settings file to import.
 pub fn settings_open(owner: isize) -> Option<PathBuf> {
-    settings_dialog(owner, false)
+    file_dialog(owner, false, false)
 }
 
 /// Choose where to export the settings; `.txt` is added when no extension is typed.
 pub fn settings_save(owner: isize) -> Option<PathBuf> {
-    settings_dialog(owner, true)
+    file_dialog(owner, true, false)
+}
+
+pub fn freeze_crt_save(owner: isize) -> Option<PathBuf> {
+    file_dialog(owner, true, true)
 }
 
 #[cfg(windows)]
-fn settings_dialog(owner: isize, save: bool) -> Option<PathBuf> {
+fn file_dialog(owner: isize, save: bool, crt: bool) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let filter: Vec<u16> = tr!(
+    let filter: Vec<u16> = if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
         "Настройки Monkey Commander (*.txt)\0*.txt\0Все файлы\0*.*\0\0",
         "Monkey Commander settings (*.txt)\0*.txt\0All files\0*.*\0\0"
-    )
+    ) }
     .encode_utf16()
     .collect();
-    let title = if save {
+    let title = if crt {
+        tr!("Сохранить снимок Wizball в CRT\0", "Freeze OneLoad64 Wizball to CRT\0")
+    } else if save {
         tr!("Экспорт настроек Monkey Commander\0", "Export Monkey Commander settings\0")
     } else {
         tr!("Импорт настроек Monkey Commander\0", "Import Monkey Commander settings\0")
     };
     let title: Vec<u16> = title.encode_utf16().collect();
-    let def_ext: Vec<u16> = "txt\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
     let mut buf = vec![0u16; 32_768];
     if save {
-        for (i, c) in "monkey-commander-settings.txt".encode_utf16().enumerate() {
+        let name = if crt { "Wizball-freeze.crt" } else { "monkey-commander-settings.txt" };
+        for (i, c) in name.encode_utf16().enumerate() {
             buf[i] = c;
         }
     }
@@ -156,6 +163,6 @@ fn settings_dialog(owner: isize, save: bool) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn settings_dialog(_owner: isize, _save: bool) -> Option<PathBuf> {
+fn file_dialog(_owner: isize, _save: bool, _crt: bool) -> Option<PathBuf> {
     None
 }

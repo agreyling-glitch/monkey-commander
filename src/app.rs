@@ -36,6 +36,8 @@ mod rename;
 mod preview;
 mod columns;
 mod remote;
+mod ultimate;
+mod blank_d64;
 mod convert;
 mod hotkeys;
 mod quickview;
@@ -131,6 +133,7 @@ pub enum Action {
     ToggleQueue,
     AddFavorite,
     NewFile,
+    CreateBlankD64,
     CreateWindows,
     Quit,
     ToggleHidden,
@@ -185,6 +188,11 @@ pub enum Action {
     CalculateAllSizes,
     CancelSizes,
     Connect,
+    Ultimate(Option<PathBuf>),
+    RunCart(monkey_commander_domain::remote::Site, PathBuf),
+    PlaySid(monkey_commander_domain::remote::Site, PathBuf),
+    UltimateDiskSet(Vec<PathBuf>),
+    UltimatePane(monkey_commander_domain::remote::Site, ultimate::PaneCommand),
     Disconnect,
     /// Close the connection of the server (or device) this path is on.
     DisconnectFrom(PathBuf),
@@ -241,7 +249,7 @@ enum Modal {
     PlaceEdit(Box<PlaceEditor>),
     Columns(columns::ColumnsDialog),
     Input { kind: InputKind, title: String, label: String, text: String, first: bool, error: Option<String> },
-    Transfer { mv: bool, sources: Vec<PathBuf>, dest: String, overwrite: bool, first: bool },
+    Transfer { mv: bool, sources: Vec<PathBuf>, dest: String, disk_image: Option<PathBuf>, overwrite: bool, first: bool },
     ConfirmDelete { sources: Vec<PathBuf>, permanent: bool },
     Preview(Box<preview::Preview>),
     Editor { path: PathBuf, text: String, original: String, confirm_close: bool },
@@ -252,6 +260,8 @@ enum Modal {
     Duplicates(Box<duplicates::DuplicateDialog>),
     MultiRename(Box<rename::RenameDialog>),
     Connect(Box<remote::ConnectDialog>),
+    Ultimate(Box<ultimate::UltimateDialog>),
+    CreateBlankD64(Box<blank_d64::BlankDialog>),
     Convert(Box<convert::ConvertDialog>),
 }
 
@@ -503,6 +513,10 @@ pub struct MonkeyCommanderApp {
     /// Servers whose last tab was closed; their connection is closed once the
     /// queue no longer uses them (see `release_idle_sites`).
     idle_sites: Vec<monkey_commander_domain::remote::Site>,
+    ultimate_sessions: Vec<remote::UltimateTarget>,
+    ultimate_disk_sets: Vec<ultimate::DiskSet>,
+    /// Keeps the native viewer and its device commands alive while the panes are in use.
+    detached_ultimate: Option<Box<ultimate::UltimateDialog>>,
     drives: Vec<PathBuf>,
     /// Kind, label and (total, free) bytes per drive, read in the background for the
     /// sidebar (a disconnected network drive can take seconds to answer).
@@ -535,6 +549,8 @@ pub struct MonkeyCommanderApp {
     zones: [Option<drag::DropZone>; 2],
     /// Native window handle, for dragging files out to other apps.
     hwnd: isize,
+    /// Avoid reformatting the same location on every redraw.
+    title_source: Option<(PathBuf, Lang)>,
     /// A drag to another app has ended: its mouse-up never reached egui, send one.
     release_pointer: bool,
     /// Set when a Ctrl+V press has pasted; further paste signals of the same
@@ -657,8 +673,11 @@ fn clipboard_operation(files: crate::clipboard::Files, dest: &std::path::Path) -
 
 impl MonkeyCommanderApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
+        Self::with_settings(cc, start, Settings::load())
+    }
+
+    fn with_settings(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, settings: Settings) -> Self {
         let home = config::home();
-        let settings = Settings::load();
         theme::apply(&cc.egui_ctx, &settings.appearance);
         hotkeys::install(hotkeys::Keymap::with_overrides(&settings.hotkeys));
         let services = monkey_commander_infra::services(waker(&cc.egui_ctx));
@@ -699,6 +718,9 @@ impl MonkeyCommanderApp {
             queue: Queue::default(),
             queue_open: false,
             idle_sites: Vec::new(),
+            ultimate_sessions: Vec::new(),
+            ultimate_disk_sets: Vec::new(),
+            detached_ultimate: None,
             quitting: false,
             allow_close: false,
             toast: None,
@@ -726,6 +748,7 @@ impl MonkeyCommanderApp {
             quick_view: None,
             zones: [None, None],
             hwnd: 0,
+            title_source: None,
             release_pointer: false,
             paste_latch: None,
             tray_ready: false,
@@ -825,6 +848,25 @@ impl MonkeyCommanderApp {
 
     fn ap_ref(&self) -> &Panel {
         self.sides[self.active].panel()
+    }
+
+    fn update_window_title(&mut self, ctx: &egui::Context) {
+        let path = &self.ap_ref().path;
+        let language = monkey_commander_domain::lang::get();
+        if self.title_source.as_ref().is_some_and(|(last, lang)| last.as_os_str() == path.as_os_str() && *lang == language) {
+            return;
+        }
+        let location = if path.as_os_str().is_empty() {
+            tr!("Этот компьютер", "This PC").to_owned()
+        } else if let Some(url) = monkey_commander_domain::remote::display(path) {
+            url
+        } else if path.is_relative() && !is_smb_server(path) {
+            std::path::absolute(path).as_deref().unwrap_or(path).display().to_string()
+        } else {
+            path.display().to_string()
+        };
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Title(format!("Monkey Commander — {location}")));
+        self.title_source = Some((path.clone(), language));
     }
 
     /// Default target for F5/F6-like operations: the other panel's folder, or the
@@ -1166,7 +1208,8 @@ impl MonkeyCommanderApp {
             self.toast(tr!("Сначала откройте общую папку", "Open a shared folder first"), true);
             return;
         }
-        if is_remote(&self.ap_ref().path) && remote::local_only(&a) {
+        let ftp_disk = monkey_commander_domain::remote::is_d64_view(&self.ap_ref().path);
+        if ((is_remote(&self.ap_ref().path) || ftp_disk) && remote::local_only(&a)) || (ftp_disk && a == Action::OpenTerminal) {
             self.toast(tr!("На сервере это действие недоступно", "This action is not available on a server"), true);
             return;
         }
@@ -1178,7 +1221,7 @@ impl MonkeyCommanderApp {
                     return;
                 }
             }
-            if monkey_commander_domain::remote::split(p).is_some_and(|(site, _)| !monkey_commander_infra::net::is_connected(&site)) {
+            if remote::site_for(p).is_some_and(|site| !monkey_commander_infra::net::is_connected(&site)) {
                 let p = p.clone();
                 self.open_connect(Some(&p));
                 return;
@@ -1189,7 +1232,15 @@ impl MonkeyCommanderApp {
             Action::Edit | Action::EditBuiltin | Action::MkDir | Action::NewFile | Action::CreateWindows |
             Action::ClipboardCut | Action::ClipboardCopy | Action::ClipboardPaste | Action::Zip | Action::Unzip | Action::FindFiles | Action::ConvertImages |
             Action::WindowsMenu | Action::FolderWindowsMenu) {
-            self.toast(tr!("Архив открыт только для чтения. F5 — извлечь выбранное.", "Archive is read-only. F5 extracts selected items."), true);
+            let path = &self.ap_ref().path;
+            let ultimate_disk = monkey_commander_domain::remote::is_d64_view(path)
+                && remote::site_for(path).is_some_and(|site| monkey_commander_infra::ftp::is_ultimate(&site));
+            let message = if ultimate_disk || monkey_commander_infra::archive::is_d64_destination(path) {
+                tr!("Для копирования PRG и SEQ в образ или извлечения файлов используйте F5.", "Use F5 to copy PRG and SEQ files into this disk image or to extract files from it.")
+            } else {
+                tr!("Эта папка открыта только для чтения. F5 — извлечь выбранное.", "This folder is read-only. Press F5 to extract the selected files.")
+            };
+            self.toast(message, true);
             return;
         }
         match a {
@@ -1222,6 +1273,12 @@ impl MonkeyCommanderApp {
                 self.open_connect(server.as_deref());
             }
             Action::Disconnect => self.disconnect_current(),
+            Action::Ultimate(source) => self.open_ultimate(source),
+            Action::RunCart(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunCrt),
+            Action::PlaySid(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::PlaySid),
+            Action::UltimatePane(site, cmd) => self.run_ultimate_pane(ctx, &site, cmd),
+            Action::CreateBlankD64 => self.open_blank_d64(),
+            Action::UltimateDiskSet(paths) => self.open_ultimate_disk_set(paths),
             Action::DisconnectFrom(path) => self.disconnect_from(&path),
             Action::TabClosed(path) => self.tab_closed(&path),
             Action::OpenInOtherPane(from, path) => self.open_in_other_pane(from, path),
@@ -1370,7 +1427,7 @@ impl MonkeyCommanderApp {
                     return;
                 }
                 if paths.iter().any(|path| monkey_commander_infra::archive::is_member(path)) {
-                    self.toast(tr!("Свойства недоступны внутри архива", "Properties are not available inside an archive"), true);
+                    self.toast(tr!("Чтобы открыть свойства файла, сначала извлеките его через F5", "Press F5 to extract the file before opening its properties."), true);
                     return;
                 }
                 if let Err(e) = monkey_commander_infra::shell_props::show(&paths) {
@@ -1575,9 +1632,10 @@ impl MonkeyCommanderApp {
                     return;
                 }
                 let mut other = self.other_path();
-                if monkey_commander_infra::archive::location(&other).is_some() { other = PathBuf::new(); }
-                let dest = if other.as_os_str().is_empty() { String::new() } else { remote::shown(&other) };
-                self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, overwrite: false, first: true };
+                let disk_image = (a == Action::Copy && d64_import_target(&other, true)).then(|| other.clone());
+                if disk_image.is_none() && monkey_commander_infra::archive::location(&other).is_some() { other.clear(); }
+                let dest = remote::shown(&other);
+                self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, disk_image, overwrite: false, first: true };
             }
             Action::ClipboardCopy | Action::ClipboardCut => {
                 let paths = self.ap_ref().targets();
@@ -1608,7 +1666,7 @@ impl MonkeyCommanderApp {
                             target != *s && target.exists()
                         });
                         if conflicts {
-                            self.modal = Modal::Transfer { mv, sources: sources.clone(),
+                            self.modal = Modal::Transfer { mv, sources: sources.clone(), disk_image: None,
                                 dest: dest.display().to_string(), overwrite: false, first: true };
                         } else {
                             self.enqueue(spec);
@@ -1632,8 +1690,8 @@ impl MonkeyCommanderApp {
 
     fn open_current(&mut self) {
         let Some(e) = self.ap_ref().current().cloned() else { return };
-        if e.is_dir || (is_zip(&e.path) && !monkey_commander_infra::archive::is_member(&e.path)) {
-            let r = self.ap().navigate(e.path);
+        if let Some(folder) = browsable_path(&e) {
+            let r = self.ap().navigate(folder);
             self.report(r);
         } else if monkey_commander_infra::archive::is_member(&e.path) {
             self.modal = load_viewer(e.path);
@@ -1769,6 +1827,16 @@ impl MonkeyCommanderApp {
         }
         let dirs: Vec<PathBuf> = finished.iter().flat_map(|f| f.spec.touched_dirs()).collect();
         self.reload_dirs(&dirs);
+        if let Some(preview) = &mut self.quick_view {
+            for job in &finished {
+                if let OpSpec::ImportD64 { dest, .. } = &job.spec && job.result.is_ok() {
+                    preview.disk_changed(dest);
+                    if let Some((image, _)) = monkey_commander_domain::remote::d64_parts(dest) {
+                        preview.disk_changed(&image);
+                    }
+                }
+            }
+        }
         for f in &finished {
             let OpSpec::Copy { sources, dest, .. } = &f.spec else { continue };
             let Some(i) = self.open_after.iter().position(|p| p == dest) else { continue };
@@ -2094,14 +2162,14 @@ impl MonkeyCommanderApp {
                     let active = self.active == i;
                     self.pane_rects[i] = Some(pr);
                     #[allow(deprecated)]
-                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons))).inner;
+                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
                     outs.push((i, out));
                 }
             } else {
                 let i = self.active;
                 self.pane_rects[i] = Some(r);
                 #[allow(deprecated)]
-                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons))).inner;
+                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
                 outs.push((i, out));
             }
             for (i, out) in &mut outs {
@@ -2561,7 +2629,6 @@ impl MonkeyCommanderApp {
                 if self.settings.language != before.language {
                     monkey_commander_domain::lang::set(self.settings.language);
                     config::relabel_standard_places(&mut self.settings.places);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Title(crate::title().into()));
                     // file type names are made while listing a folder
                     self.reload_all();
                 }
@@ -2855,7 +2922,7 @@ impl MonkeyCommanderApp {
                     !cancel
                 }
             }
-            Modal::Transfer { mv, sources, dest, overwrite, first } => {
+            Modal::Transfer { mv, sources, dest, disk_image, overwrite, first } => {
                 let mut submit = false;
                 let mut cancel = esc;
                 let what = if sources.len() == 1 {
@@ -2863,10 +2930,17 @@ impl MonkeyCommanderApp {
                 } else {
                     items_text(sources.len() as u64)
                 };
-                let extracting = sources.iter().any(|s| monkey_commander_infra::archive::is_member(s));
+                let into_image = selected_disk_destination(disk_image.as_deref(), dest).is_some();
+                let extracting = !into_image && sources.iter().any(|s| monkey_commander_infra::archive::is_member(s));
                 let (title, glyph, color) = if extracting { (tr!("Извлечь", "Extract"), Glyph::Unpack, BLUE()) } else if *mv { (tr!("Переместить", "Move"), Glyph::ArrowRight, GREEN) } else { (tr!("Копировать", "Copy"), Glyph::Copy, BLUE()) };
+                let heading = if into_image { trf!("Копировать {what} в D64", "Copy {what} into D64") } else { format!("{title} {what}") };
+                let destination_label = if into_image && disk_image.as_deref().is_some_and(monkey_commander_domain::remote::is_d64_view) {
+                    tr!("Отключённый образ на Ultimate для файлов PRG и SEQ", "Unmounted disk image on the Ultimate for PRG and SEQ files")
+                } else if into_image {
+                    tr!("Образ диска для файлов PRG и SEQ", "Destination disk image for PRG and SEQ files")
+                } else { tr!("Папка назначения", "Destination folder") };
                 dialog(ctx, "transfer", 520.0, |ui| {
-                    dialog_header(ui, glyph, color, &format!("{title} {what}"), Some(tr!("Папка назначения", "Destination folder")));
+                    dialog_header(ui, glyph, color, &heading, Some(destination_label));
                     let r = ui.add(egui::TextEdit::singleline(dest).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)).font(regular(15.0)));
                     if *first {
                         *first = false;
@@ -2876,7 +2950,8 @@ impl MonkeyCommanderApp {
                         submit = true;
                     }
                     ui.add_space(8.0);
-                    ui.checkbox(overwrite, tr!("Заменять существующие файлы", "Overwrite existing files"));
+                    let replace_label = if into_image { tr!("Заменять файлы с таким же именем в образе", "Overwrite matching files in the disk image") } else { tr!("Заменять существующие файлы", "Overwrite existing files") };
+                    ui.checkbox(overwrite, replace_label);
                     ui.add_space(14.0);
                     buttons_row(ui, |ui| {
                         if btn(ui, title, color, Color32::WHITE).clicked() {
@@ -2888,25 +2963,33 @@ impl MonkeyCommanderApp {
                     });
                 });
                 if submit {
-                    let mut d = PathBuf::from(dest.trim());
-                    if monkey_commander_infra::archive::location(&d).is_some() {
-                        self.toast(tr!("Выберите обычную папку назначения вне архива", "Choose a regular destination folder outside the archive"), true);
-                        true
-                    } else if d.as_os_str().is_empty() {
+                    let selected = selected_disk_destination(disk_image.as_deref(), dest);
+                    let mut d = selected.map(Path::to_owned).unwrap_or_else(|| PathBuf::from(dest.trim()));
+                    if is_remote(&d) || monkey_commander_domain::remote::is_d64_view(&d) {
+                        d = monkey_commander_domain::remote::normalize(&d).unwrap_or(d);
+                    } else if !d.as_os_str().is_empty() && d.is_relative() {
+                        d = match monkey_commander_domain::remote::join(&self.ap_ref().path, &d.to_string_lossy()) {
+                            Some(r) => r,
+                            None => self.ap_ref().path.join(d),
+                        };
+                    }
+                    let importing_files = sources.iter().any(|source| source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("seq")));
+                    let import = !*mv && (selected.is_some() || d64_import_target(&d, importing_files));
+                    if d.as_os_str().is_empty() {
                         self.toast(tr!("Укажите папку назначения", "Specify the destination folder"), true);
                         true
+                    } else if importing_files && monkey_commander_domain::remote::d64_view(&d).is_some() && d != self.other_path() {
+                        self.toast(tr!("Откройте образ или папку D64 в другой панели и нажмите F5.", "Open the D64 image or folder in the opposite pane, then press F5."), true);
+                        true
+                    } else if !import && (monkey_commander_domain::remote::is_d64_view(&d) || monkey_commander_infra::archive::location(&d).is_some()) {
+                        self.toast(tr!("Выберите папку назначения вне образа диска или архива", "Choose a destination outside the disk image or archive."), true);
+                        true
                     } else {
-                        if is_remote(&d) {
-                            d = monkey_commander_domain::remote::normalize(&d).unwrap_or(d);
-                        } else if d.is_relative() {
-                            d = match monkey_commander_domain::remote::join(&self.ap_ref().path, &d.to_string_lossy()) {
-                                Some(r) => r,
-                                None => self.ap_ref().path.join(d),
-                            };
-                        }
                         let sources = std::mem::take(sources);
                         let overwrite = *overwrite;
-                        self.enqueue(if *mv {
+                        self.enqueue(if import {
+                            OpSpec::ImportD64 { sources, dest: d, overwrite }
+                        } else if *mv {
                             OpSpec::Move { sources, dest: d, overwrite }
                         } else {
                             OpSpec::Copy { sources, dest: d, overwrite }
@@ -3119,6 +3202,8 @@ impl MonkeyCommanderApp {
             Modal::Duplicates(d) => self.duplicates_ui(ctx, d, esc, x_close),
             Modal::MultiRename(d) => self.multi_rename_ui(ctx, d, esc, enter),
             Modal::Connect(d) => self.connect_ui(ctx, d, esc, enter),
+            Modal::Ultimate(d) => self.ultimate_ui(ctx, d, esc),
+            Modal::CreateBlankD64(d) => self.blank_d64_ui(ctx, d, esc, enter),
             Modal::Convert(d) => self.convert_ui(ctx, d, esc, enter),
             Modal::Message { title, text } => {
                 let mut close = esc || enter;
@@ -3139,6 +3224,9 @@ impl MonkeyCommanderApp {
             self.modal = modal;
         } else if let Modal::Find(fd) = modal {
             self.find = Some(fd);
+        } else if let Modal::Ultimate(d) = modal && d.has_live_screen() {
+            self.detached_ultimate = Some(d);
+            ctx.request_repaint();
         }
         if self.resume_find && matches!(self.modal, Modal::None) {
             self.resume_find = false;
@@ -3255,15 +3343,26 @@ impl MonkeyCommanderApp {
 
 impl eframe::App for MonkeyCommanderApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // egui-winit swallows Ctrl+V when the native clipboard has files but no
-        // text. Recover it from the native key state. Key-up also catches taps
-        // that were released before this frame, including on a Cyrillic layout.
-        let down = raw.focused && crate::clipboard::paste_down();
-        let typing = self.text_focus(ctx);
-        let allow = self.idle() && !typing;
-        dedupe_paste(&mut raw.events, down, typing, allow, &mut self.paste_latch, std::time::Instant::now());
-        if down || self.paste_latch.is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        if raw.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        let captured = match &mut self.modal {
+            Modal::Ultimate(dialog) if ctx.embed_viewports() => dialog.capture_keys(raw),
+            _ => false,
+        };
+        if captured {
+            self.paste_latch = None;
+        } else {
+            // egui-winit swallows Ctrl+V when the native clipboard has files but no
+            // text. Recover it from the native key state. Key-up also catches taps
+            // that were released before this frame, including on a Cyrillic layout.
+            let down = raw.focused && crate::clipboard::paste_down();
+            let typing = self.text_focus(ctx);
+            let allow = self.idle() && !typing;
+            dedupe_paste(&mut raw.events, down, typing, allow, &mut self.paste_latch, std::time::Instant::now());
+            if down || self.paste_latch.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            }
         }
         if std::mem::take(&mut self.release_pointer) {
             raw.events.push(egui::Event::PointerButton {
@@ -3287,8 +3386,15 @@ impl eframe::App for MonkeyCommanderApp {
         if close && !self.allow_close && self.settings.close_to_tray && !self.exit_requested && crate::tray::icon_shown() {
             // the window cross hides to the tray; F10 and «Выход» in the tray menu quit
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if let Modal::Ultimate(dialog) = &mut self.modal {
+                dialog.release_keyboard();
+            }
+            if let Some(dialog) = &mut self.detached_ultimate { dialog.release_keyboard(); }
             self.save_session();
             crate::tray::hide_window();
+        } else if close && matches!(&self.modal, Modal::CreateBlankD64(d) if d.busy()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.toast(tr!("Дождитесь завершения создания образа D64", "Wait for the D64 image to finish saving"), false);
         } else if close && matches!(&self.modal, Modal::Duplicates(d) if d.app_close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.toast(tr!("Дождитесь завершения операции с дубликатами перед выходом", "Wait for the duplicate operation to finish before exiting"), false);
@@ -3338,6 +3444,7 @@ impl eframe::App for MonkeyCommanderApp {
         self.sidebar(ui);
         self.central(ui);
         self.drag_and_drop(ctx);
+        self.detached_ultimate_ui(ctx);
         self.modal_ui(ctx);
         self.queue_ui(ctx);
         self.toast_ui(ctx);
@@ -3351,10 +3458,14 @@ impl eframe::App for MonkeyCommanderApp {
             self.run(a, ctx);
         }
         self.focus_policy(ctx);
+        self.update_window_title(ctx);
         self.save_session();
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(gl) = gl { ultimate::destroy_picture_shader(&self.ctx, gl); }
+        if let Modal::Ultimate(dialog) = &mut self.modal { dialog.shutdown_video(); }
+        if let Some(dialog) = &mut self.detached_ultimate { dialog.shutdown_video(); }
         self.save_session();
         crate::tray::set_icon(false);
     }
@@ -3366,8 +3477,8 @@ fn restorable(path: &std::path::Path) -> PathBuf {
     if path.as_os_str().is_empty() || path.to_string_lossy().starts_with(r"\\") || is_smb_server(path) {
         return path.to_path_buf();
     }
+    if remote::site_for(path).is_some() { return PathBuf::new(); }
     if monkey_commander_infra::archive::location(path).is_some() { return path.to_path_buf(); }
-    if is_remote(path) { return PathBuf::new(); }
     path.ancestors().find(|p| p.is_dir()).map(PathBuf::from).unwrap_or_default()
 }
 
@@ -3415,7 +3526,7 @@ impl Cols {
     }
 }
 
-fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>) -> PaneOut {
+fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) -> PaneOut {
     let mut out = PaneOut::default();
     let full = ui.max_rect();
     if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) {
@@ -3428,8 +3539,10 @@ fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &
 
     tab_strip(ui, side, active, idx, tabs_r, &mut out);
     let panel = side.panel_mut();
-    toolbar(ui, panel, idx, tool_r, &mut out);
-    table(ui, panel, active, idx, table_r, col_widths, layout, &mut out, file_icons);
+    let site = remote::site_for(&panel.path);
+    let ultimate = site.as_ref().and_then(|s| sessions.iter().find(|target| target.site == *s));
+    toolbar(ui, panel, idx, tool_r, ultimate, &mut out);
+    table(ui, panel, active, idx, table_r, col_widths, layout, &mut out, file_icons, sessions);
     out.zone.area = full;
     footer(ui, panel, foot_r);
     out
@@ -3541,7 +3654,7 @@ fn tab_strip(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, rect: Rect,
                 duplicate = Some(i);
                 ui.close();
             }
-            if let Some((site, _)) = monkey_commander_domain::remote::split(&path) {
+            if let Some(site) = remote::site_for(&path) {
                 menu_sep(ui);
                 let text = if is_device(&path) {
                     trf!("Отключить {}", "Disconnect {}", site.host)
@@ -3645,7 +3758,7 @@ fn tool_btn(ui: &Ui, rect: Rect, id: Id, g: Glyph, enabled: bool) -> Response {
     resp
 }
 
-fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut PaneOut) {
+fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, out: &mut PaneOut) {
     let cy = rect.center().y;
     let b = 34.0;
     let mut x = rect.left() + 10.0;
@@ -3665,7 +3778,15 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut Pan
     p.line_segment([pos2(x + 2.0, cy - 12.0), pos2(x + 2.0, cy + 12.0)], Stroke::new(1.0, BORDER()));
     x += 12.0;
 
-    let rr = Rect::from_min_size(pos2(rect.right() - 10.0 - b, cy - b / 2.0), vec2(b, b));
+    let mut right = rect.right() - 10.0;
+    if let Some(target) = ultimate {
+        let button = Rect::from_min_size(pos2(right - 66.0, cy - b / 2.0), vec2(66.0, b));
+        if let Some(cmd) = ultimate::pane_menu(ui, idx, button, target) {
+            out.actions.push(Action::UltimatePane(target.site.clone(), cmd));
+        }
+        right = button.left() - 8.0;
+    }
+    let rr = Rect::from_min_size(pos2(right - b, cy - b / 2.0), vec2(b, b));
     if tool_btn(ui, rr, Id::unique(("tool", idx, 9)), Glyph::Refresh, true).on_hover_text(tr!("Обновить (Ctrl+R)", "Refresh (Ctrl+R)")).clicked() {
         out.actions.push(Action::Refresh);
     }
@@ -3687,7 +3808,8 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, out: &mut Pan
         if r.lost_focus() {
             if ui.input(|i| i.key_pressed(Key::Enter)) {
                 let t = panel.editing_path.take().unwrap_or_default();
-                out.actions.push(Action::GoTo(PathBuf::from(t.trim())));
+                let path = if t.trim() == remote::shown(&panel.path) { panel.path.clone() } else { PathBuf::from(t.trim()) };
+                out.actions.push(Action::GoTo(path));
             } else {
                 panel.editing_path = None;
             }
@@ -3858,21 +3980,35 @@ fn menu_item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool, danger: boo
 /// Full-width compact menu row: icon, label, shortcut on the right,
 /// soft rounded highlight on hover. `danger` paints it red.
 fn menu_item_icon(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enabled: bool, danger: bool) -> Response {
+    let style = if danger { MenuRowStyle::Danger } else { MenuRowStyle::Normal };
+    menu_row(ui, icon, text, shortcut, enabled, style)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MenuRowStyle { Normal, Checked, Danger, Ultimate }
+
+fn menu_row(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enabled: bool, style: MenuRowStyle) -> Response {
+    let danger = style == MenuRowStyle::Danger;
+    let ultimate = style == MenuRowStyle::Ultimate;
+    let checked = style == MenuRowStyle::Checked;
     let font = regular(13.5);
     let key_font = regular(12.0);
-    let text_col = if !enabled { GRAY } else if danger { RED } else { TEXT() };
-    let key_col = if enabled { MUTED() } else { DISABLED() };
+    let text_col = if !enabled { GRAY } else if ultimate { Color32::WHITE } else if danger { RED } else { TEXT() };
+    let key_col = if ultimate { text_col } else if enabled { MUTED() } else { DISABLED() };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, text_col);
     let key_galley = ui.painter().layout_no_wrap(shortcut.to_owned(), key_font, key_col);
     let gap = if shortcut.is_empty() { 0.0 } else { 28.0 };
-    let want = MENU_TEXT_X + galley.size().x + gap + key_galley.size().x + MENU_PAD_R;
+    let check_width = if checked { 22.0 } else { 0.0 };
+    let want = MENU_TEXT_X + galley.size().x + gap + key_galley.size().x + check_width + MENU_PAD_R;
     let w = menu_row_width(ui, want);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, MENU_ROW_H), sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let t = ui.ctx().animate_bool_with_time(resp.id, enabled && resp.hovered(), 0.08);
-        if t > 0.0 {
+        if ultimate {
+            p.rect_filled(rect, 0.0, ultimate::button_fill(resp.hovered() || resp.has_focus()));
+        } else if t > 0.0 {
             let base = if danger { DANGER_SOFT() } else { BLUE_SOFT() };
             let fill = if resp.is_pointer_button_down_on() {
                 if danger { DANGER_PRESSED() } else { PRESSED() }
@@ -3881,14 +4017,19 @@ fn menu_item_icon(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, 
             };
             p.rect_filled(rect, rad(4.0), fill.gamma_multiply(t));
         }
-        let col = if enabled && resp.hovered() && !danger { BLUE() } else { text_col };
+        let col = if enabled && resp.hovered() && !danger && !ultimate { BLUE() } else { text_col };
         if let Some(g) = icon {
             let ic = Rect::from_center_size(pos2(rect.left() + MENU_ICON_X + 8.0, rect.center().y), vec2(16.0, 16.0));
-            let icol = if !enabled { GRAY } else if danger { RED } else if resp.hovered() { BLUE() } else { TEXT_SOFT() };
+            let icol = if danger || ultimate || !enabled { text_col } else if resp.hovered() { BLUE() } else { TEXT_SOFT() };
             icons::glyph(p, ic, g, icol);
         }
         let ty = rect.center().y - galley.size().y / 2.0;
         p.galley_with_override_text_color(pos2(rect.left() + MENU_TEXT_X, ty), galley, col);
+        if checked {
+            let right = rect.right() - MENU_PAD_R - key_galley.size().x - if shortcut.is_empty() { 0. } else { 6. };
+            let mark = Rect::from_center_size(pos2(right - 7., rect.center().y), vec2(14., 14.));
+            icons::glyph(p, mark, Glyph::Check, if enabled { BLUE() } else { DISABLED() });
+        }
         if !shortcut.is_empty() {
             let kx = rect.right() - MENU_PAD_R - key_galley.size().x;
             let ky = rect.center().y - key_galley.size().y / 2.0;
@@ -3920,6 +4061,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
         };
         item(ui, Glyph::FolderPlus, tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
         item(ui, Glyph::Document, tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
+        let ultimate_action = ultimate::context_items(ui, panel, None, &[]);
         if cfg!(windows) {
             item(ui, Glyph::Plus, tr!("Создать", "New"), "›", folder_actions, Action::CreateWindows);
         }
@@ -3970,6 +4112,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
             item(ui, Glyph::Windows, tr!("Показать меню Windows", "Show Windows menu"), "", folder_actions, Action::FolderWindowsMenu);
             item(ui, Glyph::Info, tr!("Свойства папки", "Folder properties"), "", folder_actions, Action::FolderProperties);
         }
+        out.actions.extend(ultimate_action);
     }
 }
 
@@ -4176,7 +4319,7 @@ fn sort_arrow(p: &egui::Painter, at: egui::Pos2, asc: bool) {
     p.add(egui::Shape::convex_polygon(vec![a, b, c], TEXT_SOFT(), Stroke::NONE));
 }
 
-fn table(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, file_icons: Option<&mut crate::file_icons::FileIcons>) {
+fn table(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) {
     let content_width = Cols::content_width(rect.width(), col_widths, layout);
     #[allow(deprecated)]
     ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -4186,13 +4329,13 @@ fn table(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, c
                 let (content, _) = ui.allocate_exact_size(vec2(content_width, ui.available_height()), Sense::hover());
                 #[allow(deprecated)]
                 ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(content), |ui| {
-                    table_content(ui, panel, active, idx, content, col_widths, layout, out, file_icons);
+                    table_content(ui, panel, active, idx, content, col_widths, layout, out, file_icons, sessions);
                 });
             });
     });
 }
 
-fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, mut file_icons: Option<&mut crate::file_icons::FileIcons>) {
+fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, mut file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) {
     let opening = ui.ctx().data(|d| d.get_temp::<OpenFeedback>(open_feedback_id()));
     let now = ui.input(|i| i.time);
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
@@ -4551,6 +4694,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                         }
                         // a long menu in a small window scrolls instead of being cut off
                         menu_scroll(ui, |ui| for (label, g, a) in items {
+                            let after_open = a == Action::Open && !browsing_shares;
                             if matches!(a, Action::Zip | Action::Delete | Action::MkDir | Action::Mark | Action::WindowsMenu)
                                 || (a == Action::Properties && !cfg!(windows)) {
                                 menu_sep(ui);
@@ -4561,6 +4705,9 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                             if r.clicked() {
                                 out.actions.push(a);
                                 ui.close();
+                            }
+                            if after_open {
+                                out.actions.extend(ultimate::context_items(ui, panel, Some(&e), sessions));
                             }
                         });
                     });
@@ -5190,7 +5337,118 @@ enum QueueOp {
 }
 
 fn is_zip(p: &std::path::Path) -> bool {
-    p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file()
+}
+
+/// The entry type distinguishes a real FTP folder named `games.d64` from an image.
+fn browsable_path(entry: &monkey_commander_domain::Entry) -> Option<PathBuf> {
+    if entry.is_dir {
+        return Some(entry.path.clone());
+    }
+    match entry.ext.as_str() {
+        "d64" if is_remote(&entry.path) => monkey_commander_domain::remote::d64_view(&entry.path),
+        "d64" => Some(entry.path.clone()),
+        "zip" if is_zip(&entry.path) => Some(entry.path.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn enter_on_an_ftp_disk_uses_its_image_view_and_preserves_ftp_folders() {
+    use monkey_commander_domain::{Entry, entry::Meta, remote::d64_view};
+    let path = PathBuf::from("ftp://anonymous@ultimate/usb0/demo.D64");
+    let item = |is_dir| Entry::item("demo.D64".into(), "demo.D64", path.clone(), Meta { is_dir, ..Default::default() });
+    let view = browsable_path(&item(false)).unwrap();
+    assert_eq!(Some(view.clone()), d64_view(&path));
+    assert_eq!(remote::site_for(&view), remote::site_for(&path));
+    assert_eq!(remote::shown(&view), remote::shown(&path));
+    let crumbs = remote::crumbs(&view).unwrap();
+    assert_eq!(crumbs.last().unwrap().1, view);
+    assert_eq!(crumbs[1].1, PathBuf::from("ftp://anonymous@ultimate/usb0"));
+    assert_eq!(browsable_path(&item(true)), Some(path));
+}
+
+/// The editable field shows the physical FTP URL. Keep the image view when it is accepted.
+fn selected_disk_destination<'a>(selected: Option<&'a Path>, entered: &str) -> Option<&'a Path> {
+    selected.filter(|image| remote::shown(image) == entered.trim())
+}
+
+/// Start with the pane's sort order. Every mark must be a disk file on this FTP site.
+fn selected_disk_set(folder: &Path, entries: &[monkey_commander_domain::Entry], marked: &HashSet<PathBuf>) -> Option<Vec<PathBuf>> {
+    use monkey_commander_domain::remote::{Protocol, split};
+    use monkey_commander_infra::ultimate::is_disk_set_image;
+    if marked.len() < 2 { return None; }
+    let (site, _) = split(folder)?;
+    if site.protocol != Protocol::Ftp { return None; }
+    let mut images = Vec::with_capacity(marked.len());
+    for entry in entries.iter().filter(|entry| marked.contains(&entry.path)) {
+        let (source, image) = split(&entry.path)?;
+        if entry.is_dir || entry.is_parent || entry.is_drive || source != site || !is_disk_set_image(&image) {
+            return None;
+        }
+        images.push(entry.path.clone());
+    }
+    (images.len() == marked.len()).then_some(images)
+}
+
+#[test]
+fn disk_set_uses_pane_order_and_requires_two_disk_files_on_one_ftp_site() {
+    use monkey_commander_domain::{Entry, entry::Meta};
+    let folder = Path::new("ftp://anonymous@ultimate/SD");
+    let entry = |name: &str, is_dir| {
+        let path = monkey_commander_domain::remote::join(folder, name).unwrap();
+        Entry::item(name.to_owned(), name, path, Meta { is_dir, ..Default::default() })
+    };
+    let mut files = vec![entry("B.D64", false), entry("A.g64", false), entry("folder.d64", true), entry("demo.prg", false)];
+    let mut marks = HashSet::from([files[1].path.clone()]);
+    assert!(selected_disk_set(folder, &files, &marks).is_none());
+    marks.insert(files[0].path.clone());
+    assert_eq!(selected_disk_set(folder, &files, &marks), Some(vec![files[0].path.clone(), files[1].path.clone()]));
+    for other in [&files[2].path, &files[3].path] {
+        let mut mixed = marks.clone();
+        mixed.insert(other.clone());
+        assert!(selected_disk_set(folder, &files, &mixed).is_none());
+    }
+    assert!(selected_disk_set(Path::new("C:/"), &files, &marks).is_none());
+    marks.remove(&files[0].path);
+    files[0].path = "ftp://anonymous@other/SD/B.D64".into();
+    marks.insert(files[0].path.clone());
+    assert!(selected_disk_set(folder, &files, &marks).is_none());
+}
+
+/// A missing image must produce an import error, even if it disappears while its pane is open.
+/// Otherwise the ordinary single-file copy would create a .d64 containing only the PRG bytes.
+fn d64_import_target(path: &Path, allow_missing: bool) -> bool {
+    if monkey_commander_domain::remote::is_d64_view(path) {
+        return monkey_commander_domain::remote::d64_parts(path).is_some_and(|(_, member)| member.as_os_str().is_empty());
+    }
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("d64")) || is_remote(path) { return false; }
+    monkey_commander_infra::archive::is_d64_destination(path) || (allow_missing
+        && path.try_exists().is_ok_and(|exists| !exists)
+        && monkey_commander_infra::archive::location(path).is_none())
+}
+
+#[test]
+fn ftp_import_keeps_the_open_image_view_when_the_displayed_url_is_accepted() {
+    let physical = Path::new("ftp://anonymous@ultimate/SD/spare.d64");
+    let view = monkey_commander_domain::remote::d64_view(physical).unwrap();
+    assert!(d64_import_target(&view, false));
+    assert!(!d64_import_target(&view.join("member.seq"), true));
+    assert!(!d64_import_target(physical, true));
+    assert_eq!(selected_disk_destination(Some(&view), &remote::shown(physical)), Some(view.as_path()));
+    assert_eq!(selected_disk_destination(Some(&view), "ftp://anonymous@ultimate/SD"), None);
+    assert_eq!(selected_disk_destination(None, &remote::shown(physical)), None);
+}
+
+#[test]
+fn a_missing_d64_keeps_import_intent_but_a_directory_remains_a_copy_target() {
+    let path = std::env::temp_dir().join(format!("monkey-commander-import-pane-{}.d64", std::process::id()));
+    assert!(d64_import_target(&path, true));
+    assert!(!d64_import_target(&path, false));
+    fs::create_dir(&path).unwrap();
+    assert!(!d64_import_target(&path, true));
+    fs::remove_dir(path).unwrap();
+    assert!(!d64_import_target(Path::new("ftp://user@host/disk.d64"), true));
 }
 
 fn file_stem_of(p: &std::path::Path) -> String {
@@ -5488,7 +5746,8 @@ fn dialog_with<R>(
                     }
                     icons::glyph(ui.painter(), r.shrink(8.0), Glyph::Close, if resp.hovered() { TEXT() } else { TEXT_SOFT() });
                     if resp.clicked() {
-                        ctx.data_mut(|d| d.insert_temp(Id::unique(DIALOG_CLOSE), true));
+                        let close_id = Id::unique((DIALOG_CLOSE, ctx.viewport_id()));
+                        ctx.data_mut(|d| d.insert_temp(close_id, true));
                         ctx.request_repaint();
                     }
                     out
@@ -5502,7 +5761,8 @@ const DIALOG_CLOSE: &str = "dialog-close-requested";
 
 /// True once after the user clicked a dialog's close button; it then behaves like Esc.
 fn take_dialog_close(ctx: &egui::Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(Id::unique(DIALOG_CLOSE))).unwrap_or(false)
+    let close_id = Id::unique((DIALOG_CLOSE, ctx.viewport_id()));
+    ctx.data_mut(|d| d.remove_temp::<bool>(close_id)).unwrap_or(false)
 }
 
 // ───────────────────────────── viewer / editor loading ─────────────────────────────
@@ -5540,6 +5800,38 @@ fn load_editor(path: PathBuf) -> Modal {
         }
         Err(e) => Modal::Message { title: tr!("Не удалось открыть файл", "Failed to open the file").into(), text: e.to_string() },
     }
+}
+
+#[cfg(test)]
+#[test]
+fn window_title_follows_the_active_pane_and_tab() {
+    let ctx = egui::Context::default();
+    let local = std::env::current_dir().unwrap();
+    let mut settings = Settings::default();
+    settings.restore_session = false;
+    let mut app = MonkeyCommanderApp::with_settings(
+        &eframe::CreationContext::_new_kittest(ctx.clone()), Some(local.clone()), settings,
+    );
+    let title = |app: &mut MonkeyCommanderApp| {
+        let mut out = ctx.run_ui(Default::default(), |_| app.update_window_title(&ctx));
+        out.textures_delta.clear();
+        out.viewport_output[&egui::ViewportId::ROOT].commands.iter().find_map(|cmd| match cmd {
+            egui::ViewportCommand::Title(s) => Some(s.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(title(&mut app), Some(format!("Monkey Commander — {}", local.display())));
+    assert_eq!(title(&mut app), None);
+    app.sides[1].panel_mut().path = PathBuf::from("d64+ftp://anonymous@ultimate/SD/Game.d64");
+    app.run(Action::SwitchPanel, &ctx);
+    assert_eq!(title(&mut app).as_deref(), Some("Monkey Commander — ftp://anonymous@ultimate/SD/Game.d64"));
+    app.open_in_new_tab(PathBuf::new());
+    assert_eq!(title(&mut app), Some(format!("Monkey Commander — {}", tr!("Этот компьютер", "This PC"))));
+    app.sides[1].cur = 0;
+    assert_eq!(title(&mut app).as_deref(), Some("Monkey Commander — ftp://anonymous@ultimate/SD/Game.d64"));
+    app.run(Action::SwitchPanel, &ctx);
+    app.ap().path = PathBuf::from("src");
+    assert_eq!(title(&mut app), Some(format!("Monkey Commander — {}", local.join("src").display())));
 }
 
 #[cfg(test)]
@@ -5898,7 +6190,7 @@ mod column_tests {
                     #[allow(deprecated)]
                     ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(viewport), |ui| {
                         let mut out = PaneOut::default();
-                        table(ui, &mut panel, true, 0, viewport, &mut widths, &mut layout, &mut out, None);
+                        table(ui, &mut panel, true, 0, viewport, &mut widths, &mut layout, &mut out, None, &[]);
                         assert!(ui.min_rect().height() <= viewport.height() + 1.0,
                             "ui {:?}, viewport {:?}", ui.min_rect(), viewport);
                         assert!(panel.view_height <= viewport.height() - HEAD_H);

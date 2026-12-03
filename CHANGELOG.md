@@ -6,8 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Restored visible tracks and filled ranges for the Live screen brightness, contrast, and saturation sliders. Live screen menu commands now have icons, with separate checkmarks for active settings.
+- Fixed delayed lockups after freezing or reloading PAL OneLoad64 Wizball. Capture mutes the SID while the game is paused. **Run Cart** also repairs the boot code of older local Monkey Commander Wizball checkpoints during upload.
+
 ### Added
 
+- Linked a third-party notices page from the website footer, with credits and license texts for the upstream file manager, libraries, and bundled fonts.
+- Added a website for commander.monkeytactics.com with Windows downloads, a feature tour, and C64 Ultimate setup instructions.
+- The main window title shows the active tab’s full folder path and follows navigation and pane switches. At the drive list it shows **This PC**.
+- The Cyberpunk keyboard has an aligned function-key column and a purple **MENU** button beside the space bar that presses the Ultimate’s menu button. The frame choices are now **Cyberpunk** and **No frame**. Existing 1084S selections switch to Cyberpunk.
+- **F11** switches Live screen to an edge-to-edge view of the active C64 picture. Press it again to restore the previous frame and menus. Command feedback and stream messages now appear in a bottom status bar.
+- **Live screen → Picture → Hide C64 border** enlarges the 320 × 200 active display in PAL and NTSC. The viewer remembers the setting with either monitor frame or with **No frame**.
+- Live screen captures the PC keyboard automatically when its window gains focus. **Esc** releases it until you switch back to the viewer or enable **Keyboard → C64 keyboard**.
+- The Cyberpunk Live screen now has a matching gunmetal keyboard case and illuminated key legends. The keys use the same C64 layout and PETSCII controls as the classic keyboard.
+- Added a **Cyberpunk** monitor frame to **Live screen → Picture**, alongside **Commodore 1084S** and **No frame**. The new frame includes the clickable keyboard and works with the existing picture effects.
+- Live screen now uses the main window’s menu bar above the picture. **Stream**, **Picture**, **Keyboard**, and **C64** contain the playback, display, input, and machine controls.
+- **Live screen → PETSCII** sends C64 graphics characters from a clickable palette. Selecting Shift or Commodore on the pictured keyboard reveals the corresponding graphic on each key.
+- **F3** opens a read-only directory for D64, D71 and D81 disk images in local folders and the Ultimate FTP pane. Disk labels and filenames display PETSCII graphics using an embedded monospace font.
+- Press **F3** on a Commodore CRT file to inspect its cartridge header, hardware type and CHIP bank layout, including files in the Ultimate FTP pane.
+- FTP and FTPS panes reuse recent directory listings when navigating back or between panes. Opening a listed folder skips the parent lookup, Refresh reads the server, and file changes invalidate affected listings.
+- **Freeze to CRT…** in the connected C64 menu captures the running OneLoad64 version of Wizball into a standalone Magic Desk cartridge. Use **Run Cart** to resume the saved game.
+- **Play SID** starts a tune directly from the connected Ultimate FTP pane. The C64 menu has icons for previous and next subtune, pause/resume, fast forward, and stop above **Information**. Controls are disabled until the connected device accepts a SID launch.
+- Right-click a `.crt` file and choose **Run Cart** to start it on a connected C64 Ultimate from its FTP pane, a local folder, or an SMB share.
+- Click the pictured keyboard in Live View to type on the C64. Click Shift, CTRL, or Commodore before the key to modify, or toggle Shift Lock for repeated shifted keys.
+- Live View now frames the C64 picture in the updated Commodore 1084S artwork with a matching keyboard centered beneath it. Both images scale with the window and can be turned off together in **Picture controls**.
+- Connected Ultimate FTP panes now have a C64 dropdown beside Refresh. Open Live View, press the Ultimate menu button, reset, reboot, power off, or choose Information to open the existing device window.
+- The file panes stay available while **Live screen** is open. You can browse and copy files over FTP or reopen the C64 Ultimate controls while the picture and sound continue.
+- Added **Picture controls** to **Live screen** with independent **Sharp bilinear** and **CRT shader** switches, plus brightness, contrast, and saturation. The viewer remembers the settings. **Reset picture** restores the original sharp image.
+- **Live screen** opens in a separate, resizable window. Drag an edge or maximize the window to enlarge the C64 picture. The viewer keeps the PAL or NTSC proportions and leaves room for its controls.
+- Added **Press menu button**, **Reset C64**, **Reboot C64**, and **Power off C64** to **Live screen**. Removed the **Back** button. The viewer’s **X** closes the preview, and **Stop stream** stops the picture and sound while leaving the viewer open.
+- Added keyboard control to **Live screen**. You can type BASIC commands, edit with the cursor keys, and send C64 function keys while watching the preview. **Esc** returns the keyboard to Monkey Commander.
+- **Live screen** now plays the Ultimate’s stereo sound through the PC’s default audio output. **Mute** silences the preview while the picture continues. The README includes Windows Firewall setup for both streams.
+- **Live screen** in **Tools → C64 Ultimate…** displays the Ultimate’s PAL or NTSC video directly in Monkey Commander over Ethernet. Opening the viewer starts the stream. Stopping the preview or leaving the viewer stops it on the device.
+- Added **Power off C64** and **Press menu button** to **Tools → C64 Ultimate…**. Power-off asks for confirmation. The menu button toggles the Ultimate menu on the C64.
+- **File → Create blank D64…** creates a standard 35-track image in a local folder or the Ultimate’s FTP pane. Choose the filename, disk label, and two-character ID. The new image starts with 664 blocks free and is selected in the pane.
+- Create an ordered disk set from images marked in an Ultimate FTP pane. **Previous disk** and **Next disk** in **Tools → C64 Ultimate…** switch the selected drive’s read-only image while the C64 program keeps running. The dialog checks the mounted image before switching and confirms the new disk position with the Ultimate.
+- **Tools → C64 Ultimate…** now shows the software IEC drive, its partitions and last DOS status, printer emulation, and the configured cartridge. Expand **Device details** for the firmware version, FPGA version, C64 core version, firmware build, and REST API version.
+- Added **Reset C64** and **Reboot C64** to **Tools → C64 Ultimate…**. Reset keeps the active cartridge configuration. Reboot reloads the saved cartridge configuration before restarting the C64.
+- F5 adds PRG and SEQ files to an unmounted D64 in the Ultimate’s FTP pane. Monkey Commander checks the device’s mounted disks and verifies the updated image before discarding the backup.
+- Enter opens a D64 directly in a connected Ultimate FTP pane. F5 extracts selected files and Backspace returns to the image in its server folder. The same controls work on FTPS connections.
+- F5 copies PRG and SEQ files from the opposite pane into a local D64 with the Ultimate offline. The copy dialog supports adding multiple files and replacing matching disk entries.
+- Enter opens a D64 disk image as a folder. F5 extracts the selected Commodore files with their original bytes, including PRG load addresses, without connecting to an Ultimate.
+- Quick View (`Ctrl+Q`) reads Commodore 64 D64 disk directories directly from the image. Browse filenames, file types, and block counts in the opposite pane, even with the Ultimate switched off.
+- Added C64 Ultimate connections to the Servers dialog. Run PRG and CRT files, play SID tunes, and mount disk images from Windows, SMB shares, or Ultimate storage. The device dialog shows drive status and supports ejection. Images stored on the Ultimate can be mounted read-write to retain saves.
 - Integrated upstream 0.4.1 themes and settings transfer. Monkey Commander’s duplicate finder uses the selected accent, and settings exports include the duplicate folder name and saved SMB profiles. [Upstream 0.4.1](https://github.com/Natterum/quokka-file-manager/commit/9e6699fb3002de288a99572b8801c40fcc45e9da)
 - Added DupeHarbor's duplicate photo and video finder under **Tools → Find duplicate photos and videos**. Scan a local folder or SMB share, compare exact matches, choose the copy to keep, and review a batch before archiving or recycling extras. The tool can restore the last archived batch for that folder.
 - JPEG and PNG batch exports can keep the source photo's EXIF data, including the date taken and GPS location when present. Enable **Keep original EXIF (date taken and GPS location)** in the converter (Ctrl+Shift+E).
@@ -18,6 +61,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Help → About Monkey Commander** now describes live C64 Ultimate control and summarizes the main additions since the Quokka File Manager 0.4.0 fork.
+- Redesigned **Help → About Monkey Commander** with an illustrated folder cover and a scrollable release-notes panel. The cover becomes a compact header in smaller windows.
+- Fixed SID transport for tunes that ignore keyboard input. Pause/resume uses the Ultimate freezer in Freeze interface mode, and **Stop SID (reset C64)** performs a soft reset even while paused.
+- File-pane right-click menus group the available C64 Ultimate commands between two dividers, using the same dark blue background and white lettering as the C64 button beside Refresh.
+- Live View automatically reconnects audio after a packet timeout or playback failure. **Restart audio** reopens the current default output while the picture keeps playing and preserves the mute setting.
 - Settings saves now keep a backup and preserve connection changes made by other open windows. Reopening **Find files** (`Alt+F7`) uses the active pane for the next search and keeps earlier results available.
 - The duplicate finder now archives extra copies in `Duplicates` by default. **Settings → Search → Duplicate media** lets you choose another folder name. You can resize the review window, and its action controls stay visible while you scroll through matches.
 - Fixed a Windows filename handling issue that could change the end of a filename when archiving or restoring a duplicate.

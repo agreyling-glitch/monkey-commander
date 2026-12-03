@@ -9,6 +9,7 @@ pub mod kind;
 pub mod lang;
 pub mod ops;
 pub mod paths;
+pub mod petscii;
 pub mod remote;
 pub mod rename;
 pub mod selection;

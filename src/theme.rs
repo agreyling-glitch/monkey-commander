@@ -415,6 +415,10 @@ pub fn mono(size: f32) -> FontId {
     FontId::monospace(size)
 }
 
+pub fn disk_mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("disk-mono".into()))
+}
+
 /// Key of the embedded default font.
 pub const DEFAULT_FONT: &str = "montserrat";
 
@@ -522,6 +526,14 @@ fn setup_fonts(ctx: &egui::Context, font: &str) {
         fonts.font_data.insert("ui-mono".into(), std::sync::Arc::new(FontData::from_owned(data)));
         fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "ui-mono".into());
     }
+    // Static Cascadia Mono subset with the full printable uppercase/graphics
+    // PETSCII repertoire, including the two half-shaded block glyphs.
+    fonts.font_data.insert("disk-mono".into(), std::sync::Arc::new(FontData::from_static(
+        include_bytes!("../assets/fonts/CommanderDiskMono.ttf"),
+    )));
+    let mut disk_family = fonts.families[&FontFamily::Monospace].clone();
+    disk_family.insert(0, "disk-mono".into());
+    fonts.families.insert(FontFamily::Name("disk-mono".into()), disk_family);
     ctx.set_fonts(fonts);
 }
 

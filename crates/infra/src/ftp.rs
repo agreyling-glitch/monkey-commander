@@ -17,6 +17,10 @@ use suppaftp::list::{File as ListItem, ListParser};
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, ImplFtpStream, NativeTlsConnector, NativeTlsFtpStream, Status, TlsStream, TransferStream};
 
+mod listing_cache;
+use listing_cache::ListingCache;
+use monkey_commander_domain::Entry;
+
 type Stream = NativeTlsFtpStream;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -24,8 +28,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 struct Conn {
     site: Site,
     login: Login,
+    ultimate: Mutex<Option<Arc<crate::ultimate::UltimateClient>>>,
     /// The control connection for listings and commands; `None` after it broke.
     control: Mutex<Option<Stream>>,
+    listings: Mutex<ListingCache>,
     /// The server understands MLSD/MLST (exact, machine-readable listings).
     mlsd: bool,
 }
@@ -76,7 +82,7 @@ pub fn connect(site: &Site, login: Login) -> Result<PathBuf, ConnectError> {
     let mut ftp = open_stream(site, &login)?;
     let home = ftp.pwd().unwrap_or_else(|_| "/".into());
     let mlsd = ftp.feat().map(|f| f.contains_key("MLST")).unwrap_or(false);
-    let conn = Conn { site: site.clone(), login, control: Mutex::new(Some(ftp)), mlsd };
+    let conn = Conn { site: site.clone(), login, ultimate: Mutex::new(None), control: Mutex::new(Some(ftp)), listings: Mutex::default(), mlsd };
     registry().lock().unwrap().insert(site.clone(), Arc::new(conn));
     Ok(site.path(if home.starts_with('/') { &home } else { "/" }))
 }
@@ -92,6 +98,26 @@ pub fn disconnect(site: &Site) {
 
 pub fn is_connected(site: &Site) -> bool {
     registry().lock().unwrap().contains_key(site)
+}
+
+/// Give this authenticated FTP connection its explicitly selected Ultimate control endpoint.
+pub fn register_ultimate(site: &Site, client: crate::ultimate::UltimateClient) -> io::Result<Arc<crate::ultimate::UltimateClient>> {
+    if site.protocol != Protocol::Ftp { return Err(io::ErrorKind::InvalidInput.into()); }
+    let client = Arc::new(client);
+    *session(site)?.ultimate.lock().unwrap() = Some(Arc::clone(&client));
+    Ok(client)
+}
+
+pub fn unregister_ultimate(site: &Site) {
+    if let Ok(conn) = session(site) { *conn.ultimate.lock().unwrap() = None; }
+}
+
+pub fn is_ultimate(site: &Site) -> bool {
+    ultimate_client(site).is_some()
+}
+
+pub(crate) fn ultimate_client(site: &Site) -> Option<Arc<crate::ultimate::UltimateClient>> {
+    session(site).ok()?.ultimate.lock().unwrap().clone()
 }
 
 fn to_io(e: FtpError) -> io::Error {
@@ -117,6 +143,29 @@ fn broken(e: &FtpError) -> bool {
 }
 
 impl Conn {
+    fn invalidate_listing(self: &Arc<Self>, path: &str) {
+        self.listings.lock().unwrap().invalidate(path);
+        // A transfer can finish after its pane disconnected and logged back in.
+        let active = registry().lock().unwrap().get(&self.site).cloned();
+        if let Some(active) = active && !Arc::ptr_eq(self, &active) {
+            active.listings.lock().unwrap().invalidate(path);
+        }
+    }
+
+    /// Do not replay an ambiguous mutation after losing its reply. The D64
+    /// transaction reconciles the staging and backup names before recovering.
+    fn once<R>(&self, f: impl FnOnce(&mut Stream) -> Result<R, FtpError>) -> io::Result<R> {
+        let mut control = self.control.lock().unwrap();
+        if control.is_none() {
+            *control = Some(open_stream(&self.site, &self.login).map_err(|e| io::Error::other(e.to_string()))?);
+        }
+        let result = f(control.as_mut().unwrap());
+        if result.as_ref().is_err_and(|e| broken(e)) {
+            *control = None;
+            self.listings.lock().unwrap().clear();
+        }
+        result.map_err(to_io)
+    }
     /// Run `f` on the control connection, reconnecting once if it broke.
     fn with<R>(&self, mut f: impl FnMut(&mut Stream) -> Result<R, FtpError>) -> io::Result<R> {
         let mut guard = self.control.lock().unwrap();
@@ -126,7 +175,11 @@ impl Conn {
             }
             match f(guard.as_mut().expect("just connected")) {
                 Ok(v) => return Ok(v),
-                Err(e) if attempt == 0 && broken(&e) => *guard = None,
+                Err(e) if broken(&e) => {
+                    *guard = None;
+                    self.listings.lock().unwrap().clear();
+                    if attempt == 1 { return Err(to_io(e)); }
+                }
                 Err(e) => return Err(to_io(e)),
             }
         }
@@ -174,6 +227,63 @@ impl Remote {
         Remote { conn: self.conn.clone(), site: self.site.clone(), path: child(&self.path, name) }
     }
 
+    pub(crate) fn parent(&self) -> Remote {
+        Remote { conn: Arc::clone(&self.conn), site: self.site.clone(), path: parent_and_name(&self.path).0 }
+    }
+
+    /// A replaced login can have a different root even for the same FTP URL.
+    pub(crate) fn current_ultimate(&self) -> Option<Arc<crate::ultimate::UltimateClient>> {
+        let active = registry().lock().unwrap();
+        if !Arc::ptr_eq(active.get(&self.site)?, &self.conn) { return None; }
+        self.conn.ultimate.lock().unwrap().clone()
+    }
+
+    /// Reliable absence for transactions: a listing failure cannot mean a name is free.
+    pub(crate) fn entry(&self) -> io::Result<Option<Stat>> {
+        let (dir, name) = parent_and_name(&self.path);
+        let mut entries = self.raw_list(&dir)?.into_iter().filter(|(n, _)| n.eq_ignore_ascii_case(&name));
+        let first = entries.next().map(|(_, s)| s);
+        if entries.next().is_some() { return Err(io::Error::other("Ambiguous FTP filename")); }
+        Ok(first)
+    }
+
+    fn changed<R>(&self, result: io::Result<R>) -> io::Result<R> {
+        // A lost server reply can still mean the mutation happened.
+        self.conn.invalidate_listing(&self.path);
+        result
+    }
+
+    pub(crate) fn reserve_dir(&self) -> io::Result<()> { self.changed(self.conn.once(|ftp| ftp.mkdir(&self.path))) }
+    pub(crate) fn release_dir(&self) -> io::Result<()> { self.changed(self.conn.once(|ftp| ftp.rmdir(&self.path))) }
+    pub(crate) fn unlink_once(&self) -> io::Result<()> { self.changed(self.conn.once(|ftp| ftp.rm(&self.path))) }
+    pub(crate) fn rename_once(&self, to: &Remote) -> io::Result<()> {
+        let result = self.conn.once(|ftp| ftp.rename(&self.path, &to.path));
+        self.conn.invalidate_listing(&self.path);
+        to.changed(result)
+    }
+
+    pub(crate) fn has_panel_listing(&self) -> bool {
+        self.conn.listings.lock().unwrap().get(&self.path).is_some()
+    }
+
+    pub(crate) fn panel_listing(
+        &self, refresh: bool, cancel: &AtomicBool, fetch: impl FnOnce() -> io::Result<Vec<Entry>>,
+    ) -> io::Result<Vec<Entry>> {
+        let ticket = {
+            let mut cache = self.conn.listings.lock().unwrap();
+            if !refresh && let Some(rows) = cache.get(&self.path) {
+                drop(cache);
+                return Ok(rows.as_ref().clone());
+            }
+            cache.begin(&self.path)
+        };
+        let rows = fetch()?;
+        if cancel.load(Ordering::Relaxed) { return Err(io::ErrorKind::Interrupted.into()); }
+        let rows = Arc::new(rows);
+        self.conn.listings.lock().unwrap().finish(ticket, Arc::clone(&rows));
+        Ok(Arc::unwrap_or_clone(rows))
+    }
+
     /// Raw listing of `dir`: MLSD when the server has it, LIST otherwise.
     fn raw_list(&self, dir: &str) -> io::Result<Vec<(String, Stat)>> {
         let mlsd = self.conn.mlsd;
@@ -184,8 +294,10 @@ impl Remote {
             let Ok(item) = parsed else { continue };
             // MLSD also reports the folder itself and its parent
             let name = item.name().rsplit('/').next().unwrap_or("").to_string();
-            let lower = line.to_ascii_lowercase();
-            let self_or_parent = mlsd && (lower.contains("type=cdir") || lower.contains("type=pdir"));
+            let self_or_parent = mlsd && {
+                let lower = line.to_ascii_lowercase();
+                lower.contains("type=cdir") || lower.contains("type=pdir")
+            };
             if name.is_empty() || name == "." || name == ".." || self_or_parent {
                 continue;
             }
@@ -245,19 +357,21 @@ impl Remote {
     }
 
     pub fn mkdir(&self) -> io::Result<()> {
-        self.conn.with(|ftp| ftp.mkdir(&self.path))
+        self.changed(self.conn.with(|ftp| ftp.mkdir(&self.path)))
     }
 
     pub fn remove_file(&self) -> io::Result<()> {
-        self.conn.with(|ftp| ftp.rm(&self.path))
+        self.changed(self.conn.with(|ftp| ftp.rm(&self.path)))
     }
 
     pub fn remove_dir(&self) -> io::Result<()> {
-        self.conn.with(|ftp| ftp.rmdir(&self.path))
+        self.changed(self.conn.with(|ftp| ftp.rmdir(&self.path)))
     }
 
     pub fn rename(&self, to: &Remote) -> io::Result<()> {
-        self.conn.with(|ftp| ftp.rename(&self.path, &to.path))
+        let result = self.conn.with(|ftp| ftp.rename(&self.path, &to.path));
+        self.conn.invalidate_listing(&self.path);
+        to.changed(result)
     }
 
     pub fn create_new(&self) -> io::Result<()> {
@@ -274,13 +388,13 @@ impl Remote {
     pub fn reader(&self) -> io::Result<Box<dyn Read + Send>> {
         let mut ftp = self.transfer_conn()?;
         let data = ftp.retr_as_stream(&self.path).map_err(to_io)?;
-        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp) }))
+        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp), upload: None }))
     }
 
     pub fn writer(&self) -> io::Result<Box<dyn RemoteWriter>> {
         let mut ftp = self.transfer_conn()?;
-        let data = ftp.put_with_stream(&self.path).map_err(to_io)?;
-        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp) }))
+        let data = self.changed(ftp.put_with_stream(&self.path).map_err(to_io))?;
+        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp), upload: Some((self.conn.clone(), self.path.clone())) }))
     }
 }
 
@@ -288,6 +402,7 @@ impl Remote {
 struct FtpFile<T: TlsStream> {
     data: Option<TransferStream<T>>,
     ftp: Option<ImplFtpStream<T>>,
+    upload: Option<(Arc<Conn>, String)>,
 }
 
 impl<T: TlsStream + Send + 'static> Read for FtpFile<T> {
@@ -326,6 +441,9 @@ impl<T: TlsStream> Drop for FtpFile<T> {
         if let Some(mut ftp) = self.ftp.take() {
             let _ = ftp.quit();
         }
+        if let Some((conn, path)) = &self.upload {
+            conn.invalidate_listing(path);
+        }
     }
 }
 
@@ -334,6 +452,67 @@ mod tests {
     use crate::net::{check_dir, read_dir, stat, tree_size};
     use std::fs;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn panes_reuse_listings_and_refresh_after_changes() {
+        use crate::net::{self, resolve};
+        use monkey_commander_core::{panel::Panel, Waker};
+        use std::io::Write;
+
+        let (disk, site) = crate::ftp_test_server::served("pane-cache");
+        let home = site.path("/home");
+        fs::create_dir(disk.join("home/child")).unwrap();
+        let services = crate::services(Waker::noop());
+        let mut pane = Panel::new(home.clone(), false, services.clone());
+        pane.wait_loaded();
+        fs::write(disk.join("home/external"), b"external").unwrap();
+        pane.select_name("child");
+        pane.navigate(pane.current().unwrap().path.clone()).unwrap();
+        pane.wait_loaded();
+        pane.go_back().unwrap();
+        pane.wait_loaded();
+        assert_eq!(pane.current().unwrap().name, "child");
+        assert!(!pane.all.iter().any(|e| e.name == "external"));
+        let mut second = Panel::new(home.clone(), false, services);
+        second.wait_loaded();
+        assert!(!second.all.iter().any(|e| e.name == "external"));
+        pane.reload();
+        pane.wait_loaded();
+        assert!(pane.all.iter().any(|e| e.name == "external"));
+
+        let cancel = AtomicBool::new(false);
+        let rows = |dir| net::read_panel_dir(dir, &cancel, false).unwrap();
+        let src = resolve(&site.path("/home/upload")).unwrap();
+        let mut writer = src.writer().unwrap();
+        writer.write_all(b"copy").unwrap();
+        let _ = rows(&home); // an observation during upload must expire at close
+        writer.finish().unwrap();
+        assert!(rows(&home).iter().any(|e| e.name == "upload" && e.size == 4));
+        let dest = resolve(&site.path("/home/child/moved")).unwrap();
+        src.rename(&dest).unwrap();
+        assert!(!rows(&home).iter().any(|e| e.name == "upload"));
+        let child = site.path("/home/child");
+        assert!(rows(&child).iter().any(|e| e.name == "moved"));
+        dest.remove_file().unwrap();
+        assert!(rows(&child).is_empty());
+        resolve(&child).unwrap().remove_dir().unwrap();
+        assert!(!rows(&home).iter().any(|e| e.name == "child"));
+
+        // Complete an old session's outstanding transfer after reconnecting.
+        let mut writer = src.writer().unwrap();
+        writer.write_all(b"reconnected").unwrap();
+        net::connect(&site, net::Login { password: Some("pw".into()), ..Default::default() }, None).unwrap();
+        let active = super::Remote::open(site.clone(), "/home".into()).unwrap();
+        assert!(!active.has_panel_listing());
+        let _ = rows(&home);
+        assert!(active.has_panel_listing());
+        writer.finish().unwrap();
+        assert!(!active.has_panel_listing());
+        assert!(rows(&home).iter().any(|e| e.name == "upload" && e.size == 11));
+        net::disconnect(&site);
+        assert!(net::read_panel_dir(&home, &cancel, false).is_err());
+        let _ = fs::remove_dir_all(disk);
+    }
 
     #[test]
     fn browse_and_stat() {

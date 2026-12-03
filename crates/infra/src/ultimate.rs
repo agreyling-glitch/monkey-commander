@@ -1,0 +1,596 @@
+//! Blocking client for the Ultimate firmware's documented HTTP API.
+//! <https://1541u-documentation.readthedocs.io/en/latest/api/api_calls.html>
+
+pub mod audio;
+mod disk_set;
+mod freeze;
+pub mod keyboard;
+pub mod live;
+mod mounted;
+mod playback;
+mod stream_socket;
+pub mod video;
+pub use disk_set::is_disk_set_image;
+
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use std::net::Ipv6Addr;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use ureq::http::{HeaderValue, Response};
+use ureq::{Agent, Body, RequestBuilder};
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DeviceInfo {
+    #[serde(default)]
+    pub product: String,
+    #[serde(default)]
+    pub firmware_version: String,
+    pub fpga_version: Option<String>,
+    pub core_version: Option<String>,
+    pub git_commit_hash: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Drive {
+    A,
+    B,
+}
+
+impl Drive {
+    fn id(self) -> &'static str {
+        match self {
+            Self::A => "a",
+            Self::B => "b",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveStatus {
+    pub drive: Drive,
+    pub enabled: bool,
+    pub bus_id: Option<u8>,
+    pub image_file: String,
+    pub image_path: String,
+}
+
+#[derive(Deserialize)]
+struct DriveData {
+    enabled: bool,
+    bus_id: Option<u8>,
+    image_file: Option<String>,
+    image_path: Option<String>,
+}
+
+impl DriveData {
+    fn into_status(self, drive: Drive) -> DriveStatus {
+        DriveStatus {
+            drive,
+            enabled: self.enabled,
+            bus_id: self.bus_id,
+            image_file: self.image_file.unwrap_or_default(),
+            image_path: self.image_path.unwrap_or_default(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Slots {
+    a: Option<DriveData>,
+    b: Option<DriveData>,
+    // Optional IEC/printer reports vary by firmware. Decode them separately
+    // so an unsupported report does not hide the floppy controls.
+    #[serde(rename = "IEC Drive", alias = "softiec")]
+    iec: Option<serde_json::Value>,
+    #[serde(rename = "Printer Emulation", alias = "printer")]
+    printer: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct DriveList {
+    drives: Vec<Slots>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct IecPartition {
+    pub id: u8,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct IecStatus {
+    pub enabled: Option<bool>,
+    pub bus_id: Option<u8>,
+    #[serde(rename = "type")]
+    pub device_type: Option<String>,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub partitions: Vec<IecPartition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PrinterStatus {
+    pub enabled: Option<bool>,
+    pub bus_id: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeripheralStatus {
+    pub drives: Vec<DriveStatus>,
+    pub iec: Option<IecStatus>,
+    pub printer: Option<PrinterStatus>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MountMode {
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaSource {
+    Local(PathBuf),
+    Device(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineAction {
+    Reset,
+    Reboot,
+    PowerOff,
+    MenuButton,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineReply {
+    Accepted,
+    /// A power-off can disconnect before the firmware acknowledges the command.
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaAction {
+    RunPrg,
+    RunCrt,
+    PlaySid,
+    Mount { drive: Drive, mode: MountMode },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidControl {
+    Previous,
+    PauseResume,
+    Next,
+    FastForward,
+    Stop,
+}
+
+impl MediaAction {
+    pub fn for_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "prg" => Some(Self::RunPrg),
+            "crt" => Some(Self::RunCrt),
+            "sid" => Some(Self::PlaySid),
+            "d64" | "d71" | "d81" | "g64" | "g71" => Some(Self::Mount {
+                drive: Drive::A,
+                mode: MountMode::ReadOnly,
+            }),
+            _ => None,
+        }
+    }
+}
+
+pub struct UltimateClient {
+    agent: Agent,
+    base: String,
+    password: Option<HeaderValue>,
+    mount_changes: Mutex<()>,
+    video_stream: Mutex<()>,
+    keyboard_held: Mutex<Vec<&'static str>>,
+    sid_loaded: AtomicBool,
+}
+
+impl UltimateClient {
+    pub fn new(host: &str, http_port: u16, password: &str) -> Result<Self, String> {
+        if http_port == 0 {
+            return Err("Enter an HTTP port between 1 and 65535.".into());
+        }
+        let host = host.trim();
+        let unbracketed = host
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(host);
+        let authority = if let Ok(ipv6) = unbracketed.parse::<Ipv6Addr>() {
+            format!("[{ipv6}]")
+        } else if !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        {
+            host.to_owned()
+        } else {
+            return Err("Enter a device hostname or IP address.".into());
+        };
+        let password = if password.is_empty() {
+            None
+        } else {
+            let mut header = HeaderValue::from_bytes(password.as_bytes())
+                .map_err(|_| "The network password contains an invalid HTTP header character.")?;
+            header.set_sensitive(true);
+            Some(header)
+        };
+        // Device credentials and media must go directly to the selected machine.
+        let agent = Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(60)))
+            .build()
+            .into();
+        Ok(Self {
+            agent,
+            base: format!("http://{authority}:{http_port}/v1"),
+            password,
+            mount_changes: Mutex::new(()),
+            video_stream: Mutex::new(()),
+            keyboard_held: Mutex::new(Vec::new()),
+            sid_loaded: AtomicBool::new(false),
+        })
+    }
+
+    fn headers<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
+        let request = request.header("Accept", "application/json");
+        match &self.password {
+            Some(value) => request.header("X-Password", value.clone()),
+            None => request,
+        }
+    }
+
+    fn get<T: DeserializeOwned>(&self, route: &str) -> Result<T, String> {
+        let request = self.agent.get(format!("{}/{route}", self.base));
+        read_response(self.headers(request).call())
+    }
+
+    pub fn info(&self) -> Result<DeviceInfo, String> {
+        self.get("info")
+    }
+
+    pub fn api_version(&self) -> Result<String, String> {
+        #[derive(Deserialize)]
+        struct Version {
+            version: String,
+        }
+        Ok(self.get::<Version>("version")?.version)
+    }
+
+    /// Read the configured cartridge, independently of any temporary CRT currently running.
+    pub fn configured_cartridge(&self) -> Result<Option<String>, String> {
+        let config: serde_json::Value =
+            self.get("configs/C64%20and%20Cartridge%20Settings/Cartridge")?;
+        let current = config
+            .pointer("/C64 and Cartridge Settings/Cartridge/current")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("The Ultimate did not report the configured cartridge setting.")?;
+        Ok((!current.is_empty()).then(|| current.to_owned()))
+    }
+
+    pub fn drives(&self) -> Result<Vec<DriveStatus>, String> {
+        Ok(self.peripherals()?.drives)
+    }
+
+    pub fn peripherals(&self) -> Result<PeripheralStatus, String> {
+        let list: DriveList = self.get("drives")?;
+        let mut result = PeripheralStatus::default();
+        for slot in list.drives {
+            if let Some(iec) = slot.iec {
+                result.iec = serde_json::from_value(iec).ok();
+            }
+            if let Some(printer) = slot.printer {
+                result.printer = serde_json::from_value(printer).ok();
+            }
+            for (drive, data) in [(Drive::A, slot.a), (Drive::B, slot.b)] {
+                if let Some(data) = data {
+                    result.drives.push(data.into_status(drive));
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    /// Serialize mounts, ejections and machine resets with the FTP worker's final mount check and
+    /// publication. Reading drive status while holding this guard is supported.
+    pub fn lock_mount_changes(&self) -> Result<MutexGuard<'_, ()>, String> {
+        self.mount_changes.lock().map_err(|_| {
+            "The Ultimate media session was interrupted. Reconnect before sending the command."
+                .into()
+        })
+    }
+
+    pub fn eject(&self, drive: Drive) -> Result<(), String> {
+        let _guard = self.lock_mount_changes()?;
+        self.put_machine_or_drive_command(&format!("drives/{}:remove", drive.id()), false)
+            .map(|_| ())
+    }
+
+    pub fn machine(&self, action: MachineAction) -> Result<MachineReply, String> {
+        let _guard = self.lock_mount_changes()?;
+        let route = match action {
+            MachineAction::Reset => "machine:reset",
+            MachineAction::Reboot => "machine:reboot",
+            MachineAction::PowerOff => "machine:poweroff",
+            MachineAction::MenuButton => "machine:menu_button",
+        };
+        let reply = self.put_machine_or_drive_command(route, action == MachineAction::PowerOff)?;
+        if action != MachineAction::MenuButton {
+            self.sid_loaded.store(false, Ordering::Relaxed);
+        }
+        Ok(reply)
+    }
+
+    fn put_machine_or_drive_command(
+        &self,
+        route: &str,
+        power_off: bool,
+    ) -> Result<MachineReply, String> {
+        let mut request = self.headers(self.agent.put(format!("{}/{route}", self.base)));
+        if power_off {
+            let wait = Some(Duration::from_secs(5));
+            request = request
+                .config()
+                .timeout_recv_response(wait)
+                .timeout_recv_body(wait)
+                .build();
+        }
+        match parse_response::<serde::de::IgnoredAny>(request.send_empty()) {
+            Ok(_) => Ok(MachineReply::Accepted),
+            Err(error) if power_off && error.kind == ReplyKind::Incomplete => {
+                Ok(MachineReply::Unconfirmed)
+            }
+            Err(error) => Err(error.message),
+        }
+    }
+
+    pub fn perform(&self, action: MediaAction, source: &MediaSource) -> Result<(), String> {
+        let _guard = self.lock_mount_changes()?;
+        self.perform_media(action, source)?;
+        if !matches!(action, MediaAction::Mount { .. }) {
+            self.sid_loaded.store(action == MediaAction::PlaySid, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// The REST API acknowledges launches but does not report the current SID.
+    pub fn sid_loaded(&self) -> bool {
+        self.sid_loaded.load(Ordering::Relaxed)
+    }
+
+    pub fn control_sid(&self, control: SidControl) -> Result<(), String> {
+        let _guard = self.lock_mount_changes()?;
+        if !self.sid_loaded() {
+            return Err("No SID has been loaded on this connection.".into());
+        }
+        let key = match control {
+            SidControl::Previous => "minus",
+            SidControl::PauseResume => {
+                // A self-running RSID may never return to the player's keyboard scanner.
+                // Freeze mode suspends and silences it, and the same button resumes it.
+                let settings: serde_json::Value = self.get("configs/User%20Interface%20Settings/Interface%20Type")?;
+                match settings.pointer("/User Interface Settings/Interface Type/current").and_then(|v| v.as_str()) {
+                    Some("Freeze") => {
+                        self.put_machine_or_drive_command("machine:menu_button", false)?;
+                        return Ok(());
+                    }
+                    Some("Overlay on HDMI") => "space",
+                    _ => return Err("The Ultimate did not report a supported menu interface type.".into()),
+                }
+            }
+            SidControl::Next => "plus",
+            SidControl::FastForward => "arrow_left",
+            SidControl::Stop => {
+                self.put_machine_or_drive_command("machine:reset", false)?;
+                self.sid_loaded.store(false, Ordering::Relaxed);
+                return Ok(());
+            }
+        };
+        // While frozen these keystrokes go to the file browser or its settings.
+        let request = self.agent.get(format!("{}/machine:menu_screen", self.base));
+        let response = self.headers(request).call().map_err(|e| e.to_string())?;
+        match response.status().as_u16() {
+            200 => return Err("Close the Ultimate menu before sending SID player keys.".into()),
+            404 => {} // Closed menu, or older firmware without menu_screen.
+            _ => return read_response::<serde::de::IgnoredAny>(Ok(response)).map(|_| ()),
+        }
+        keyboard::post(self, &[keyboard::KeyEvent::Tap(vec![key])]).map_err(|e| e.message)
+    }
+
+    fn perform_media(&self, action: MediaAction, source: &MediaSource) -> Result<(), String> {
+        let path = match source {
+            MediaSource::Local(path) => path.as_path(),
+            MediaSource::Device(path) => Path::new(path),
+        };
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut query = Vec::new();
+        let route = match (action, MediaAction::for_path(path)) {
+            (MediaAction::RunPrg, Some(MediaAction::RunPrg)) => "runners:run_prg".into(),
+            (MediaAction::RunCrt, Some(MediaAction::RunCrt)) => "runners:run_crt".into(),
+            (MediaAction::PlaySid, Some(MediaAction::PlaySid)) => "runners:sidplay".into(),
+            (MediaAction::Mount { drive, mode }, Some(MediaAction::Mount { .. })) => {
+                if mode == MountMode::ReadWrite && matches!(source, MediaSource::Local(_)) {
+                    return Err(
+                        "Copy the image to device storage before mounting it read/write.".into(),
+                    );
+                }
+                query.push(("type", extension.as_str()));
+                query.push((
+                    "mode",
+                    match mode {
+                        MountMode::ReadOnly => "readonly",
+                        MountMode::ReadWrite => "readwrite",
+                    },
+                ));
+                format!("drives/{}:mount", drive.id())
+            }
+            _ => {
+                return Err("This file type does not support the selected Ultimate action.".into());
+            }
+        };
+        let url = format!("{}/{route}", self.base);
+        let response = match source {
+            MediaSource::Device(path) => {
+                let key = if matches!(action, MediaAction::Mount { .. }) {
+                    "image"
+                } else {
+                    "file"
+                };
+                self.headers(self.agent.put(&url))
+                    .query_pairs(query)
+                    .query(key, path)
+                    .send_empty()
+            }
+            MediaSource::Local(path) => {
+                let request = self.headers(self.agent.post(&url)).query_pairs(query);
+                // A basename is enough for firmware to label the uploaded file.
+                let filename = path
+                    .file_name()
+                    .ok_or("Select a media file.")?
+                    .to_string_lossy()
+                    .replace(
+                        |c: char| c.is_control() || matches!(c, '"' | '\\' | '/'),
+                        "_",
+                    );
+                let mut file = std::fs::File::open(path)
+                    .map_err(|e| format!("Cannot open the media file: {e}"))?;
+                let request = request
+                    .header("Content-Type", "application/octet-stream")
+                    .header(
+                        "Content-Disposition",
+                        format!("attachment; filename=\"{filename}\""),
+                    );
+                if action == MediaAction::RunCrt
+                    && let Some(checkpoint) = freeze::upgrade_local_checkpoint(&mut file)?
+                {
+                    request.send(checkpoint.as_slice())
+                } else {
+                    request.send(file)
+                }
+            }
+        };
+        read_response::<serde::de::IgnoredAny>(response).map(|_| ())
+    }
+}
+
+fn read_response<T: DeserializeOwned>(
+    response: Result<Response<Body>, ureq::Error>,
+) -> Result<T, String> {
+    parse_response(response).map_err(|error| error.message)
+}
+
+struct ReplyError {
+    message: String,
+    kind: ReplyKind,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReplyKind {
+    Other,
+    Incomplete,
+    Firmware { status: u16, errors: Vec<String> },
+}
+
+impl ReplyKind {
+    fn from_interruption(interrupted: bool) -> Self {
+        if interrupted {
+            Self::Incomplete
+        } else {
+            Self::Other
+        }
+    }
+}
+
+impl From<String> for ReplyError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            kind: ReplyKind::Other,
+        }
+    }
+}
+
+fn response_interrupted(error: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
+    match error {
+        ureq::Error::Io(e) => matches!(
+            e.kind(),
+            ErrorKind::UnexpectedEof
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+        ),
+        ureq::Error::Timeout(ureq::Timeout::RecvResponse | ureq::Timeout::RecvBody) => true,
+        _ => false,
+    }
+}
+
+fn parse_response<T: DeserializeOwned>(
+    response: Result<Response<Body>, ureq::Error>,
+) -> Result<T, ReplyError> {
+    let mut response = response.map_err(|e| ReplyError {
+        message: format!("Ultimate HTTP request failed: {e}"),
+        kind: ReplyKind::from_interruption(response_interrupted(&e)),
+    })?;
+    let status = response.status();
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_to_vec()
+        .map_err(|e| ReplyError {
+            message: format!("Cannot read Ultimate response (HTTP {status}): {e}"),
+            kind: ReplyKind::from_interruption(status.is_success() && response_interrupted(&e)),
+        })?;
+    #[derive(Deserialize)]
+    struct Reply {
+        errors: Vec<String>,
+        #[serde(flatten)]
+        payload: serde_json::Value,
+    }
+    // A firmware operation can fail with HTTP 200. Read its errors before
+    // decoding endpoint-specific fields, which can be missing on failure.
+    let parse = serde_json::from_slice::<Reply>(&body);
+    if let Ok(reply) = &parse
+        && !reply.errors.is_empty()
+    {
+        return Err(ReplyError {
+            message: format!("Ultimate (HTTP {status}): {}", reply.errors.join("; ")),
+            kind: ReplyKind::Firmware {
+                status: status.as_u16(),
+                errors: reply.errors.clone(),
+            },
+        });
+    }
+    if matches!(status.as_u16(), 401 | 403) {
+        return Err(format!("The Ultimate denied access (HTTP {status}).").into());
+    }
+    if !status.is_success() {
+        return Err(format!("Ultimate returned HTTP {status}.").into());
+    }
+    let reply = parse.map_err(|e| ReplyError {
+        message: format!("Invalid Ultimate response: {e}"),
+        kind: ReplyKind::from_interruption(e.is_eof()),
+    })?;
+    serde_json::from_value(reply.payload)
+        .map_err(|e| format!("Invalid Ultimate response: {e}").into())
+}
+
+#[cfg(test)]
+mod tests;

@@ -11,11 +11,13 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 /// One side of a transfer.
 enum Loc {
     Local(PathBuf),
     Remote(Node),
+    DiskMember { view: PathBuf, member: PathBuf, image: Arc<crate::archive::disk::Image> },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,7 +28,9 @@ enum Kind {
 }
 
 fn loc(p: &Path) -> io::Result<Loc> {
-    if remote::is_remote(p) {
+    if remote::is_d64_view(p) {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, tr!("Образ FTP доступен только для чтения.", "This FTP disk image is read-only.")))
+    } else if remote::is_remote(p) {
         Ok(Loc::Remote(net::resolve(p)?))
     } else {
         Ok(Loc::Local(p.to_path_buf()))
@@ -34,7 +38,16 @@ fn loc(p: &Path) -> io::Result<Loc> {
 }
 
 pub fn involves_remote(paths: &[PathBuf], dest: Option<&Path>) -> bool {
-    paths.iter().any(|p| remote::is_remote(p)) || dest.is_some_and(remote::is_remote)
+    paths.iter().any(|p| remote::is_remote(p) || remote::is_d64_view(p)) || dest.is_some_and(remote::is_remote)
+}
+
+/// Most multi-file selections come from one image. Keep that one parsed image
+/// through both the size and copy passes; the next copy always opens a fresh image.
+fn copy_source(p: &Path, disks: &mut crate::archive::disk::RemoteImages, rep: &Reporter) -> io::Result<Loc> {
+    match disks.member(p, &rep.cancel)? {
+        Some((image, member)) => Ok(Loc::DiskMember { view: p.to_owned(), member, image }),
+        None => loc(p),
+    }
 }
 
 fn name_of(p: &Path) -> String {
@@ -122,6 +135,10 @@ fn err_msg(e: io::Error, p: &Path) -> String {
 impl Loc {
     fn kind(&self) -> io::Result<Option<Kind>> {
         match self {
+            Loc::DiskMember { image, member, .. } => Ok(Some(Kind::File(image.size(member)?))),
+            Loc::Local(p) if crate::archive::is_d64_member(p) => {
+                crate::archive::size(p).map(|bytes| Some(Kind::File(bytes)))
+            }
             Loc::Local(p) => match fs::symlink_metadata(p) {
                 Ok(m) if m.file_type().is_symlink() => match fs::metadata(p) {
                     Ok(t) if t.is_dir() => Ok(Some(Kind::Link)),
@@ -151,20 +168,23 @@ impl Loc {
 
     fn names(&self) -> io::Result<Vec<String>> {
         match self {
+            Loc::DiskMember { .. } => Err(io::ErrorKind::NotADirectory.into()),
             Loc::Local(p) => fs::read_dir(p)?.map(|e| e.map(|e| e.file_name().to_string_lossy().into_owned())).collect(),
             Loc::Remote(r) => Ok(r.list(&AtomicBool::new(false))?.into_iter().map(|(n, _)| n).collect()),
         }
     }
 
-    fn child(&self, name: &str) -> Loc {
-        match self {
+    fn child(&self, name: &str) -> io::Result<Loc> {
+        Ok(match self {
+            Loc::DiskMember { .. } => return Err(io::ErrorKind::NotADirectory.into()),
             Loc::Local(p) => Loc::Local(p.join(name)),
             Loc::Remote(r) => Loc::Remote(r.child(name)),
-        }
+        })
     }
 
     fn mkdir_all(&self) -> io::Result<()> {
         match self {
+            Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
             Loc::Local(p) => fs::create_dir_all(p),
             Loc::Remote(r) => r.mkdir_all(),
         }
@@ -172,6 +192,7 @@ impl Loc {
 
     fn remove_file(&self) -> io::Result<()> {
         match self {
+            Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
             Loc::Local(p) => fs::remove_file(p),
             Loc::Remote(r) => r.remove_file(),
         }
@@ -179,6 +200,7 @@ impl Loc {
 
     fn remove_dir(&self) -> io::Result<()> {
         match self {
+            Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
             Loc::Local(p) => fs::remove_dir(p),
             Loc::Remote(r) => r.remove_dir(),
         }
@@ -186,6 +208,11 @@ impl Loc {
 
     fn reader(&self) -> io::Result<Box<dyn Read + Send>> {
         match self {
+            Loc::DiskMember { image, member, .. } => Ok(Box::new(io::Cursor::new(image.extract(member)?))),
+            Loc::Local(p) if crate::archive::is_d64_member(p) => {
+                let (data, _) = crate::archive::read(p, crate::d64::MAX_IMAGE_BYTES, false, &AtomicBool::new(false))?;
+                Ok(Box::new(io::Cursor::new(data)))
+            }
             Loc::Local(p) => Ok(Box::new(fs::File::open(p)?)),
             Loc::Remote(r) => r.reader(),
         }
@@ -193,6 +220,7 @@ impl Loc {
 
     fn label(&self) -> PathBuf {
         match self {
+            Loc::DiskMember { view, .. } => view.clone(),
             Loc::Local(p) => p.clone(),
             Loc::Remote(r) => r.local_path(),
         }
@@ -206,7 +234,7 @@ fn tree_size(l: &Loc, rep: &Reporter) -> io::Result<(u64, u64)> {
         Some(Kind::Dir) => {
             let mut acc = (0, 1);
             for n in l.names()? {
-                let (b, c) = tree_size(&l.child(&n), rep)?;
+                let (b, c) = tree_size(&l.child(&n)?, rep)?;
                 acc = (acc.0 + b, acc.1 + c);
             }
             Ok(acc)
@@ -221,10 +249,11 @@ fn copy_file(src: &Loc, dst: &Loc, size: u64, overwrite: bool, rep: &mut Reporte
     let mut r = src.reader()?;
     let mut buf = vec![0u8; 256 * 1024];
     match dst {
+        Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
         Loc::Local(p) => {
             let result = write_staged(p, overwrite, |file, _staging| {
                 #[cfg(windows)]
-                if matches!(src, Loc::Remote(Node::Sftp(_) | Node::Ftp(_))) {
+                if matches!(src, Loc::Remote(Node::Sftp(_) | Node::Ftp(_)) | Loc::DiskMember { .. }) {
                     mark_download(_staging, file)?;
                 }
                 pump(&mut *r, file, &mut buf, size, rep)?;
@@ -281,9 +310,9 @@ fn copy_rec(src: &Loc, dst: &Loc, overwrite: bool, rep: &mut Reporter) -> io::Re
             for n in src.names()? {
                 let child = match dst {
                     Loc::Local(path) => Loc::Local(download_child(path, &n)?),
-                    Loc::Remote(_) => dst.child(&n),
+                    _ => dst.child(&n)?,
                 };
-                copy_rec(&src.child(&n), &child, overwrite, rep)?;
+                copy_rec(&src.child(&n)?, &child, overwrite, rep)?;
             }
             Ok(())
         }
@@ -313,7 +342,7 @@ fn remove_rec(l: &Loc, rep: &mut Reporter) -> io::Result<()> {
     match l.kind()? {
         Some(Kind::Dir) => {
             for n in l.names()? {
-                remove_rec(&l.child(&n), rep)?;
+                remove_rec(&l.child(&n)?, rep)?;
             }
             l.remove_dir()?;
         }
@@ -342,7 +371,7 @@ fn pairs(sources: &[PathBuf], dest: &Path) -> Result<Vec<(PathBuf, PathBuf)>, St
     sources.iter().map(|s| {
         let target = if !into {
             dest.to_path_buf()
-        } else if remote::is_remote(s) && matches!(d, Loc::Local(_)) {
+        } else if (remote::is_remote(s) || remote::is_d64_view(s)) && matches!(d, Loc::Local(_)) {
             download_child(dest, &name_of(s)).map_err(|e| err_msg(e, s))?
         } else {
             join(dest, &name_of(s))
@@ -377,9 +406,10 @@ fn summary(verb: &str, n: usize, skipped: usize) -> String {
 
 pub fn copy(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut Reporter) -> Result<String, String> {
     let pairs = pairs(sources, dest)?;
+    let mut disks = crate::archive::disk::RemoteImages::default();
     let mut total = 0;
     for (s, _) in &pairs {
-        let l = loc(s).map_err(|e| err_msg(e, s))?;
+        let l = copy_source(s, &mut disks, rep).map_err(|e| err_msg(e, s))?;
         total += tree_size(&l, rep).map_err(|e| err_msg(e, s))?.0;
     }
     rep.total = total;
@@ -391,7 +421,7 @@ pub fn copy(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut Reporte
         if inside(t, s) {
             return Err(trf!("Нельзя скопировать «{}» в саму себя", "Cannot copy “{}” into itself", name_of(s)));
         }
-        let (src, dst) = (loc(s).map_err(|e| err_msg(e, s))?, loc(t).map_err(|e| err_msg(e, t))?);
+        let (src, dst) = (copy_source(s, &mut disks, rep).map_err(|e| err_msg(e, s))?, loc(t).map_err(|e| err_msg(e, t))?);
         copy_rec(&src, &dst, overwrite, rep).map_err(|e| err_msg(e, s))?;
     }
     Ok(summary(tr!("Скопировано", "Copied"), pairs.len(), rep.skipped))
@@ -490,6 +520,7 @@ pub fn mkdir_all(p: &Path) -> io::Result<()> {
 
 pub fn create_file(p: &Path) -> io::Result<()> {
     match loc(p)? {
+        Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
         Loc::Local(p) => fs::OpenOptions::new().write(true).create_new(true).open(p).map(|_| ()),
         Loc::Remote(r) => r.create_new(),
     }
@@ -510,6 +541,7 @@ pub fn read_limited(p: &Path, limit: usize) -> io::Result<(Vec<u8>, u64)> {
 /// Replace a remote file's content (built-in editor save).
 pub fn write_all(p: &Path, data: &[u8]) -> io::Result<()> {
     match loc(p)? {
+        Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
         Loc::Local(p) => fs::write(p, data),
         Loc::Remote(r) => {
             let mut w = r.writer()?;

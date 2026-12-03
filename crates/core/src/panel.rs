@@ -181,7 +181,7 @@ impl Panel {
         }
     }
 
-    fn request(&self) -> Request {
+    fn request(&self, refresh: bool) -> Request {
         let source = if let Some(paths) = &self.results {
             Source::Results { root: self.path.clone(), paths: paths.clone() }
         } else if self.is_pc() {
@@ -189,7 +189,7 @@ impl Panel {
         } else {
             Source::Dir(self.path.clone())
         };
-        Request { source, show_hidden: self.show_hidden, sort: self.sort, asc: self.asc }
+        Request { source, refresh, show_hidden: self.show_hidden, sort: self.sort, asc: self.asc }
     }
 
     /// Start reading the listing. `keep` — keep showing the current rows meanwhile
@@ -211,7 +211,7 @@ impl Panel {
             self.bytes = 0;
             self.disk = None;
         }
-        self.loading = Some(listing::start(&self.services, self.request()));
+        self.loading = Some(listing::start(&self.services, self.request(keep)));
         self.finish_loading(Some(SYNC_WAIT));
     }
 
@@ -559,7 +559,10 @@ impl Panel {
     }
 
     fn go(&mut self, path: PathBuf, record: bool) -> Result<(), String> {
-        if !path.as_os_str().is_empty() {
+        use monkey_commander_domain::remote::{self, Protocol};
+        let listed_ftp_folder = self.current().is_some_and(|e| e.is_dir && !e.is_parent && e.path == path)
+            && remote::split(&path).is_some_and(|(site, _)| matches!(site.protocol, Protocol::Ftp | Protocol::Ftps));
+        if !path.as_os_str().is_empty() && !listed_ftp_folder {
             listing::probe_dir(&self.services, &path, PROBE_WAIT)?;
         }
         if self.results.is_none() && !self.all.is_empty() {
@@ -584,7 +587,9 @@ impl Panel {
         self.after = AfterLoad::default();
         if !was_results {
             // coming up from a subfolder: put the cursor on it
-            if let Ok(rest) = prev.strip_prefix(&self.path) {
+            let disk = monkey_commander_domain::remote::d64_parts(&prev).filter(|(_, member)| member.as_os_str().is_empty());
+            let previous_entry = disk.as_ref().map_or(prev.as_path(), |(image, _)| image.as_path());
+            if let Ok(rest) = previous_entry.strip_prefix(&self.path) {
                 if let Some(first) = rest.components().next() {
                     self.after.select = Some(first.as_os_str().to_string_lossy().into_owned());
                 }
@@ -687,6 +692,39 @@ mod tests {
         let mut p = Panel::new(PathBuf::from(path), false, fs.services());
         p.wait_loaded();
         p
+    }
+
+    #[test]
+    fn leaving_a_remote_disk_view_selects_its_physical_file() {
+        let fs = FakeFs::new();
+        fs.file("ftp://me@host/disks/A.D64", 174848);
+        fs.file("ftp://me@host/disks/B.D64", 174848);
+        let view = "d64+ftp://me@host/disks/B.D64";
+        fs.file(&format!("{view}/GAME.prg"), 100);
+        let mut p = panel(&fs, view);
+        p.go_up().unwrap();
+        p.wait_loaded();
+        assert_eq!(p.path, Path::new("ftp://me@host/disks"));
+        assert_eq!(p.current().unwrap().name, "B.D64");
+        p.go_back().unwrap();
+        p.wait_loaded();
+        assert_eq!(p.path, Path::new(view));
+        assert!(p.all.iter().any(|e| e.name == "GAME.prg"));
+    }
+
+    #[test]
+    fn opening_a_listed_ftp_folder_skips_the_parent_probe() {
+        let fs = FakeFs::new();
+        let home = "ftp://me@host/disks";
+        let file = "ftp://me@host/disks/child/game.crt";
+        fs.file(file, 1);
+        let mut p = panel(&fs, home);
+        p.select_name("child");
+        let child = p.current().unwrap().path.clone();
+        fs.remove(file); // The former folder now fails a synchronous probe.
+        p.navigate(child).unwrap();
+        p.wait_loaded();
+        assert!(p.error.is_some()); // The actual directory read still reports failure.
     }
 
     #[test]

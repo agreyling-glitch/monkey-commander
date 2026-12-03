@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub enum OpSpec {
     Copy { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
+    /// Update an existing disk image. A queued import must never fall back to a plain file copy.
+    ImportD64 { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     Move { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     Delete { sources: Vec<PathBuf> },
     Recycle { sources: Vec<PathBuf> },
@@ -56,6 +58,7 @@ impl OpSpec {
     pub fn title(&self) -> String {
         match self {
             OpSpec::Copy { sources, dest, .. } => trf!("Копирование {} в «{}»", "Copying {} to “{}”", what(sources), folder(dest)),
+            OpSpec::ImportD64 { sources, dest, .. } => trf!("Копирование {} в образ «{}»", "Copying {} into disk image “{}”", what(sources), file_name(dest)),
             OpSpec::Move { sources, dest, .. } => trf!("Перемещение {} в «{}»", "Moving {} to “{}”", what(sources), folder(dest)),
             OpSpec::Delete { sources } => trf!("Удаление {}", "Deleting {}", what(sources)),
             OpSpec::Recycle { sources } => trf!("В корзину: {}", "To Recycle Bin: {}", what(sources)),
@@ -77,7 +80,7 @@ impl OpSpec {
 
     pub fn kind(&self) -> OpKind {
         match self {
-            OpSpec::Copy { .. } => OpKind::Copy,
+            OpSpec::Copy { .. } | OpSpec::ImportD64 { .. } => OpKind::Copy,
             OpSpec::Move { .. } => OpKind::Move,
             OpSpec::Delete { .. } | OpSpec::Recycle { .. } => OpKind::Delete,
             OpSpec::Restore { .. } | OpSpec::MoveBack { .. } => OpKind::Move,
@@ -91,7 +94,7 @@ impl OpSpec {
     pub fn touched_dirs(&self) -> Vec<PathBuf> {
         let parents = |v: &[PathBuf]| v.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect::<Vec<_>>();
         let mut out = match self {
-            OpSpec::Copy { dest, .. } => vec![dest.clone()],
+            OpSpec::Copy { dest, .. } | OpSpec::ImportD64 { dest, .. } => vec![dest.clone()],
             OpSpec::Move { sources, dest, .. } => {
                 let mut v = parents(sources);
                 v.push(dest.clone());
@@ -113,7 +116,9 @@ impl OpSpec {
             }
         };
         // a destination that did not exist yet is created inside its parent
-        let extra: Vec<PathBuf> = out.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect();
+        let extra: Vec<PathBuf> = out.iter().filter_map(|p| {
+            crate::remote::parent(p).or_else(|| p.parent().map(Path::to_path_buf))
+        }).collect();
         out.extend(extra);
         out.sort();
         out.dedup();
@@ -124,7 +129,8 @@ impl OpSpec {
     pub fn paths(&self) -> Vec<&Path> {
         let mut out: Vec<&Path> = Vec::new();
         match self {
-            OpSpec::Copy { sources, dest, .. } | OpSpec::Move { sources, dest, .. } | OpSpec::Zip { sources, dest } => {
+            OpSpec::Copy { sources, dest, .. } | OpSpec::ImportD64 { sources, dest, .. }
+            | OpSpec::Move { sources, dest, .. } | OpSpec::Zip { sources, dest } => {
                 out.extend(sources.iter().map(PathBuf::as_path));
                 out.push(dest);
             }
@@ -149,6 +155,15 @@ mod tests {
     fn paths_cover_sources_and_destination() {
         let spec = OpSpec::Copy { sources: vec![PathBuf::from("sftp://u@h/a.txt")], dest: PathBuf::from("C:/x"), overwrite: false };
         assert_eq!(spec.paths(), vec![Path::new("sftp://u@h/a.txt"), Path::new("C:/x")]);
+    }
+
+    #[test]
+    fn importing_into_an_ftp_disk_refreshes_the_disk_and_its_ftp_folder() {
+        let view = PathBuf::from("d64+ftp://user@host/SD/spare.d64");
+        let spec = OpSpec::ImportD64 { sources: Vec::new(), dest: view.clone(), overwrite: false };
+        let dirs = spec.touched_dirs();
+        assert!(dirs.contains(&view));
+        assert!(dirs.contains(&PathBuf::from("ftp://user@host/SD")));
     }
 
     #[test]

@@ -107,7 +107,7 @@ impl Settings {
         // already configured, identical account and key, never just for a matching label.
         for c in &mut imported.connections {
             c.save_password &= self.connections.iter().any(|local| {
-                local.save_password && local.url == c.url && local.key_file == c.key_file
+                local.save_password && local.same_profile(c) && local.key_file == c.key_file
             });
         }
         imported.session = std::mem::take(&mut self.session);
@@ -169,7 +169,7 @@ impl Settings {
             if !original.contains(local) {
                 return true; // Locally added or edited.
             }
-            match disk.iter().find(|remote| remote.url == local.url) {
+            match disk.iter().find(|remote| remote.same_profile(local)) {
                 Some(remote) => {
                     local.clone_from(remote);
                     true
@@ -178,8 +178,8 @@ impl Settings {
             }
         });
         for remote in disk {
-            if !original.iter().any(|c| c.url == remote.url)
-                && !self.connections.iter().any(|c| c.url == remote.url)
+            if !original.iter().any(|c| c.same_profile(&remote))
+                && !self.connections.iter().any(|c| c.same_profile(&remote))
             {
                 self.connections.push(remote);
             }
@@ -302,6 +302,34 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["Updated", "first", "second"]);
+    }
+
+    #[test]
+    fn windows_merge_ftp_and_ultimate_profiles_at_the_same_file_server() {
+        let dir = Fixture::new();
+        let path = config_path(&dir.0);
+        let ftp = Connection { name: "Files".into(), url: "ftp://guest@c64".into(), save_password: true, ..Default::default() };
+        let device = Connection { name: "Ultimate".into(), ultimate_http_port: Some(80), ..ftp.clone() };
+        let alternate = Connection { ultimate_http_port: Some(8080), ..device.clone() };
+
+        let mut first = Settings::load_from(&dir.0);
+        let mut second = Settings::load_from(&dir.0);
+        first.connections.push(ftp.clone());
+        second.connections.extend([device.clone(), alternate.clone()]);
+        first.save_to(&path).unwrap();
+        second.save_to(&path).unwrap();
+        let mut first = Settings::load_from(&dir.0);
+        assert_eq!(first.connections.len(), 3);
+        assert!([&ftp, &device, &alternate].into_iter().all(|c| first.connections.contains(c)));
+
+        first.connections.retain(|c| !c.same_profile(&device));
+        first.save_to(&path).unwrap();
+        second.connections.iter_mut().find(|c| c.same_profile(&ftp)).unwrap().name = "Ordinary FTP".into();
+        second.save_to(&path).unwrap();
+        let final_profiles = Settings::load_from(&dir.0).connections;
+        assert_eq!(final_profiles.len(), 2);
+        assert!(final_profiles.contains(&alternate));
+        assert!(final_profiles.contains(&Connection { name: "Ordinary FTP".into(), ..ftp }));
     }
 
     #[test]

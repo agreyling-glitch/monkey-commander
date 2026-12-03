@@ -1,0 +1,947 @@
+use super::*;
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::thread::{self, JoinHandle};
+
+#[path = "keyboard_tests.rs"]
+mod keyboard_tests;
+
+struct Request {
+    line: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn mock(status: &'static str, reply: &'static str) -> (UltimateClient, JoinHandle<Request>) {
+    let (client, listener) = listener();
+    let worker = thread::spawn(move || respond(&listener, status, reply));
+    (client, worker)
+}
+
+fn listener() -> (UltimateClient, TcpListener) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let client = UltimateClient::new("127.0.0.1", port, "test-password").unwrap();
+    (client, listener)
+}
+
+#[test]
+fn freeze_refuses_an_unknown_game_before_writing_to_the_machine_or_file() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        let closed = respond(&server, "404 Not Found", r#"{"errors":["Menu screen unavailable."]}"#);
+        assert_eq!(closed.line, "GET /v1/machine:menu_screen HTTP/1.1");
+        for (address,size) in [("fffa",6), ("7c78",8)] {
+            let req=respond(&server, "200 OK", &"x".repeat(size));
+            assert_eq!(req.line,format!("GET /v1/machine:readmem?address={address}&length={size} HTTP/1.1"));
+            assert_eq!(req.headers["x-password"],"test-password");
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let dest=dir.path().join("existing.crt");
+    std::fs::write(&dest,b"previous capture").unwrap();
+    assert!(client.freeze_to_crt(&dest).unwrap_err().contains("Wizball"));
+    assert_eq!(std::fs::read(dest).unwrap(),b"previous capture");
+    worker.join().unwrap();
+}
+
+fn respond(listener: &TcpListener, status: &str, reply: &str) -> Request {
+    let (mut stream, _) = listener.accept().unwrap();
+    let request = read_request(&stream);
+    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+    request
+}
+
+fn read_request(stream: &TcpStream) -> Request {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let mut headers = HashMap::new();
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).unwrap();
+        if header == "\r\n" {
+            break;
+        }
+        let (key, value) = header.trim_end().split_once(':').unwrap();
+        headers.insert(key.to_ascii_lowercase(), value.trim().to_owned());
+    }
+    let len = headers
+        .get("content-length")
+        .map_or(0, |n| n.parse().unwrap());
+    let mut body = vec![0; len];
+    reader.read_exact(&mut body).unwrap();
+    Request {
+        line: line.trim_end().to_owned(),
+        headers,
+        body,
+    }
+}
+
+#[test]
+fn closing_a_starting_preview_stops_the_device_after_its_start_reply() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::{Arc, mpsc};
+
+    let (client, listener) = listener();
+    let (started, start_seen) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_request(&socket);
+        started.send(request).unwrap();
+        wait.recv_timeout(Duration::from_secs(4)).unwrap();
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"errors\":[]}").unwrap();
+        respond(&listener, "200 OK", r#"{"errors":[]}"#)
+    });
+    let client = Arc::new(client);
+    let mut preview = LiveVideo::start(client.clone(), "127.0.0.1".into(), Waker::noop()).unwrap();
+    let start = start_seen.recv_timeout(Duration::from_secs(4)).unwrap();
+    let uri = start.line.split_whitespace().nth(1).unwrap();
+    let destination = uri
+        .strip_prefix("/v1/streams/video:start?ip=")
+        .unwrap()
+        .replace("%3A", ":");
+    let address: std::net::SocketAddrV4 = destination.parse().unwrap();
+    assert!(address.ip().is_loopback());
+    assert_ne!(address.port(), 0);
+    assert_eq!(start.headers["x-password"], "test-password");
+    assert!(start.body.is_empty());
+
+    let mut duplicate = LiveVideo::start(client, "127.0.0.1".into(), Waker::noop()).unwrap();
+    duplicate.shutdown();
+    assert!(matches!(duplicate.status(), VideoStatus::Failed(_)));
+    preview.stop();
+    assert_eq!(preview.status(), VideoStatus::Stopping);
+    release.send(()).unwrap();
+    preview.shutdown();
+    assert_eq!(preview.status(), VideoStatus::Stopped);
+    let stop = server.join().unwrap();
+    assert_eq!(stop.line, "PUT /v1/streams/video:stop HTTP/1.1");
+    assert_eq!(stop.headers["x-password"], "test-password");
+}
+
+#[test]
+fn a_rejected_video_start_preserves_the_firmware_error() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let (client, server) = mock("403 Forbidden", r#"{"errors":["Bad password"]}"#);
+    let mut preview =
+        LiveVideo::start(Arc::new(client), "127.0.0.1".into(), Waker::noop()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while preview.status() == VideoStatus::Starting {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    preview.shutdown();
+    assert!(
+        matches!(preview.status(), VideoStatus::Failed(e) if e.contains("Bad password") && !e.contains("stopping"))
+    );
+    assert!(
+        server
+            .join()
+            .unwrap()
+            .line
+            .starts_with("PUT /v1/streams/video:start?ip=")
+    );
+}
+
+#[test]
+fn video_uses_local_multicast_when_the_firmware_cannot_resolve_the_receiver() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let (client, listener) = listener();
+    let (audio_started, wait_for_audio) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let direct = respond(
+            &listener,
+            "404 Not Found",
+            r#"{"errors":["Network Host Resolve Error"]}"#,
+        );
+        let ok = || respond(&listener, "200 OK", r#"{"errors":[]}"#);
+        let video = ok();
+        let audio = ok();
+        audio_started.send(()).unwrap();
+        [direct, video, audio, ok(), ok()]
+    });
+    let mut preview = LiveVideo::start_with_audio(
+        Arc::new(client),
+        "127.0.0.1".into(),
+        Waker::noop(),
+        audio::AudioReceiver::bind_for_test,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while preview.status() == VideoStatus::Starting {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(preview.status(), VideoStatus::Waiting);
+    assert!(preview.is_multicast());
+    wait_for_audio.recv_timeout(Duration::from_secs(5)).unwrap();
+    preview.shutdown();
+    assert_eq!(preview.status(), VideoStatus::Stopped);
+    let [direct, multicast, audio, stop_audio, stop] = server.join().unwrap();
+    assert!(
+        direct
+            .line
+            .starts_with("PUT /v1/streams/video:start?ip=127.0.0.1:")
+    );
+    assert!(
+        multicast
+            .line
+            .starts_with("PUT /v1/streams/video:start?ip=239.255.")
+    );
+    assert_eq!(stop.line, "PUT /v1/streams/video:stop HTTP/1.1");
+    assert!(
+        audio
+            .line
+            .starts_with("PUT /v1/streams/audio:start?ip=239.255.")
+    );
+    assert_eq!(audio.headers["x-password"], "test-password");
+    assert_eq!(stop_audio.line, "PUT /v1/streams/audio:stop HTTP/1.1");
+}
+
+#[test]
+fn an_audio_failure_preserves_video_and_cleans_up_owned_streams() {
+    use audio::{AudioReceiver, AudioStatus};
+    use live::{LiveVideo, VideoStatus};
+    use std::sync::{Arc, mpsc};
+    use std::time::Instant;
+    for reject_start in [true, false] {
+        let (client, listener) = listener();
+        let (started, audio_seen) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let ok = r#"{"errors":[]}"#;
+            let fail = r#"{"errors":["Audio busy"]}"#;
+            let _video = respond(&listener, "200 OK", ok);
+            let start = respond(&listener, "200 OK", if reject_start { fail } else { ok });
+            assert!(
+                start
+                    .line
+                    .starts_with("PUT /v1/streams/audio:start?ip=127.0.0.1:")
+            );
+            started.send(()).unwrap();
+            if !reject_start {
+                assert_eq!(
+                    respond(&listener, "500 Server Error", fail).line,
+                    "PUT /v1/streams/audio:stop HTTP/1.1"
+                );
+            }
+            assert_eq!(
+                respond(&listener, "200 OK", ok).line,
+                "PUT /v1/streams/video:stop HTTP/1.1"
+            );
+        });
+        let mut session = LiveVideo::start_with_audio(
+            Arc::new(client),
+            "127.0.0.1".into(),
+            monkey_commander_core::Waker::noop(),
+            AudioReceiver::bind_for_test,
+        )
+        .unwrap();
+        audio_seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        if reject_start {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !matches!(session.audio_status(), AudioStatus::Failed(e) if e.contains("Audio busy"))
+            {
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(session.status(), VideoStatus::Waiting);
+        session.shutdown();
+        if reject_start {
+            assert_eq!(session.status(), VideoStatus::Stopped);
+        } else {
+            assert!(
+                matches!(session.status(), VideoStatus::Failed(e) if e.contains("stopping the Ultimate audio stream"))
+            );
+        }
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn audio_reopens_after_an_output_failure_a_packet_stall_and_a_manual_restart() {
+    use audio::{AudioReceiver, AudioStatus};
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::net::{SocketAddrV4, UdpSocket};
+    use std::sync::{Arc, mpsc};
+    use std::time::Instant;
+
+    fn bind(host: &str, multicast: bool, wake: Waker) -> Result<AudioReceiver, String> {
+        thread_local! { static FIRST: std::cell::Cell<bool> = const { std::cell::Cell::new(true) }; }
+        if FIRST.replace(false) {
+            return Err("Output device disconnected".into());
+        }
+        AudioReceiver::bind_for_test(host, multicast, wake)
+    }
+
+    let (client, listener) = listener();
+    let (tx, destinations) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let ok = || respond(&listener, "200 OK", r#"{"errors":[]}"#).line;
+        assert!(ok().starts_with("PUT /v1/streams/video:start?"));
+        for _ in 0..3 {
+            let request = ok();
+            let address = request
+                .strip_prefix("PUT /v1/streams/audio:start?ip=")
+                .unwrap()
+                .strip_suffix(" HTTP/1.1")
+                .unwrap()
+                .replace("%3A", ":");
+            tx.send(address.parse::<SocketAddrV4>().unwrap()).unwrap();
+            assert_eq!(ok(), "PUT /v1/streams/audio:stop HTTP/1.1");
+        }
+        assert_eq!(ok(), "PUT /v1/streams/video:stop HTTP/1.1");
+    });
+    let mut session =
+        LiveVideo::start_with_audio(Arc::new(client), "127.0.0.1".into(), Waker::noop(), bind)
+            .unwrap();
+    let sender = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    let wait_for = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.audio_status() != expected {
+            assert!(
+                Instant::now() < deadline,
+                "Expected {expected:?}, got {:?}",
+                session.audio_status()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait_for(AudioStatus::Failed("Output device disconnected".into()));
+    for attempt in 0..3 {
+        let address = destinations.recv_timeout(Duration::from_secs(12)).unwrap();
+        sender.send_to(&[0x42; 770], address).unwrap();
+        wait_for(AudioStatus::Playing);
+        assert_eq!(session.status(), VideoStatus::Waiting);
+        match attempt {
+            0 => wait_for(AudioStatus::Stalled),
+            1 => session.restart_audio(),
+            _ => {}
+        }
+    }
+    session.shutdown();
+    assert_eq!(session.status(), VideoStatus::Stopped);
+    server.join().unwrap();
+}
+
+#[test]
+fn disk_set_mounts_confirm_full_paths_before_and_after_each_readonly_swap() {
+    const EMPTY: &str =
+        r#"{"drives":[{"b":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
+    const SIDE_A: &str = r#"{"drives":[{"b":{"enabled":true,"image_file":"Side A.d64","image_path":"/sd/Game/"}}],"errors":[]}"#;
+    const SIDE_B: &str = r#"{"drives":[{"b":{"enabled":true,"image_file":"/SD/Game/side B.d64","image_path":""}}],"errors":[]}"#;
+    const OK: &str = r#"{"errors":[]}"#;
+    let (client, listener) = listener();
+    let server = thread::spawn(move || {
+        [EMPTY, OK, SIDE_A, SIDE_A, OK, SIDE_B, SIDE_B, OK, SIDE_A]
+            .map(|reply| respond(&listener, "200 OK", reply))
+    });
+    let a = "/SD/Game/Side A.d64";
+    let b = "/SD/Game/Side B.d64";
+    for (expected, image) in [(None, a), (Some(a), b), (Some(b), a)] {
+        client.mount_disk_in_set(Drive::B, expected, image).unwrap();
+    }
+    let requests = server.join().unwrap();
+    for (triple, encoded_name) in requests
+        .chunks_exact(3)
+        .zip(["Side%20A", "Side%20B", "Side%20A"])
+    {
+        assert_eq!(triple[0].line, "GET /v1/drives HTTP/1.1");
+        assert_eq!(
+            triple[1].line,
+            format!(
+                "PUT /v1/drives/b:mount?type=d64&mode=readonly&image=%2FSD%2FGame%2F{encoded_name}.d64 HTTP/1.1"
+            )
+        );
+        assert_eq!(triple[1].headers["x-password"], "test-password");
+        assert!(triple[1].body.is_empty());
+        assert_eq!(triple[2].line, "GET /v1/drives HTTP/1.1");
+    }
+}
+
+#[test]
+fn disk_set_refuses_unknown_occupied_or_changed_drives_before_mounting() {
+    for (expected, status) in [
+        (None, r#"{"drives":[{"a":{"enabled":true}}],"errors":[]}"#),
+        (
+            None,
+            r#"{"drives":[{"a":{"enabled":false,"image_file":"","image_path":""}}],"errors":[]}"#,
+        ),
+        (
+            None,
+            r#"{"drives":[{"a":{"enabled":true,"image_file":"external.d64","image_path":"/SD/"}}],"errors":[]}"#,
+        ),
+        (
+            None,
+            r#"{"drives":[{"a":{"enabled":true,"image_file":"","image_path":""}},{"a":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#,
+        ),
+        (
+            Some("/SD/One.d64"),
+            r#"{"drives":[{"a":{"enabled":true,"image_file":"One.d64","image_path":"/SD/Other/"}}],"errors":[]}"#,
+        ),
+        (
+            Some("/SD/One.d64"),
+            r#"{"drives":[{"a":{"enabled":true,"image_file":"One.d64","image_path":""}}],"errors":[]}"#,
+        ),
+        (
+            Some("/SD/One.d64"),
+            r#"{"drives":[{"a":{"enabled":true,"image_file":"/SD/One.d64","image_path":"/SD/Other/"}}],"errors":[]}"#,
+        ),
+    ] {
+        let (client, server) = mock("200 OK", status);
+        let error = client
+            .mount_disk_in_set(Drive::A, expected, "/SD/Two.d64")
+            .unwrap_err();
+        assert!(
+            !error.contains("HTTP"),
+            "unexpected additional request: {error}"
+        );
+        assert_eq!(server.join().unwrap().line, "GET /v1/drives HTTP/1.1");
+    }
+}
+
+#[test]
+fn disk_set_requires_the_requested_image_in_the_post_mount_status() {
+    const EMPTY: &str =
+        r#"{"drives":[{"a":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
+    const WRONG: &str = r#"{"drives":[{"a":{"enabled":true,"image_file":"Side A.d64","image_path":"/OTHER"}}],"errors":[]}"#;
+    let (client, listener) = listener();
+    let server = thread::spawn(move || {
+        [EMPTY, r#"{"errors":[]}"#, WRONG].map(|reply| respond(&listener, "200 OK", reply))
+    });
+    let error = client
+        .mount_disk_in_set(Drive::A, None, "/SD/Side A.d64")
+        .unwrap_err();
+    assert!(error.contains("did not confirm"), "{error}");
+    assert_eq!(server.join().unwrap()[2].line, "GET /v1/drives HTTP/1.1");
+    for path in [
+        "local.d64",
+        "/SD/*.d64",
+        "/SD/../elsewhere.d64",
+        "/SD/game.sid",
+    ] {
+        let error = client.mount_disk_in_set(Drive::A, None, path).unwrap_err();
+        assert!(error.contains("absolute path"), "{path}: {error}");
+    }
+}
+
+#[test]
+fn status_recognizes_retail_firmware_and_skips_non_floppy_devices() {
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"product":"C64 Ultimate","firmware_version":"1.1.0","errors":[]}"#,
+    );
+    assert_eq!(client.info().unwrap().firmware_version, "1.1.0");
+    let request = server.join().unwrap();
+    assert_eq!(request.line, "GET /v1/info HTTP/1.1");
+    assert_eq!(request.headers["x-password"], "test-password");
+
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"one.d64","image_path":"/USB0/"}},{"b":{"enabled":false,"bus_id":9}},{"IEC Drive":{"enabled":true}},{"Printer Emulation":{}}],"errors":[]}"#,
+    );
+    let drives = client.drives().unwrap();
+    assert_eq!(drives.len(), 2);
+    assert_eq!(drives[0].drive, Drive::A);
+    assert_eq!(drives[0].bus_id, Some(8));
+    assert_eq!(drives[0].image_file, "one.d64");
+    assert_eq!(drives[0].image_path, "/USB0/");
+    assert!(!drives[1].enabled);
+    assert_eq!(server.join().unwrap().line, "GET /v1/drives HTTP/1.1");
+}
+
+#[test]
+fn device_details_read_firmware_build_and_separate_api_version() {
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"product":"C64 Ultimate","firmware_version":"1.2.1","git_commit_hash":"31687dbd","fpga_version":"126","core_version":"1.50","errors":[]}"#,
+    );
+    let info = client.info().unwrap();
+    assert_eq!(info.firmware_version, "1.2.1");
+    assert_eq!(info.git_commit_hash.as_deref(), Some("31687dbd"));
+    assert_eq!(info.fpga_version.as_deref(), Some("126"));
+    assert_eq!(info.core_version.as_deref(), Some("1.50"));
+    assert_eq!(server.join().unwrap().line, "GET /v1/info HTTP/1.1");
+
+    let (client, server) = mock("200 OK", r#"{"core_version":"1.50","errors":[]}"#);
+    let info = client.info().unwrap();
+    assert_eq!(info.core_version.as_deref(), Some("1.50"));
+    assert!(info.product.is_empty() && info.firmware_version.is_empty());
+    server.join().unwrap();
+
+    let (client, server) = mock("200 OK", r#"{"version":"0.1","errors":[]}"#);
+    assert_eq!(client.api_version().unwrap(), "0.1");
+    assert_eq!(server.join().unwrap().line, "GET /v1/version HTTP/1.1");
+}
+
+#[test]
+fn peripherals_read_retail_and_legacy_reports_without_losing_floppy_drives() {
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"drives":[
+        {"a":{"enabled":true,"bus_id":8,"image_file":"one.d64"}},
+        {"IEC Drive":{"bus_id":11,"enabled":false,"type":"DOS emulation","last_error":"73,U64HD ULTIMATE DOS V2.0,00,00","partitions":[{"id":1,"path":"/Temp/"},{"id":2,"path":"/SD/One/"}]}},
+        {"Printer Emulation":{"bus_id":4,"enabled":false}}],"errors":[]}"#,
+    );
+    let devices = client.peripherals().unwrap();
+    assert_eq!(devices.drives[0].image_file, "one.d64");
+    let iec = devices.iec.unwrap();
+    assert_eq!(iec.bus_id, Some(11));
+    assert_eq!(iec.enabled, Some(false));
+    assert_eq!(iec.device_type.as_deref(), Some("DOS emulation"));
+    assert_eq!(
+        iec.last_error.as_deref(),
+        Some("73,U64HD ULTIMATE DOS V2.0,00,00")
+    );
+    assert_eq!(
+        iec.partitions,
+        [
+            IecPartition {
+                id: 1,
+                path: "/Temp/".into()
+            },
+            IecPartition {
+                id: 2,
+                path: "/SD/One/".into()
+            },
+        ]
+    );
+    assert_eq!(
+        devices.printer,
+        Some(PrinterStatus {
+            enabled: Some(false),
+            bus_id: Some(4)
+        })
+    );
+    let request = server.join().unwrap();
+    assert_eq!(request.line, "GET /v1/drives HTTP/1.1");
+    assert_eq!(request.headers["x-password"], "test-password");
+
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"drives":[{"softiec":{"enabled":true}},{"printer":{"bus_id":5}}],"errors":[]}"#,
+    );
+    let devices = client.peripherals().unwrap();
+    assert_eq!(devices.iec.unwrap().enabled, Some(true));
+    assert_eq!(devices.printer.unwrap().enabled, None);
+    server.join().unwrap();
+
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"drives":[{"b":{"enabled":true}},{"softiec":{"partitions":"unsupported"}}],"errors":[]}"#,
+    );
+    let devices = client.peripherals().unwrap();
+    assert_eq!(devices.drives[0].drive, Drive::B);
+    assert_eq!(devices.iec, None);
+    assert_eq!(devices.printer, None);
+    server.join().unwrap();
+}
+
+#[test]
+fn configured_cartridge_distinguishes_a_named_cartridge_an_empty_setting_and_an_error() {
+    for (body, expected) in [
+        (
+            r#"{"C64 and Cartridge Settings":{"Cartridge":{"current":"Flash Cart.crt"},"Cartridge Preference":{"current":"Auto"}},"errors":[]}"#,
+            Some("Flash Cart.crt"),
+        ),
+        (
+            r#"{"C64 and Cartridge Settings":{"Cartridge":{"current":"","presets":[""],"default":""}},"errors":[]}"#,
+            None,
+        ),
+    ] {
+        let (client, server) = mock("200 OK", body);
+        assert_eq!(client.configured_cartridge().unwrap().as_deref(), expected);
+        let request = server.join().unwrap();
+        assert_eq!(
+            request.line,
+            "GET /v1/configs/C64%20and%20Cartridge%20Settings/Cartridge HTTP/1.1"
+        );
+        assert_eq!(request.headers["x-password"], "test-password");
+    }
+    for (status, body) in [
+        (
+            "200 OK",
+            r#"{"C64 and Cartridge Settings":{"Cartridge Preference":{"current":"Auto"}},"errors":[]}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"C64 and Cartridge Settings":{"Cartridge":{"current":null}},"errors":[]}"#,
+        ),
+        ("404 Not Found", r#"{"errors":["Unknown setting"]}"#),
+    ] {
+        let (client, server) = mock(status, body);
+        assert!(client.configured_cartridge().is_err());
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn mounted_image_guard_checks_every_drive_and_handles_device_aliases() {
+    let cases = [
+        (
+            "/USB0/DEMOS/GAME.D64",
+            r#"{"drives":[{"a":{"enabled":true,"image_file":"","image_path":""}},{"b":{"enabled":false,"image_file":"game.d64","image_path":"/Usb0/demos/"}}],"errors":[]}"#,
+        ),
+        (
+            "/USB0/demo/game.d64",
+            r#"{"drives":[{"a":{"image_file":"GAME.D64","image_path":"/MY SD CARD/demo"}}],"errors":[]}"#,
+        ),
+        (
+            "/USB0/demo/game.d64",
+            r#"{"drives":[{"c":{"image_file":"GAME.D64","image_path":""}}],"errors":[]}"#,
+        ),
+        (
+            "/USB0/demo/game.d64",
+            r#"{"drives":[{"a":{"image_file":"/usb0/demo/game.d64","image_path":""}}],"errors":[]}"#,
+        ),
+        (
+            "/USB0/demo/game.d64",
+            r#"{"drives":[{"a":{"image_file":"game.d64","image_path":"/USB0/demo/GAME.D64"}}],"errors":[]}"#,
+        ),
+        (
+            "/USB0/GAME.D64/GAME.D64",
+            r#"{"drives":[{"a":{"image_file":"game.d64","image_path":"/USB0/GAME.D64"}}],"errors":[]}"#,
+        ),
+        (
+            "/USB0/Folder Name/Long game name.d64",
+            r#"{"drives":[{"a":{"image_file":"LONGGA~1.D64","image_path":"\\USB0\\FOLDER~1\\"}}],"errors":[]}"#,
+        ),
+    ];
+    for (target, body) in cases {
+        let (client, server) = mock("200 OK", body);
+        assert!(
+            client
+                .ensure_image_unmounted(target)
+                .unwrap_err()
+                .contains("mounted"),
+            "{body}"
+        );
+        let request = server.join().unwrap();
+        assert_eq!(request.line, "GET /v1/drives HTTP/1.1");
+        assert_eq!(request.headers["x-password"], "test-password");
+    }
+}
+
+#[test]
+fn disk_publication_serializes_mount_and_eject_while_allowing_a_fresh_status_check() {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+    for mount in [true, false] {
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        let client = Arc::new(client);
+        let guard = client.lock_mount_changes().unwrap();
+        let (ready, started) = mpsc::channel();
+        let (finished, result) = mpsc::channel();
+        let other = Arc::clone(&client);
+        let worker = thread::spawn(move || {
+            ready.send(()).unwrap();
+            let response = if mount {
+                other.perform(
+                    MediaAction::Mount {
+                        drive: Drive::A,
+                        mode: MountMode::ReadOnly,
+                    },
+                    &MediaSource::Device("/Temp/test.d64".into()),
+                )
+            } else {
+                other.eject(Drive::A)
+            };
+            finished.send(response).unwrap();
+        });
+        started.recv().unwrap();
+        assert!(matches!(
+            result.recv_timeout(Duration::from_millis(50)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        drop(guard);
+        result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        worker.join().unwrap();
+        assert!(server.join().unwrap().line.starts_with("PUT /v1/drives/a:"));
+    }
+
+    let (client, server) = mock(
+        "200 OK",
+        r#"{"drives":[{"a":{"image_file":"","image_path":""}}],"errors":[]}"#,
+    );
+    let (done, checked) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let _publication = client.lock_mount_changes().unwrap();
+        done.send(client.ensure_image_unmounted("/Temp/test.d64"))
+            .unwrap();
+    });
+    checked
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(server.join().unwrap().line, "GET /v1/drives HTTP/1.1");
+}
+
+#[test]
+fn mounted_image_guard_clears_distinct_files_and_fails_closed_on_incomplete_status() {
+    const TARGET: &str = "/USB0/demo/game.d64";
+    for reply in [
+        r#"{"drives":[{"a":{"image_file":"","image_path":""}},{"b":{"image_file":"other.d64","image_path":"/USB0/demo/"}},{"IEC Drive":{"enabled":false,"type":"DOS emulation","partitions":[{"id":1,"path":"/Temp/"}]}},{"Printer Emulation":{}}],"errors":[]}"#,
+        r#"{"drives":[{"a":{"image_file":"GAME.D64","image_path":"/USB0/other/"}}],"errors":[]}"#,
+        r#"{"drives":[{"a":{"image_file":"/USB0/other/game.d64","image_path":""}}],"errors":[]}"#,
+    ] {
+        let (client, server) = mock("200 OK", reply);
+        client.ensure_image_unmounted(TARGET).unwrap();
+        server.join().unwrap();
+    }
+    for (status, reply) in [
+        ("200 OK", r#"{"drives":[],"errors":[]}"#),
+        (
+            "200 OK",
+            r#"{"drives":[{"a":{"enabled":false}}],"errors":[]}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"drives":[{"b":{"image_file":"","image_path":"/USB0/demo/"}}],"errors":[]}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"drives":[{"a":{"image_file":"","image_path":""}},{"softiec":{"enabled":false}}],"errors":[]}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"drives":[{"a":{"image_file":"","image_path":""}},{"IEC Drive":{"partitions":[{"path":"/USB0/demo/GAME.D64/inner/"}]}}],"errors":[]}"#,
+        ),
+        (
+            "200 OK",
+            r#"{"drives":[{"a":{"image_file":"","image_path":""}},{"a":{"image_file":"","image_path":""}}],"errors":[]}"#,
+        ),
+        ("200 OK", r#"{"drives":[],"errors":["Drive is busy"]}"#),
+        ("403 Forbidden", r#"{"errors":["Access denied"]}"#),
+        ("200 OK", r#"{"drives":false,"errors":[]}"#),
+    ] {
+        let (client, server) = mock(status, reply);
+        assert!(client.ensure_image_unmounted(TARGET).is_err(), "{reply}");
+        server.join().unwrap();
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let offline =
+        UltimateClient::new("127.0.0.1", listener.local_addr().unwrap().port(), "").unwrap();
+    drop(listener);
+    assert!(offline.ensure_image_unmounted(TARGET).is_err());
+}
+
+#[test]
+fn local_actions_send_binary_with_a_known_length_and_basename() {
+    let directory = tempfile::tempdir().unwrap();
+    for (filename, target) in [
+        ("program.prg", "/v1/runners:run_prg"),
+        ("cart.crt", "/v1/runners:run_crt"),
+        ("music.sid", "/v1/runners:sidplay"),
+        ("Disk One.D64", "/v1/drives/a:mount?type=d64&mode=readonly"),
+    ] {
+        let path = directory.path().join(filename);
+        let media = [0, 1, 8, 255];
+        std::fs::write(&path, media).unwrap();
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        client
+            .perform(
+                MediaAction::for_path(&path).unwrap(),
+                &MediaSource::Local(path),
+            )
+            .unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.line, format!("POST {target} HTTP/1.1"));
+        assert_eq!(request.headers["content-type"], "application/octet-stream");
+        assert_eq!(
+            request.headers["content-disposition"],
+            format!("attachment; filename=\"{filename}\"")
+        );
+        assert_eq!(request.body, media);
+    }
+}
+
+#[test]
+fn stored_actions_reference_encoded_device_paths_and_allow_writeback() {
+    let source = MediaSource::Device("/USB0/Disk #1 & 2.D71".into());
+    let action = MediaAction::Mount {
+        drive: Drive::B,
+        mode: MountMode::ReadWrite,
+    };
+    let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+    client.perform(action, &source).unwrap();
+    let request = server.join().unwrap();
+    assert_eq!(
+        request.line,
+        "PUT /v1/drives/b:mount?type=d71&mode=readwrite&image=%2FUSB0%2FDisk%20%231%20%26%202.D71 HTTP/1.1"
+    );
+    assert!(request.body.is_empty());
+    assert!(
+        client
+            .perform(action, &MediaSource::Local("disk.d71".into()))
+            .is_err()
+    );
+
+    let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+    client
+        .perform(
+            MediaAction::RunPrg,
+            &MediaSource::Device("/USB0/Demo.prg".into()),
+        )
+        .unwrap();
+    assert_eq!(
+        server.join().unwrap().line,
+        "PUT /v1/runners:run_prg?file=%2FUSB0%2FDemo.prg HTTP/1.1"
+    );
+}
+
+#[test]
+fn machine_commands_send_distinct_authenticated_requests() {
+    for (action, command) in [
+        (MachineAction::Reset, "reset"),
+        (MachineAction::Reboot, "reboot"),
+        (MachineAction::PowerOff, "poweroff"),
+        (MachineAction::MenuButton, "menu_button"),
+    ] {
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        assert_eq!(client.machine(action).unwrap(), MachineReply::Accepted);
+        let request = server.join().unwrap();
+        assert_eq!(request.line, format!("PUT /v1/machine:{command} HTTP/1.1"));
+        assert_eq!(request.headers["x-password"], "test-password");
+        assert!(request.body.is_empty());
+    }
+
+    let (client, server) = mock("200 OK", r#"{"errors":["Machine is busy"]}"#);
+    assert!(
+        client
+            .machine(MachineAction::Reset)
+            .unwrap_err()
+            .contains("Machine is busy")
+    );
+    server.join().unwrap();
+
+    let (client, server) = mock("200 OK", "");
+    assert!(client.machine(MachineAction::Reboot).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn power_off_distinguishes_lost_acknowledgements_from_rejected_requests() {
+    // The power-off can stop the HTTP server before the first response byte arrives.
+    let (client, server_socket) = listener();
+    let server = thread::spawn(move || {
+        let (stream, _) = server_socket.accept().unwrap();
+        read_request(&stream)
+    });
+    assert_eq!(
+        client.machine(MachineAction::PowerOff).unwrap(),
+        MachineReply::Unconfirmed
+    );
+    assert_eq!(
+        server.join().unwrap().line,
+        "PUT /v1/machine:poweroff HTTP/1.1"
+    );
+
+    for partial in ["", r#"{"errors":"#] {
+        let (client, server) = mock("200 OK", partial);
+        assert_eq!(
+            client.machine(MachineAction::PowerOff).unwrap(),
+            MachineReply::Unconfirmed
+        );
+        server.join().unwrap();
+    }
+    for (status, body, expected_error) in [
+        ("401 Unauthorized", "", "401"),
+        ("501 Not Implemented", r#"{"errors":[]}"#, "501"),
+        (
+            "200 OK",
+            r#"{"errors":["Device is busy"]}"#,
+            "Device is busy",
+        ),
+        ("200 OK", "not JSON", "Invalid Ultimate response"),
+    ] {
+        let (client, server) = mock(status, body);
+        let message = client.machine(MachineAction::PowerOff).unwrap_err();
+        assert!(message.contains(expected_error), "{message}");
+        server.join().unwrap();
+    }
+    let (client, server_socket) = listener();
+    drop(server_socket);
+    assert!(client.machine(MachineAction::PowerOff).is_err());
+
+    let (client, server) = mock("200 OK", "");
+    assert!(client.machine(MachineAction::MenuButton).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn command_errors_are_reported_even_when_http_succeeds() {
+    let (client, server) = mock("200 OK", r#"{"errors":["Drive is busy"]}"#);
+    let message = client.eject(Drive::B).unwrap_err();
+    assert!(message.contains("Drive is busy"));
+    assert_eq!(
+        server.join().unwrap().line,
+        "PUT /v1/drives/b:remove HTTP/1.1"
+    );
+
+    let (client, server) = mock("200 OK", "{}");
+    assert!(client.eject(Drive::A).is_err());
+    server.join().unwrap();
+}
+
+#[test]
+fn access_errors_preserve_firmware_reasons_and_use_a_neutral_fallback() {
+    let (client, server) = mock(
+        "403 Forbidden",
+        r#"{"errors":["Disk has been modified, save first"]}"#,
+    );
+    let message = client.eject(Drive::A).unwrap_err();
+    assert!(message.contains("403"));
+    assert!(message.contains("Disk has been modified, save first"));
+    server.join().unwrap();
+
+    for (status, body) in [
+        ("401 Unauthorized", ""),
+        ("403 Forbidden", r#"{"errors":[]}"#),
+    ] {
+        let (client, server) = mock(status, body);
+        let message = client.info().unwrap_err();
+        assert!(message.contains(status));
+        assert!(message.contains("denied access"));
+        assert!(!message.contains("password"));
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn endpoint_validation_accepts_hostnames_and_ipv6() {
+    for host in ["ultimate.local", "::1", "[::1]"] {
+        assert!(UltimateClient::new(host, 80, "").is_ok());
+    }
+    for host in [
+        "",
+        "http://example.org",
+        "user@other",
+        "server/path",
+        "[bad]",
+    ] {
+        assert!(UltimateClient::new(host, 80, "").is_err());
+    }
+    assert!(UltimateClient::new("host", 0, "").is_err());
+    assert!(UltimateClient::new("host", 80, "bad\r\nheader").is_err());
+    assert_eq!(MediaAction::for_path(Path::new("document.txt")), None);
+}

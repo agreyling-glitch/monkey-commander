@@ -269,7 +269,18 @@ pub(crate) fn check_entry_name(name: &str) -> io::Result<()> {
 // ───────────────────────────── FileSystem routing ─────────────────────────────
 
 pub fn read_dir(dir: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
+    list_entries(&resolve(dir)?, cancel)
+}
+
+pub(crate) fn read_panel_dir(dir: &Path, cancel: &AtomicBool, refresh: bool) -> io::Result<Vec<Entry>> {
     let node = resolve(dir)?;
+    if let Node::Ftp(ftp) = &node {
+        return ftp.panel_listing(refresh, cancel, || list_entries(&node, cancel));
+    }
+    list_entries(&node, cancel)
+}
+
+fn list_entries(node: &Node, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
     let items = node.list(cancel)?;
     let site = node.site().clone();
     Ok(items
@@ -289,6 +300,9 @@ pub fn stat(path: &Path) -> Option<Meta> {
 pub fn check_dir(dir: &Path) -> Result<(), String> {
     let shown = remote::display(dir).unwrap_or_else(|| dir.display().to_string());
     let node = resolve(dir).map_err(|e| e.to_string())?;
+    if matches!(&node, Node::Ftp(ftp) if ftp.has_panel_listing()) {
+        return Ok(());
+    }
     match node.stat() {
         Ok(Some(s)) if s.is_dir => Ok(()),
         Ok(Some(_)) => Err(trf!("{shown}: это не папка", "{shown}: not a folder")),

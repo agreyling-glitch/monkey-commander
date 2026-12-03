@@ -2,16 +2,17 @@
 //! as the cursor moves. Photos are decoded off the UI thread at screen size, the last
 //! few stay in memory and the neighbours of the current photo are decoded ahead, so
 //! stepping through a folder of pictures with the arrow keys is instant. Text files
-//! show their beginning; anything else gets a card with its icon, size and date.
+//! show their beginning and D64 images show their disk directory.
 
 use monkey_commander_domain::{tr, trf};
 use super::preview::{self, Content};
 use super::*;
 use monkey_commander_domain::entry::Entry;
+use monkey_commander_infra::d64::DiskFormat;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Photos are scaled down to this many pixels on the longer side: sharp in a pane
 /// even on a 4K screen, and much lighter to upload than the full picture.
@@ -35,14 +36,27 @@ enum Shown {
 }
 
 struct Loaded {
-    path: PathBuf,
+    file: PreviewFile,
     shown: Shown,
     info: String,
 }
 
 struct Job {
-    path: PathBuf,
+    file: PreviewFile,
     cancel: Arc<AtomicBool>,
+}
+
+/// Disk images commonly keep their size when files are added or renamed.
+#[derive(Clone, PartialEq, Eq)]
+struct PreviewFile {
+    path: PathBuf,
+    disk_revision: Option<(u64, Option<SystemTime>)>,
+}
+
+impl From<&Entry> for PreviewFile {
+    fn from(e: &Entry) -> Self {
+        Self { path: e.path.clone(), disk_revision: (e.ext == "d64").then_some((e.size, e.modified)) }
+    }
 }
 
 type Result = std::result::Result<(Content, String), String>;
@@ -51,15 +65,15 @@ pub(super) struct QuickView {
     /// The pane it takes the place of.
     pub side: usize,
     ctx: egui::Context,
-    target: Option<PathBuf>,
+    target: Option<PreviewFile>,
     target_since: Instant,
     /// The last photo or text drawn: kept on screen, dimmed, while the next one loads.
-    last: Option<PathBuf>,
+    last: Option<PreviewFile>,
     cache: VecDeque<Loaded>,
     jobs: Vec<Job>,
     running: Arc<AtomicUsize>,
-    tx: Sender<(PathBuf, Result)>,
-    rx: Receiver<(PathBuf, Result)>,
+    tx: Sender<(PreviewFile, Result)>,
+    rx: Receiver<(PreviewFile, Result)>,
 }
 
 impl Drop for QuickView {
@@ -72,11 +86,18 @@ impl Drop for QuickView {
 
 /// Whether quick view can draw the contents of this file.
 fn previewable(e: &Entry) -> bool {
-    !e.is_dir && !e.is_drive && !e.is_parent && (is_photo(e) || preview::is_text_extension(&e.ext))
+    !e.is_dir && !e.is_drive && !e.is_parent && (e.ext == "d64" || is_photo(e) || preview::is_text_extension(&e.ext))
 }
 
 fn is_photo(e: &Entry) -> bool {
     !e.is_dir && preview::is_photo_extension(&e.ext)
+}
+
+fn load(path: &Path, cancel: &AtomicBool) -> Result {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("d64")) {
+        return preview::load(path, cancel, MAX_SIDE).map_err(|e| e.to_string());
+    }
+    preview::disk::load(DiskFormat::D64, path, cancel)
 }
 
 impl QuickView {
@@ -96,26 +117,36 @@ impl QuickView {
         }
     }
 
-    fn cached(&self, path: &Path) -> Option<&Loaded> {
-        self.cache.iter().find(|l| l.path == path)
+    fn cached(&self, file: &PreviewFile) -> Option<&Loaded> {
+        self.cache.iter().find(|l| l.file == *file)
     }
 
-    fn loading(&self, path: &Path) -> bool {
-        self.jobs.iter().any(|j| j.path == path)
+    /// A D64 write can leave both its size and its filesystem timestamp unchanged.
+    pub(super) fn disk_changed(&mut self, path: &Path) {
+        if self.jobs.iter().any(|job| job.file.path.starts_with(path)) {
+            // An old result may already be in the channel under the same cache key.
+            *self = Self::new(&self.ctx, self.side);
+        } else {
+            self.cache.retain(|item| !item.file.path.starts_with(path));
+        }
+    }
+
+    fn loading(&self, file: &PreviewFile) -> bool {
+        self.jobs.iter().any(|j| j.file == *file)
     }
 
     /// Decoded results that came in: turn photos into textures and cache them.
     fn receive(&mut self) {
-        while let Ok((path, result)) = self.rx.try_recv() {
-            let Some(at) = self.jobs.iter().position(|j| j.path == path) else { continue };
+        while let Ok((file, result)) = self.rx.try_recv() {
+            let Some(at) = self.jobs.iter().position(|j| j.file == file) else { continue };
             self.jobs.remove(at);
             let (shown, info) = match result {
                 Ok((Content::Photo { pixels, dimensions }, info)) => {
-                    let texture = self.ctx.load_texture(format!("quick-view:{}", path.display()), pixels, egui::TextureOptions::LINEAR);
+                    let texture = self.ctx.load_texture(format!("quick-view:{}", file.path.display()), pixels, egui::TextureOptions::LINEAR);
                     (Shown::Photo(texture), format!("{} × {} · {info}", dimensions.0, dimensions.1))
                 }
                 Ok((Content::Text(mut text), info)) => {
-                    if text.len() > TEXT_LIMIT {
+                    if file.disk_revision.is_none() && text.len() > TEXT_LIMIT {
                         let mut end = TEXT_LIMIT;
                         while !text.is_char_boundary(end) {
                             end -= 1;
@@ -126,43 +157,43 @@ impl QuickView {
                 }
                 Err(e) => (Shown::Error(e), String::new()),
             };
-            self.cache.retain(|l| l.path != path);
+            self.cache.retain(|l| l.file.path != file.path);
             if self.cache.len() >= CACHE {
                 self.cache.pop_front();
             }
-            self.cache.push_back(Loaded { path, shown, info });
+            self.cache.push_back(Loaded { file, shown, info });
         }
     }
 
-    fn start(&mut self, path: PathBuf) {
+    fn start(&mut self, file: PreviewFile) {
         let cancel = Arc::new(AtomicBool::new(false));
-        let (flag, tx, ctx, running, file) = (cancel.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone(), path.clone());
+        let (flag, tx, ctx, running, source) = (cancel.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone(), file.clone());
         running.fetch_add(1, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("monkey-commander-quick-view".into()).spawn(move || {
-            let result = preview::load(&file, &flag, MAX_SIDE).map_err(|e| e.to_string());
+            let result = load(&source.path, &flag);
             running.fetch_sub(1, Ordering::Relaxed);
-            if !flag.load(Ordering::Relaxed) && tx.send((file, result)).is_ok() {
+            if !flag.load(Ordering::Relaxed) && tx.send((source, result)).is_ok() {
                 ctx.request_repaint();
             }
         });
         match spawned {
-            Ok(_) => self.jobs.push(Job { path, cancel }),
+            Ok(_) => self.jobs.push(Job { file, cancel }),
             Err(e) => {
                 self.running.fetch_sub(1, Ordering::Relaxed);
-                self.cache.push_back(Loaded { path, shown: Shown::Error(e.to_string()), info: String::new() });
+                self.cache.push_back(Loaded { file, shown: Shown::Error(e.to_string()), info: String::new() });
             }
         }
     }
 
     /// The nearest photos before and after the cursor, to decode ahead of time.
-    fn neighbours(panel: &Panel) -> Vec<PathBuf> {
+    fn neighbours(panel: &Panel) -> Vec<PreviewFile> {
         let mut out = Vec::new();
         let c = panel.cursor;
         let after = (c + 1..panel.visible.len()).take(LOOKAHEAD);
         let before = (0..c).rev().take(LOOKAHEAD);
         for range in [after.collect::<Vec<_>>(), before.collect()] {
             if let Some(e) = range.into_iter().filter_map(|i| panel.entry_at(i)).find(|e| is_photo(e)) {
-                out.push(e.path.clone());
+                out.push(e.into());
             }
         }
         out
@@ -170,20 +201,20 @@ impl QuickView {
 
     /// Decide what to decode now: the file under the cursor first, then its neighbours.
     fn schedule(&mut self, panel: &Panel) {
-        let current = panel.current().filter(|e| previewable(e)).map(|e| e.path.clone());
+        let current = panel.current().filter(|e| previewable(e)).map(PreviewFile::from);
         // a request nobody needs any more is dropped (the thread finishes on its own)
-        let mut wanted: Vec<PathBuf> = current.iter().cloned().collect();
+        let mut wanted: Vec<PreviewFile> = current.iter().cloned().collect();
         let remote = monkey_commander_domain::remote::is_remote(&panel.path);
         let current_ready = current.as_ref().map_or(true, |p| self.cached(p).is_some());
         if current_ready && !remote {
             wanted.extend(Self::neighbours(panel));
         }
         for j in &self.jobs {
-            if !wanted.contains(&j.path) {
+            if !wanted.contains(&j.file) {
                 j.cancel.store(true, Ordering::Relaxed);
             }
         }
-        self.jobs.retain(|j| wanted.contains(&j.path));
+        self.jobs.retain(|j| wanted.contains(&j.file));
         for path in wanted {
             if self.cached(&path).is_some() || self.loading(&path) {
                 continue;
@@ -211,14 +242,14 @@ impl QuickView {
     pub(super) fn ui(&mut self, ui: &mut Ui, rect: Rect, panel: &Panel, file_icons: Option<&mut crate::file_icons::FileIcons>) {
         self.receive();
         let entry = panel.current().filter(|e| !e.is_parent).cloned();
-        let path = entry.as_ref().map(|e| e.path.clone());
-        if path != self.target {
-            self.target = path;
+        let file = entry.as_ref().map(PreviewFile::from);
+        if file != self.target {
+            self.target = file;
             self.target_since = Instant::now();
         }
         self.schedule(panel);
-        if let Some(e) = entry.as_ref().filter(|e| previewable(e) && self.cached(&e.path).is_some()) {
-            self.last = Some(e.path.clone());
+        if self.target.as_ref().is_some_and(|f| self.cached(f).is_some()) {
+            self.last.clone_from(&self.target);
         }
 
         let p = ui.painter_at(rect);
@@ -228,7 +259,7 @@ impl QuickView {
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 40.0));
         p.rect_filled(head, rad(8.0), HEADER_BG());
         let title = entry.as_ref().map_or_else(|| tr!("Быстрый просмотр", "Quick view").to_string(), |e| e.name.clone());
-        let ready = entry.as_ref().and_then(|e| self.cached(&e.path));
+        let ready = self.target.as_ref().and_then(|f| self.cached(f));
         let info = match (&entry, ready) {
             (_, Some(l)) if !l.info.is_empty() => l.info.clone(),
             (Some(e), _) if e.is_dir => e.type_name.to_string(),
@@ -263,7 +294,7 @@ impl QuickView {
         // the file itself, or the previous one dimmed while it loads
         let (loaded, stale) = match ready {
             Some(l) => (Some(l), false),
-            None => (self.last.as_deref().and_then(|l| self.cached(l)), true),
+            None => (self.last.as_ref().and_then(|l| self.cached(l)), true),
         };
         match loaded {
             Some(Loaded { shown: Shown::Photo(texture), .. }) => {
@@ -274,13 +305,20 @@ impl QuickView {
                 let tint = if stale { Color32::from_white_alpha(90) } else { Color32::WHITE };
                 p.image(texture.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
             }
-            Some(Loaded { shown: Shown::Text(text), path, .. }) => {
+            Some(Loaded { shown: Shown::Text(text), file, .. }) => {
                 p.rect_filled(body, rad(8.0), INPUT_BG());
                 #[allow(deprecated)]
                 ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(body.shrink(10.0)), |ui| {
-                    egui::ScrollArea::both().id_salt(("quick-view-text", path)).auto_shrink([false, false]).show(ui, |ui| {
-                        ui.label(RichText::new(text.as_str()).font(mono(12.0)).color(if stale { MUTED() } else { TEXT() }));
+                    egui::ScrollArea::both().id_salt(("quick-view-text", &file.path)).auto_shrink([false, false]).show(ui, |ui| {
+                        ui.label(RichText::new(text.as_str()).font(if file.disk_revision.is_some() { disk_mono(12.0) } else { mono(12.0) }).color(if stale { MUTED() } else { TEXT() }));
                     });
+                });
+            }
+            Some(Loaded { shown: Shown::Error(err), .. }) if !stale && e.ext == "d64" => {
+                #[allow(deprecated)]
+                ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink(10.0)), |ui| {
+                    ui.label(RichText::new(tr!("Не удалось прочитать каталог D64", "Could not read the D64 directory")).strong());
+                    ui.colored_label(RED, err);
                 });
             }
             Some(Loaded { shown: Shown::Error(err), .. }) if !stale => {
@@ -321,4 +359,37 @@ fn card(p: &egui::Painter, body: Rect, e: &Entry, file_icons: Option<&mut crate:
         lines.push(format_time(e.modified));
     }
     p.text(pos2(c.x, ir.bottom() + 18.0), Align2::CENTER_CENTER, lines.join(" · "), regular(12.0), TEXT_SOFT());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monkey_commander_infra::zip::ZipWriter;
+
+    #[test]
+    fn zipped_disk_quick_view_displays_media_metadata_and_file_flags() {
+        let mut bytes = vec![0; 683 * 256];
+        let header = 17 * 21 * 256;
+        bytes[header..header + 3].copy_from_slice(&[18, 1, b'A']);
+        bytes[header + 0x90..header + 0x97].copy_from_slice(b"MY DISK");
+        bytes[header + 0xa2..header + 0xa4].copy_from_slice(b"42");
+        bytes[header + 0xa5..header + 0xa7].copy_from_slice(b"2A");
+        let entry = header + 256;
+        bytes[entry + 1] = 255;
+        bytes[entry + 2] = 0x42;
+        bytes[entry + 5..entry + 10].copy_from_slice(b"HELLO");
+        bytes[entry + 30] = 7;
+
+        let zip = std::env::temp_dir().join(format!("monkey-commander-quickview-disk-{}.zip", std::process::id()));
+        let mut writer = ZipWriter::create(&zip).unwrap();
+        writer.add_file("images/DEMO.D64", &mut bytes.as_slice(), None, |_| Ok(())).unwrap();
+        writer.finish().unwrap();
+        let result = load(&zip.join("images/DEMO.D64"), &AtomicBool::new(false));
+        std::fs::remove_file(zip).unwrap();
+        let (Content::Text(listing), info) = result.unwrap() else { panic!("expected a disk listing") };
+        assert!(listing.contains("\"MY DISK\"\nID 42    DOS 2A"));
+        let row = listing.lines().find(|line| line.contains("\"HELLO\"")).unwrap();
+        assert_eq!(row.split_whitespace().collect::<Vec<_>>(), ["7", "\"HELLO\"", "*PRG<"]);
+        assert!(info.contains("35"));
+    }
 }

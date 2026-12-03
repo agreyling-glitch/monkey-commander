@@ -86,10 +86,24 @@ pub enum Glyph {
     Search,
     Home,
     Desktop,
+    Fullscreen,
+    NoFrame,
+    Crop,
+    SharpPixels,
+    Scanlines,
+    Brightness,
+    Contrast,
+    Saturation,
+    Mute,
     Document,
     Download,
     Image,
     Music,
+    PreviousTune,
+    PlayPause,
+    NextTune,
+    FastForward,
+    StopPlayback,
     Video,
     Drive,
     Eye,
@@ -177,6 +191,56 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
     let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
     let w = r.width();
     match g {
+        Glyph::Fullscreen => {
+            for (x, y, dx, dy) in [(0.12, 0.12, 0.24, 0.24), (0.88, 0.12, -0.24, 0.24),
+                (0.12, 0.88, 0.24, -0.24), (0.88, 0.88, -0.24, -0.24)] {
+                p.add(Shape::line(vec![at(x + dx, y), at(x, y), at(x, y + dy)], s));
+            }
+        }
+        Glyph::NoFrame | Glyph::Scanlines => {
+            p.rect_stroke(Rect::from_min_max(at(0.1, 0.2), at(0.9, 0.8)), 2.0, s, eframe::egui::StrokeKind::Inside);
+            if g == Glyph::NoFrame {
+                p.line_segment([at(0.14, 0.9), at(0.86, 0.1)], s);
+            } else {
+                for y in [0.41, 0.59] { p.line_segment([at(0.26, y), at(0.74, y)], s); }
+            }
+        }
+        Glyph::Crop => {
+            p.add(Shape::line(vec![at(0.27, 0.07), at(0.27, 0.73), at(0.94, 0.73)], s));
+            p.add(Shape::line(vec![at(0.07, 0.27), at(0.73, 0.27), at(0.73, 0.94)], s));
+        }
+        Glyph::SharpPixels => {
+            for (x, y) in [(0.12, 0.56), (0.37, 0.31), (0.62, 0.06)] {
+                p.rect_filled(Rect::from_min_max(at(x, y), at(x + 0.25, y + 0.25)), 0., c);
+            }
+        }
+        Glyph::Brightness => {
+            p.circle_stroke(r.center(), w * 0.19, s);
+            for i in 0..8 {
+                let (y, x) = (i as f32 * PI / 4.0).sin_cos();
+                let ray = vec2(x, y) * w;
+                p.line_segment([r.center() + ray * 0.33, r.center() + ray * 0.46], s);
+            }
+        }
+        Glyph::Contrast => {
+            p.circle_stroke(r.center(), w * 0.36, s);
+            let half = (0..=12).map(|i| {
+                let (y, x) = (PI * (i as f32 / 12.0 - 0.5)).sin_cos();
+                r.center() + vec2(x, y) * w * 0.36
+            }).collect();
+            p.add(Shape::convex_polygon(half, c, Stroke::NONE));
+        }
+        Glyph::Saturation => {
+            p.add(Shape::closed_line(vec![at(0.5, 0.07), at(0.78, 0.47), at(0.81, 0.64),
+                at(0.72, 0.8), at(0.57, 0.89), at(0.41, 0.89), at(0.25, 0.79),
+                at(0.19, 0.64), at(0.22, 0.47)], s));
+        }
+        Glyph::Mute => {
+            p.add(Shape::closed_line(vec![at(0.09, 0.39), at(0.27, 0.39), at(0.48, 0.19),
+                at(0.48, 0.81), at(0.27, 0.61), at(0.09, 0.61)], s));
+            p.line_segment([at(0.62, 0.37), at(0.88, 0.63)], s);
+            p.line_segment([at(0.88, 0.37), at(0.62, 0.63)], s);
+        }
         Glyph::Search => {
             p.circle_stroke(at(0.44, 0.44), w * 0.25, s);
             p.line_segment([at(0.63, 0.63), at(0.84, 0.84)], s);
@@ -212,6 +276,25 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
                 s,
             ));
             p.circle_filled(at(0.66, 0.37), w * 0.07, c);
+        }
+        Glyph::PreviousTune | Glyph::NextTune => {
+            let (back, tip, bar) = if g == Glyph::PreviousTune { (0.82, 0.35, 0.20) } else { (0.18, 0.65, 0.80) };
+            p.add(Shape::convex_polygon(vec![at(back, 0.17), at(tip, 0.50), at(back, 0.83)], c, Stroke::NONE));
+            p.line_segment([at(bar, 0.18), at(bar, 0.82)], s);
+        }
+        Glyph::PlayPause => {
+            p.add(Shape::convex_polygon(vec![at(0.08, 0.17), at(0.50, 0.50), at(0.08, 0.83)], c, Stroke::NONE));
+            for x in [0.57, 0.80] {
+                p.rect_filled(Rect::from_min_max(at(x, 0.18), at(x + 0.11, 0.82)), 0.0, c);
+            }
+        }
+        Glyph::FastForward => {
+            for x in [0.08, 0.49] {
+                p.add(Shape::convex_polygon(vec![at(x, 0.18), at(x + 0.42, 0.50), at(x, 0.82)], c, Stroke::NONE));
+            }
+        }
+        Glyph::StopPlayback => {
+            p.rect_filled(Rect::from_min_max(at(0.19, 0.19), at(0.81, 0.81)), 1.0, c);
         }
         Glyph::Music => {
             p.line_segment([at(0.4, 0.74), at(0.4, 0.22)], s);

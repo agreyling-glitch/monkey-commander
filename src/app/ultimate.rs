@@ -1,0 +1,964 @@
+//! Device status and file actions for explicitly connected C64 Ultimates.
+mod disk_set;
+mod keyboard;
+mod live_screen;
+mod live_window;
+mod pane_menu;
+pub(super) use pane_menu::{button_fill, pane_menu};
+pub use pane_menu::PaneCommand;
+
+use super::*;
+use super::remote::UltimateTarget;
+pub(super) use disk_set::DiskSet;
+use disk_set::{DiskMount, SetEditor};
+use live_screen::LiveScreen;
+pub(super) use live_screen::picture::destroy as destroy_picture_shader;
+use live_window::live_viewport_id;
+use monkey_commander_domain::remote::{self as remote_path, Protocol, Site};
+use monkey_commander_infra::ultimate::{DeviceInfo, Drive, MachineAction, MachineReply, MediaAction, MediaSource, MountMode, PeripheralStatus, SidControl, UltimateClient};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+
+fn live_option(ui: &mut Ui, icon: Glyph, label: &str, selected: bool, enabled: bool, shortcut: &str) -> Response {
+    let style = if selected { MenuRowStyle::Checked } else { MenuRowStyle::Normal };
+    let row = menu_row(ui, Some(icon), label, shortcut, enabled, style);
+    row.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, selected, label));
+    row
+}
+
+pub(super) fn supports_file(path: &Path) -> bool {
+    if remote_path::is_d64_view(path) { return false; }
+    MediaAction::for_path(path).is_some() && if is_remote(path) {
+        remote_path::split(path).is_some_and(|(site, _)| site.protocol == Protocol::Ftp)
+    } else {
+        !monkey_commander_infra::archive::is_member(path)
+    }
+}
+
+fn source_on(path: &Path, target: &Site) -> Option<MediaSource> {
+    if is_remote(path) {
+        let (site, path) = remote_path::split(path)?;
+        (site.protocol == Protocol::Ftp && site == *target).then_some(MediaSource::Device(path))
+    } else {
+        Some(MediaSource::Local(path.to_owned()))
+    }
+}
+
+fn drive_name(drive: Drive) -> &'static str {
+    match drive {
+        Drive::A => tr!("Дисковод A", "Drive A"),
+        Drive::B => tr!("Дисковод B", "Drive B"),
+    }
+}
+
+fn machine_label(action: MachineAction) -> &'static str {
+    match action {
+        MachineAction::Reset => tr!("Сбросить C64", "Reset C64"),
+        MachineAction::Reboot => tr!("Перезагрузить C64", "Reboot C64"),
+        MachineAction::PowerOff => tr!("Выключить C64", "Power off C64"),
+        MachineAction::MenuButton => tr!("Нажать кнопку меню", "Press menu button"),
+    }
+}
+
+fn target_label(target: &UltimateTarget) -> String {
+    if target.name.is_empty() || target.name == target.site.host {
+        format!("{}:{}", target.site.host, target.http_port)
+    } else {
+        format!("{} ({}:{})", target.name, target.site.host, target.http_port)
+    }
+}
+
+enum Request {
+    Refresh,
+    FreezeCrt(PathBuf),
+    Sid(SidControl),
+    Machine(MachineAction),
+    Eject(Drive),
+    Perform(MediaAction, MediaSource),
+    MountSet(DiskMount),
+}
+
+struct Status {
+    peripherals: Result<PeripheralStatus, String>,
+    cartridge: Result<Option<String>, String>,
+    info: Result<DeviceInfo, String>,
+    api_version: Result<String, String>,
+}
+
+fn status_row(ui: &mut Ui, label: &str, value: &str) -> egui::Response {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(label);
+        ui.label(value)
+    }).inner
+}
+
+fn peripheral_row(ui: &mut Ui, name: &str, number: Option<u8>, enabled: Option<bool>) {
+    let label = number.map_or_else(|| name.to_owned(), |number| format!("{name} ({number})"));
+    let state = match enabled {
+        Some(true) => tr!("Включено", "Enabled"),
+        Some(false) => tr!("Отключено", "Disabled"),
+        None => tr!("Нет данных", "Not reported"),
+    };
+    status_row(ui, &label, state);
+}
+
+impl Status {
+    fn show_peripherals(&self, ui: &mut Ui) {
+        ui.separator();
+        match &self.peripherals {
+            Ok(peripherals) => {
+                if peripherals.drives.is_empty() {
+                    ui.label(tr!("Устройство не сообщило о дисководах A и B.", "The device reported no A or B drives."));
+                }
+                let iec = peripherals.iec.as_ref();
+                peripheral_row(ui, tr!("Дисковод IEC", "IEC drive"), iec.and_then(|d| d.bus_id), iec.and_then(|d| d.enabled));
+                if let Some(iec) = iec {
+                    ui.indent("ultimate-iec", |ui| {
+                        if let Some(kind) = &iec.device_type { ui.label(kind); }
+                        for part in &iec.partitions {
+                            status_row(ui, &trf!("Раздел {}", "Partition {}", part.id), &part.path);
+                        }
+                        if let Some(message) = &iec.last_error {
+                            status_row(ui, tr!("Статус DOS", "DOS status"), message);
+                        }
+                    });
+                }
+                let printer = peripherals.printer.as_ref();
+                peripheral_row(ui, tr!("Принтер", "Printer"), printer.and_then(|p| p.bus_id), printer.and_then(|p| p.enabled));
+            }
+            Err(error) => {
+                ui.colored_label(RED, trf!("Состояние дисководов и принтера недоступно: {error}", "Drive and printer status unavailable: {error}"));
+            }
+        }
+        let label = tr!("Картридж в настройках", "Configured cartridge");
+        match &self.cartridge {
+            Ok(value) => {
+                status_row(ui, label, value.as_deref().unwrap_or(tr!("Не выбран", "None configured")));
+            }
+            Err(error) => {
+                status_row(ui, label, tr!("Недоступно", "Unavailable")).on_hover_text(error);
+            }
+        }
+    }
+
+    fn show_details(&self, ui: &mut Ui) {
+        egui::CollapsingHeader::new(tr!("Сведения об устройстве", "Device details"))
+            .id_salt("ultimate-device-details")
+            .default_open(false)
+            .show(ui, |ui| {
+                let unavailable = tr!("Недоступно", "Unavailable");
+                let info = self.info.as_ref().ok();
+                for (label, value) in [
+                    (tr!("Прошивка", "Firmware"), info.map(|i| i.firmware_version.as_str())),
+                    ("FPGA", info.and_then(|i| i.fpga_version.as_deref())),
+                    (tr!("Ядро C64", "C64 core"), info.and_then(|i| i.core_version.as_deref())),
+                    (tr!("Сборка прошивки", "Firmware build"), info.and_then(|i| i.git_commit_hash.as_deref())),
+                ] {
+                    let row = status_row(ui, label, value.filter(|v| !v.is_empty()).unwrap_or(unavailable));
+                    if let Err(error) = &self.info { row.on_hover_text(error); }
+                }
+                let version = self.api_version.as_deref().ok().filter(|v| !v.is_empty()).unwrap_or(unavailable);
+                let api = status_row(ui, "REST API", version);
+                if let Err(error) = &self.api_version { api.on_hover_text(error); }
+            });
+    }
+}
+
+enum Notice {
+    Acknowledged(String),
+    PowerOffUnconfirmed,
+}
+
+impl Notice {
+    fn text(&self) -> &str {
+        match self {
+            Self::Acknowledged(text) => text,
+            Self::PowerOffUnconfirmed => tr!("Полный ответ на команду выключения не получен. Проверьте, выключился ли C64.", "No complete reply to the power-off command. Check whether the C64 turned off."),
+        }
+    }
+}
+
+struct Update {
+    command: Result<Option<Notice>, String>,
+    status: Option<Status>,
+}
+
+struct Pending {
+    receiver: Receiver<Result<Update, String>>,
+    changes_device: bool,
+    disk_change: Option<DiskChange>,
+    finish_on_exit: Option<std::thread::JoinHandle<()>>,
+}
+
+enum DiskChange {
+    Set(DiskMount),
+    Other(Drive),
+    PowerOff,
+}
+
+fn perform_request(client: &UltimateClient, request: Request) -> Result<Option<Notice>, String> {
+    let notice = match request {
+        Request::Refresh => None,
+        Request::FreezeCrt(path) => {
+            client.freeze_to_crt(&path)?;
+            Some(trf!("Снимок CRT сохранён в {}", "Freeze cartridge saved to {}", path.display()))
+        }
+        Request::Sid(control) => {
+            client.control_sid(control)?;
+            None
+        }
+        Request::MountSet(mount) => {
+            client.mount_disk_in_set(mount.drive, mount.expected.as_deref(), &mount.image)?;
+            None
+        }
+        Request::Machine(action) => {
+            if client.machine(action)? == MachineReply::Unconfirmed {
+                return Ok(Some(Notice::PowerOffUnconfirmed));
+            }
+            Some(match action {
+                MachineAction::Reset => tr!("Команда сброса C64 принята.", "C64 reset command accepted."),
+                MachineAction::Reboot => tr!("Команда перезагрузки C64 принята.", "C64 reboot command accepted."),
+                MachineAction::PowerOff => tr!("Команда выключения C64 принята.", "C64 power-off command accepted."),
+                MachineAction::MenuButton => tr!("Кнопка меню Ultimate нажата.", "Ultimate menu button pressed."),
+            }.into())
+        }
+        Request::Eject(drive) => {
+            client.eject(drive)?;
+            Some(trf!("{}: диск извлечён", "{} ejected", drive_name(drive)))
+        }
+        Request::Perform(action, source) => {
+            client.perform(action, &source)?;
+            Some(match action {
+                MediaAction::RunPrg => tr!("Программа запущена", "Program started").into(),
+                MediaAction::RunCrt => tr!("Картридж запущен", "Cartridge started").into(),
+                MediaAction::PlaySid => tr!("Воспроизведение SID начато", "SID playback started").into(),
+                MediaAction::Mount { drive, .. } => trf!("Образ подключён к {}", "Disk mounted in {}", drive_name(drive)),
+            })
+        }
+    };
+    Ok(notice.map(Notice::Acknowledged))
+}
+
+fn execute(target: UltimateTarget, request: Request) -> Result<Update, String> {
+    let client = target.client;
+    // A disk may still be mounted after an eject was rejected or timed out. Read
+    // the current state even on failure and leave any command retry to the user.
+    // A successful power-off takes the REST server offline.
+    let refresh = !matches!(&request, Request::Machine(MachineAction::PowerOff) | Request::Sid(_) | Request::FreezeCrt(_));
+    let command = perform_request(&client, request);
+    let status = refresh.then(|| Status {
+        peripherals: client.peripherals(),
+        cartridge: client.configured_cartridge(),
+        info: client.info(),
+        api_version: client.api_version(),
+    });
+    Ok(Update { command, status })
+}
+
+pub(super) struct UltimateDialog {
+    command_only: bool,
+    file: Option<PathBuf>,
+    set_editor: Option<SetEditor>,
+    live_screen: Option<LiveScreen>,
+    targets: Vec<UltimateTarget>,
+    selected: Option<usize>,
+    refresh: bool,
+    writable: bool,
+    confirm_machine: Option<MachineAction>,
+    status: Option<Status>,
+    notice: Option<Notice>,
+    error: Option<String>,
+    pending: Option<Pending>,
+}
+
+impl UltimateDialog {
+    fn new(file: Option<PathBuf>, targets: Vec<UltimateTarget>) -> Self {
+        let selected = (targets.len() == 1).then_some(0);
+        Self {
+            command_only: false, file, set_editor: None, live_screen: None, targets, selected, refresh: selected.is_some(), writable: false,
+            confirm_machine: None, status: None, notice: None, error: None, pending: None,
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context, request: Request) {
+        if self.pending.is_some() { return; }
+        let Some(target) = self.selected.map(|i| self.targets[i].clone()) else { return };
+        let (tx, rx) = mpsc::channel();
+        let wake = waker(ctx);
+        let changes_device = !matches!(&request, Request::Refresh);
+        let disk_change = match &request {
+            Request::MountSet(mount) => Some(DiskChange::Set(mount.clone())),
+            Request::Perform(MediaAction::Mount { drive, .. }, _) | Request::Eject(drive) => Some(DiskChange::Other(*drive)),
+            Request::Machine(MachineAction::PowerOff) => Some(DiskChange::PowerOff),
+            _ => None,
+        };
+        let stop_preview = if matches!(disk_change, Some(DiskChange::PowerOff)) {
+            self.live_screen.as_mut().map(LiveScreen::stop_for_power_off)
+        } else {
+            None
+        };
+        let finish_on_exit = stop_preview.is_some() || matches!(request, Request::FreezeCrt(_));
+        self.status = None;
+        self.notice = None;
+        self.error = None;
+        match std::thread::Builder::new().name("ultimate-control".into()).spawn(move || {
+            if let Some(finish) = stop_preview { finish(); }
+            let _ = tx.send(execute(target, request));
+            wake.wake();
+        }) {
+            Ok(worker) => {
+                self.pending = Some(Pending { receiver: rx, changes_device, disk_change, finish_on_exit: finish_on_exit.then_some(worker) });
+                ctx.request_repaint();
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn poll(&mut self, sets: &mut Vec<DiskSet>) {
+        let Some(pending) = self.pending.as_ref() else { return };
+        let update = match pending.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(tr!("Поток управления Ultimate остановлен", "The Ultimate worker stopped").into()),
+        };
+        let disk_change = self.pending.take().and_then(|pending| pending.disk_change);
+        match update {
+            Ok(update) => {
+                if let Some(index) = self.selected {
+                    let client = &self.targets[index].client;
+                    match disk_change {
+                        Some(DiskChange::Set(mount)) if update.command.is_ok() => {
+                            if let Some(editor) = self.set_editor.take() {
+                                editor.activate(client, sets);
+                            } else if let Some(set) = sets.iter_mut().find(|s| s.for_drive(client, mount.drive)) {
+                                set.confirm_mount(&mount.image);
+                            }
+                        }
+                        Some(DiskChange::Other(drive)) => {
+                            if let Some(set) = sets.iter_mut().find(|s| s.for_drive(client, drive)) { set.invalidate(); }
+                        }
+                        Some(DiskChange::PowerOff) if update.command.is_ok() => {
+                            for set in sets.iter_mut().filter(|s| s.belongs_to(client)) { set.invalidate(); }
+                        }
+                        _ => {}
+                    }
+                    if let Some(Ok(status)) = update.status.as_ref().map(|s| &s.peripherals) {
+                        for set in sets.iter_mut().filter(|s| s.belongs_to(client)) {
+                            set.observe(&status.drives);
+                        }
+                    }
+                }
+                self.apply(update);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn apply(&mut self, update: Update) {
+        match update.command {
+            Ok(notice) => self.notice = notice,
+            Err(command_error) => self.error = Some(command_error),
+        }
+        self.status = update.status;
+    }
+
+    fn can_close(&self) -> bool {
+        !self.pending.as_ref().is_some_and(|p| p.changes_device)
+    }
+
+    pub(super) fn has_live_screen(&self) -> bool {
+        self.live_screen.is_some()
+    }
+
+    pub(super) fn shutdown_video(&mut self) {
+        if let Some(screen) = &mut self.live_screen { screen.shutdown(); }
+        if let Some(worker) = self.pending.as_mut().and_then(|p| p.finish_on_exit.take()) {
+            let _ = worker.join();
+        }
+    }
+
+    pub(super) fn capture_keys(&mut self, raw: &mut egui::RawInput) -> bool {
+        self.live_screen.as_mut().is_some_and(|screen| screen.capture_keys(raw))
+    }
+
+    pub(super) fn release_keyboard(&mut self) {
+        if let Some(screen) = &mut self.live_screen { screen.release_keyboard(); }
+    }
+
+    fn machine_buttons(&mut self, ui: &mut Ui, picture: config::LivePicture, other_viewer: bool) -> (bool, Option<Request>) {
+        let Some(selected) = self.selected else { return (false, None) };
+        ui.add_enabled_ui(self.pending.is_none() && !self.refresh, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let open = ui.add_enabled(!other_viewer, egui::Button::new(tr!("Экран C64", "Live screen")))
+                    .on_disabled_hover_text(tr!("Закройте экран другого Ultimate перед открытием этого.", "Close the other Ultimate’s Live screen to open this one.")).clicked();
+                if open { self.open_live(ui.ctx(), selected, picture); }
+                let request = self.machine_action_buttons(ui);
+                if self.live_screen.is_some() && self.confirm_machine.is_some() {
+                    self.release_keyboard();
+                    ui.ctx().send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
+                }
+                (open, request)
+            }).inner
+        }).inner
+    }
+
+    fn machine_action_buttons(&mut self, ui: &mut Ui) -> Option<Request> {
+        let menu = ui.button(machine_label(MachineAction::MenuButton))
+            .on_hover_text(tr!("Открывает или закрывает меню на Ultimate.", "Opens or closes the menu on the Ultimate."))
+            .clicked();
+        for action in [MachineAction::Reset, MachineAction::Reboot, MachineAction::PowerOff] {
+            if ui.button(machine_label(action)).clicked() { self.confirm_machine = Some(action); }
+        }
+        menu.then_some(Request::Machine(MachineAction::MenuButton))
+    }
+
+    fn open_live(&mut self, ctx: &egui::Context, selected: usize, picture: config::LivePicture) {
+        if self.has_live_screen() {
+            ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
+        } else {
+            self.notice = None;
+            self.error = None;
+            self.live_screen = Some(LiveScreen::open(self.targets[selected].clone(), ctx, picture));
+        }
+    }
+
+    fn command_feedback(&self, ui: &mut Ui) {
+        if let Some(notice) = &self.notice {
+            let color = if matches!(notice, Notice::PowerOffUnconfirmed) { YELLOW } else { GREEN };
+            ui.colored_label(color, notice.text());
+        }
+        if let Some(error) = &self.error { ui.label(RichText::new(error).color(RED)); }
+        if self.pending.is_some() {
+            ui.horizontal(|ui| { ui.spinner(); ui.label(tr!("Ожидание Ultimate…", "Waiting for the Ultimate…")); });
+        }
+    }
+
+    fn confirm_machine_ui(&mut self, ctx: &egui::Context, action: MachineAction, esc: bool) -> Option<Request> {
+        let target = &self.targets[self.selected?];
+        let label = machine_label(action);
+        let warning = match action {
+            MachineAction::Reset => tr!("Сброс остановит текущую программу и сохранит активную конфигурацию картриджа.", "Reset stops the running program and keeps the current cartridge configuration."),
+            MachineAction::Reboot => tr!("Перезагрузка остановит текущую программу и загрузит сохранённую конфигурацию картриджа.", "Reboot stops the running program and reloads the saved cartridge configuration."),
+            MachineAction::PowerOff => tr!("C64 выключится. Сохраните работу перед выключением.", "The C64 will turn off. Save your work before powering off."),
+            MachineAction::MenuButton => return None,
+        };
+        let mut confirm = false;
+        let mut cancel = esc;
+        dialog(ctx, "ultimate-machine-confirm", 420.0_f32.min(ctx.content_rect().width() - 52.0), |ui| {
+            dialog_header(ui, Glyph::Game, BLUE(), label, Some(&target_label(target)));
+            ui.label(warning);
+            ui.add_space(8.0);
+            buttons_row(ui, |ui| {
+                let color = if action == MachineAction::PowerOff { RED } else { BLUE() };
+                confirm = btn(ui, label, color, Color32::WHITE).clicked();
+                cancel |= ui.button(tr!("Отмена", "Cancel")).clicked();
+            });
+        });
+        if confirm || cancel { self.confirm_machine = None; }
+        (confirm && !cancel).then_some(Request::Machine(action))
+    }
+
+    fn choose_target(&mut self, ui: &mut Ui) {
+        if self.targets.is_empty() { return; }
+        if self.targets.len() == 1 {
+            ui.label(target_label(&self.targets[0]));
+            return;
+        }
+        let previous = self.selected;
+        let title = self.selected.map(|i| target_label(&self.targets[i])).unwrap_or_else(|| tr!("Выберите устройство…", "Choose a device…").into());
+        ui.add_enabled_ui(self.pending.is_none() && self.live_screen.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("ultimate-target").selected_text(title).show_ui(ui, |ui| {
+                for (i, target) in self.targets.iter().enumerate() {
+                    ui.selectable_value(&mut self.selected, Some(i), target_label(target));
+                }
+            });
+        });
+        if self.selected != previous {
+            self.status = None;
+            self.error = None;
+            self.notice = None;
+            self.writable = false;
+            self.refresh = true;
+        }
+    }
+
+    fn controls(&mut self, ui: &mut Ui, sets: &[DiskSet]) -> Option<Request> {
+        let status = self.status.as_ref()?;
+        if let Ok(info) = &status.info && !info.product.is_empty() {
+            ui.label(&info.product);
+        }
+        let media = self.file.as_ref().and_then(|path| {
+            let target = &self.targets[self.selected?];
+            Some((MediaAction::for_path(path)?, source_on(path, &target.site)?))
+        });
+        let disk = matches!(&media, Some((MediaAction::Mount { .. }, _)));
+        if disk {
+            if matches!(&media, Some((_, MediaSource::Device(_)))) {
+                ui.checkbox(&mut self.writable, tr!("Сохранять изменения в образе на Ultimate", "Save disk writes to the image on the Ultimate"));
+            } else {
+                ui.label(tr!("Локальный образ будет защищён от записи. Чтобы сохранять изменения, скопируйте его на Ultimate клавишей F5 и подключите копию.", "This image will mount read-only. To save changes, use F5 to copy it to the Ultimate and mount that copy."));
+            }
+        }
+        let mut request = None;
+        let drives = status.peripherals.as_ref().map(|p| p.drives.as_slice()).unwrap_or_default();
+        for drive in drives {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| {
+                let name = drive_name(drive.drive);
+                ui.strong(match drive.bus_id {
+                    Some(bus) => format!("{name} ({bus})"),
+                    None => name.to_owned(),
+                });
+                let mounted = !drive.image_file.is_empty();
+                let image = if !drive.enabled {
+                    tr!("Отключён", "Disabled")
+                } else if mounted {
+                    &drive.image_file
+                } else {
+                    tr!("Пусто", "Empty")
+                };
+                ui.label(image).on_hover_text(&drive.image_path);
+                if drive.enabled && disk {
+                    let label = if mounted { tr!("Заменить диск", "Replace disk") } else { tr!("Подключить диск", "Mount disk") };
+                    if ui.button(label).clicked() {
+                        if let Some((_, source)) = &media {
+                            let mode = if self.writable { MountMode::ReadWrite } else { MountMode::ReadOnly };
+                            request = Some(Request::Perform(MediaAction::Mount { drive: drive.drive, mode }, source.clone()));
+                        }
+                    }
+                }
+                if drive.enabled && mounted && ui.button(tr!("Извлечь", "Eject")).clicked() {
+                    request = Some(Request::Eject(drive.drive));
+                }
+            });
+            if let Some(index) = self.selected
+                && let Some(set) = DiskSet::find(sets, &self.targets[index].client, drive.drive)
+                && let Some(mount) = set.controls(ui, drive)
+            {
+                request = Some(Request::MountSet(mount));
+            }
+        }
+        status.show_peripherals(ui);
+        if let Some((action, source)) = media {
+            let label = match action {
+                MediaAction::RunPrg => tr!("Запустить PRG", "Run PRG"),
+                MediaAction::RunCrt => tr!("Запустить картридж", "Run cartridge"),
+                MediaAction::PlaySid => tr!("Воспроизвести SID", "Play SID"),
+                MediaAction::Mount { .. } => return request,
+            };
+            ui.separator();
+            if matches!(action, MediaAction::RunPrg | MediaAction::RunCrt) {
+                ui.label(tr!("Запуск заменит текущую программу на Ultimate.", "Running this file replaces the current program on the Ultimate."));
+            }
+            if btn(ui, label, BLUE(), Color32::WHITE).clicked() {
+                request = Some(Request::Perform(action, source));
+            }
+        }
+        request
+    }
+}
+
+fn context_row(ui: &mut Ui, glyph: Glyph, label: &str, shortcut: &str) -> Response {
+    let response = menu_row(ui, Some(glyph), label, shortcut, true, MenuRowStyle::Ultimate);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+}
+
+pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_commander_domain::Entry>, sessions: &[UltimateTarget]) -> Option<Action> {
+    let media = entry.filter(|e| !e.is_dir && supports_file(&e.path)
+        && remote::site_for(&panel.path).is_none_or(|site| sessions.iter().any(|t| t.site == site)));
+    let blank = blank_d64::available(panel);
+    if media.is_none() && !blank { return None; }
+
+    menu_sep(ui);
+    let mut chosen = None;
+    if let Some(e) = media {
+        if e.ext.eq_ignore_ascii_case("crt") {
+            chosen = run_cart_item(ui, &e.path, sessions);
+        }
+        if e.ext.eq_ignore_ascii_case("sid") && let Some(site) = remote::site_for(&e.path)
+            && sessions.iter().any(|t| t.site == site)
+            && context_row(ui, Glyph::Music, tr!("Воспроизвести SID", "Play SID"), "").clicked() {
+            chosen = Some(Action::PlaySid(site, e.path.clone()));
+        }
+        if panel.marked.contains(&e.path)
+            && let Some(images) = selected_disk_set(&panel.path, &panel.all, &panel.marked)
+            && context_row(ui, Glyph::Drive, tr!("Создать набор дисков…", "Create disk set…"), "").clicked() {
+            chosen = Some(Action::UltimateDiskSet(images));
+        }
+        if context_row(ui, Glyph::Drive, "C64 Ultimate…", "").clicked() {
+            chosen = Some(Action::Ultimate(Some(e.path.clone())));
+        }
+    }
+    if blank && context_row(ui, Glyph::Drive, tr!("Создать пустой D64…", "Create blank D64…"), "").clicked() {
+        chosen = Some(Action::CreateBlankD64);
+    }
+    menu_sep(ui);
+    if chosen.is_some() { ui.close(); }
+    chosen
+}
+
+fn run_cart_item(ui: &mut Ui, path: &Path, sessions: &[UltimateTarget]) -> Option<Action> {
+    let site = remote::site_for(path);
+    let mut targets = sessions.iter().filter(|t| site.as_ref().is_none_or(|s| *s == t.site)).peekable();
+    let first = targets.next()?;
+    let label = tr!("Запустить картридж", "Run Cart");
+    let choose = |ui: &mut Ui, target: &UltimateTarget, text: &str| {
+        if context_row(ui, Glyph::Game, text, "").clicked() {
+            Some(Action::RunCart(target.site.clone(), path.to_owned()))
+        } else { None }
+    };
+    if targets.peek().is_none() {
+        return choose(ui, first, label);
+    }
+    let mut selected = None;
+    let row = context_row(ui, Glyph::Game, label, "›");
+    egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
+        for target in std::iter::once(first).chain(targets) {
+            if let Some(action) = choose(ui, target, &target_label(target)) {
+                selected = Some(action);
+                ui.close();
+            }
+        }
+    });
+    selected
+}
+
+impl MonkeyCommanderApp {
+    pub(super) fn run_media(&mut self, ctx: &egui::Context, site: &Site, path: &Path, action: MediaAction) {
+        let Some(target) = self.ultimate_sessions.iter().find(|t| t.site == *site).cloned() else {
+            self.toast(tr!("Ultimate отключён.", "The Ultimate is disconnected."), true);
+            return;
+        };
+        if MediaAction::for_path(path) != Some(action) || !supports_file(path) {
+            self.toast(tr!("Выберите поддерживаемый файл для подключённого Ultimate.", "Select a supported file for the connected Ultimate."), true);
+            return;
+        }
+        let Some(source) = source_on(path, site) else { return };
+        let mut d = self.ultimate_controller(UltimateDialog::new(None, vec![target]));
+        if d.pending.is_some() || d.confirm_machine.is_some() {
+            self.detached_ultimate = Some(d);
+            self.toast(tr!("Сначала завершите текущую операцию Ultimate.", "Finish the current Ultimate action first."), false);
+            return;
+        }
+        d.command_only = true;
+        d.refresh = false;
+        d.start(ctx, Request::Perform(action, source));
+        self.modal = Modal::Ultimate(d);
+    }
+
+    pub(super) fn open_ultimate_disk_set(&mut self, paths: Vec<PathBuf>) {
+        let targets = self.ultimate_targets(paths.first().map(PathBuf::as_path));
+        let editor = targets.first().and_then(|target| SetEditor::from_paths(&paths, &target.site));
+        let Some(editor) = editor else {
+            self.toast(tr!("Выберите не менее двух разных образов дисков в FTP-панели одного Ultimate.", "Select at least two different disk images from the same Ultimate FTP pane."), true);
+            return;
+        };
+        let mut dialog = UltimateDialog::new(None, targets);
+        dialog.set_editor = Some(editor);
+        self.show_ultimate_status(dialog);
+    }
+
+    pub(super) fn open_ultimate(&mut self, file: Option<PathBuf>) {
+        if file.as_deref().is_some_and(|path| !supports_file(path)) {
+            self.toast(tr!("Выберите файл PRG, CRT, SID или поддерживаемый образ диска. Файлы внутри образа или архива сначала извлеките через F5.", "Select a PRG, CRT, SID or supported disk image. For files inside an image or archive, extract them with F5 first."), true);
+            return;
+        }
+        let targets = self.ultimate_targets(file.as_deref());
+        self.show_ultimate_status(UltimateDialog::new(file, targets));
+    }
+
+    fn show_ultimate_status(&mut self, dialog: UltimateDialog) {
+        self.modal = Modal::Ultimate(self.ultimate_controller(dialog));
+    }
+
+    fn ultimate_controller(&mut self, mut dialog: UltimateDialog) -> Box<UltimateDialog> {
+        // Reuse the running session so a second invocation can focus its window,
+        // and machine actions from either window share one confirmation and worker.
+        let index = self.detached_ultimate.as_ref().and_then(|active| {
+            let current = &active.targets[active.selected?];
+            dialog.targets.iter().position(|t| t.site.host.eq_ignore_ascii_case(&current.site.host) && t.http_port == current.http_port)
+        });
+        if let Some(index) = index && let Some(mut active) = self.detached_ultimate.take() {
+            active.command_only = false;
+            active.file = dialog.file.take();
+            active.set_editor = dialog.set_editor.take();
+            active.targets = dialog.targets;
+            active.selected = Some(index);
+            active.writable = false;
+            active.refresh = active.pending.is_none();
+            active
+        } else {
+            Box::new(dialog)
+        }
+    }
+
+    fn draw_live_window(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, embedded_close: bool) {
+        if let Some(picture) = d.live_window_ui(ctx, embedded_close)
+            && picture != self.settings.live_picture {
+            self.settings.live_picture = picture;
+            self.save_settings();
+        }
+    }
+
+    pub(super) fn detached_ultimate_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.detached_ultimate.take() else { return };
+        d.poll(&mut self.ultimate_disk_sets);
+        self.draw_live_window(ctx, &mut d, false);
+        if d.has_live_screen() || d.pending.is_some() { self.detached_ultimate = Some(d); }
+    }
+
+    pub(super) fn ultimate_ui(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, esc: bool) -> bool {
+        d.poll(&mut self.ultimate_disk_sets);
+        if d.has_live_screen() {
+            self.draw_live_window(ctx, d, esc && ctx.embed_viewports());
+            if ctx.embed_viewports() { return true; }
+        } else if let Some(action) = d.confirm_machine {
+            if let Some(request) = d.confirm_machine_ui(ctx, action, esc) { d.start(ctx, request); }
+            return true;
+        }
+        if d.command_only {
+            if d.pending.is_some() {
+                dialog(ctx, "ultimate-pane-command", 360.0, |ui| { d.command_feedback(ui); });
+                return true;
+            }
+            if let Some(error) = &d.error {
+                self.toast(error, true);
+            } else if let Some(notice) = &d.notice {
+                self.toast(notice.text(), matches!(notice, Notice::PowerOffUnconfirmed));
+            }
+            return false;
+        }
+        let mut close = esc;
+        let mut connect = false;
+        dialog(ctx, "ultimate", 520.0_f32.min(ctx.content_rect().width() - 36.0), |ui| {
+            let title = if d.set_editor.is_some() { tr!("Набор дисков", "Disk set") } else { "C64 Ultimate" };
+            dialog_header(ui, Glyph::Game, BLUE(), title, None);
+            if d.confirm_machine.is_some() { ui.disable(); }
+            if let Some(file) = &d.file {
+                let name = file.display().to_string();
+                ui.add(egui::Label::new(RichText::new(&name).color(TEXT_SOFT())).truncate()).on_hover_text(name);
+                ui.add_space(6.0);
+            }
+            if d.targets.is_empty() {
+                ui.label(tr!("Подключитесь к устройству через профиль C64 Ultimate.", "Connect to the device using a C64 Ultimate profile."));
+                connect = btn(ui, tr!("Подключиться…", "Connect…"), BLUE(), Color32::WHITE).clicked();
+            } else {
+                d.choose_target(ui);
+                let mut request = if let Some(editor) = &mut d.set_editor {
+                    let peripherals = d.status.as_ref().map(|s| s.peripherals.as_ref());
+                    ui.add_enabled_ui(d.pending.is_none(), |ui| {
+                        editor.controls(ui, peripherals, &self.ultimate_disk_sets, &d.targets[0].client)
+                    }).inner.map(Request::MountSet)
+                } else {
+                    let (open_live, machine) = d.machine_buttons(ui, self.settings.live_picture, self.detached_ultimate.is_some());
+                    close |= open_live && !ctx.embed_viewports();
+                    let media = egui::ScrollArea::vertical()
+                        .max_height((ctx.content_rect().height() - 310.0).max(80.0))
+                        .show(ui, |ui| {
+                            let request = d.controls(ui, &self.ultimate_disk_sets);
+                            if let Some(status) = &d.status { status.show_details(ui); }
+                            request
+                        }).inner;
+                    machine.or(media)
+                };
+                d.command_feedback(ui);
+                if d.pending.is_none() && d.selected.is_some() && ui.button(tr!("Обновить состояние", "Refresh status")).clicked() {
+                    request = Some(Request::Refresh);
+                }
+                if std::mem::take(&mut d.refresh) { request = Some(Request::Refresh); }
+                if let Some(request) = request { d.start(ctx, request); }
+            }
+            ui.add_space(10.0);
+            buttons_row(ui, |ui| {
+                if ui.add_enabled(d.can_close(), egui::Button::new(tr!("Закрыть", "Close"))).clicked() { close = true; }
+            });
+        });
+        if connect { self.open_ultimate_connect(d.file.take()); }
+        !(close && d.can_close()) && !connect
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peripheral_status_and_collapsible_versions_survive_a_partial_refresh() {
+        use monkey_commander_infra::ultimate::{IecPartition, IecStatus, PrinterStatus};
+        let mut status = Status {
+            peripherals: Ok(PeripheralStatus {
+                drives: Vec::new(),
+                iec: Some(IecStatus {
+                    enabled: Some(false), bus_id: Some(11), device_type: Some("DOS emulation".into()),
+                    last_error: Some("73,DOS,00,00".into()),
+                    partitions: vec![IecPartition { id: 1, path: "/Temp/".into() }],
+                }),
+                printer: Some(PrinterStatus { enabled: Some(true), bus_id: Some(4) }),
+            }),
+            cartridge: Ok(None),
+            info: Ok(DeviceInfo {
+                product: "C64 Ultimate".into(), firmware_version: "1.2.1".into(), fpga_version: Some("126".into()),
+                core_version: Some("1.50".into()), git_commit_hash: Some("31687dbd".into()),
+            }),
+            api_version: Ok("0.1".into()),
+        };
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut render = |status: Option<&Status>, events| {
+            time += 0.25;
+            let mut out = ctx.run_ui(egui::RawInput {
+                events, time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 560.0))),
+                ..Default::default()
+            }, |ui| {
+                if let Some(status) = status {
+                    status.show_peripherals(ui);
+                    status.show_details(ui);
+                }
+            });
+            out.textures_delta.clear();
+            out.shapes.into_iter().filter_map(|s| match s.shape {
+                egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.size() * 0.5)),
+                _ => None,
+            }).collect::<std::collections::HashMap<_, _>>()
+        };
+        let collapsed = render(Some(&status), vec![]);
+        for value in ["DOS emulation", "73,DOS,00,00", "/Temp/", tr!("Не выбран", "None configured"),
+            tr!("Отключено", "Disabled"), tr!("Включено", "Enabled")] {
+            assert!(collapsed.contains_key(value), "Expected {value}");
+        }
+        assert!(!collapsed.contains_key("1.2.1"));
+        let pos = collapsed[tr!("Сведения об устройстве", "Device details")];
+        for pressed in [true, false] {
+            render(Some(&status), vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+            }]);
+        }
+        let open = render(Some(&status), vec![]);
+        for version in ["1.2.1", "126", "1.50", "31687dbd", "0.1"] { assert!(open.contains_key(version)); }
+
+        render(None, vec![]); // The dialog clears its old values while refreshing.
+        status.info = Err("Info unsupported".into());
+        status.cartridge = Err("Config unavailable".into());
+        status.api_version = Ok("0.2".into());
+        let refreshed = render(Some(&status), vec![]);
+        for value in ["0.2", "/Temp/", tr!("Недоступно", "Unavailable")] { assert!(refreshed.contains_key(value)); }
+        for stale in ["1.2.1", "0.1", tr!("Не выбран", "None configured")] { assert!(!refreshed.contains_key(stale)); }
+    }
+
+    #[test]
+    fn restart_and_power_off_require_confirmation_while_the_menu_button_sends_once() {
+        let target = UltimateTarget {
+            site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),
+            name: "C64".into(), http_port: 80, client: Arc::new(UltimateClient::new("ultimate", 80, "").unwrap()),
+        };
+        let mut d = UltimateDialog::new(None, vec![target]);
+        d.refresh = false;
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.insert(semibold(12.0).family, fonts.families[&egui::FontFamily::Proportional].clone());
+        ctx.set_fonts(fonts);
+        let mut time = 0.0;
+        let mut frame = |d: &mut UltimateDialog, events, esc| {
+            time += 0.25;
+            let mut sent = None;
+            let mut out = ctx.run_ui(egui::RawInput {
+                events, time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                ..Default::default()
+            }, |ui| {
+                if let Some(action) = d.confirm_machine {
+                    if let Some(Request::Machine(action)) = d.confirm_machine_ui(&ctx, action, esc) { sent = Some(action); }
+                } else {
+                    if let Some(Request::Machine(action)) = d.machine_buttons(ui, Default::default(), false).1 { sent = Some(action); }
+                }
+            });
+            out.textures_delta.clear();
+            (out.shapes, sent)
+        };
+        let button_center = |shapes: &[egui::epaint::ClippedShape], label: &str| {
+            shapes.iter().rev().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("Expected button {label}"))
+        };
+        let click = |pos, pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+        }];
+        for (action, cancel) in [
+            (MachineAction::Reset, true), (MachineAction::Reset, false), (MachineAction::Reboot, false),
+            (MachineAction::PowerOff, true), (MachineAction::PowerOff, false),
+        ] {
+            frame(&mut d, vec![], false);
+            let main_button = button_center(&frame(&mut d, vec![], false).0, machine_label(action));
+            frame(&mut d, click(main_button, true), false);
+            assert_eq!(frame(&mut d, click(main_button, false), false).1, None);
+            assert_eq!(d.confirm_machine, Some(action));
+            frame(&mut d, vec![], false);
+            let confirmation = button_center(&frame(&mut d, vec![], false).0, machine_label(action));
+            if cancel {
+                if action == MachineAction::PowerOff {
+                    let cancel = button_center(&frame(&mut d, vec![], false).0, tr!("Отмена", "Cancel"));
+                    frame(&mut d, click(cancel, true), false);
+                    assert_eq!(frame(&mut d, click(cancel, false), false).1, None);
+                } else {
+                    assert_eq!(frame(&mut d, vec![], true).1, None);
+                }
+            } else {
+                frame(&mut d, click(confirmation, true), false);
+                assert_eq!(frame(&mut d, click(confirmation, false), false).1, Some(action));
+            }
+            assert!(d.confirm_machine.is_none());
+            assert_eq!(frame(&mut d, vec![], false).1, None);
+        }
+        let menu = MachineAction::MenuButton;
+        let button = button_center(&frame(&mut d, vec![], false).0, machine_label(menu));
+        assert_eq!(frame(&mut d, click(button, true), false).1, None);
+        assert_eq!(frame(&mut d, click(button, false), false).1, Some(menu));
+        assert!(d.confirm_machine.is_none());
+        assert_eq!(frame(&mut d, vec![], false).1, None);
+    }
+
+    #[test]
+    fn rejected_eject_keeps_the_refreshed_disk_available_for_manual_retry() {
+        let mut dialog = UltimateDialog::new(None, vec![]);
+        let drive = monkey_commander_infra::ultimate::DriveStatus {
+            drive: Drive::A, enabled: true, bus_id: Some(8),
+            image_file: "Saves.d64".into(), image_path: "/USB0/".into(),
+        };
+        dialog.apply(Update {
+            command: Err("Disk is busy".into()),
+            status: Some(Status {
+                peripherals: Ok(PeripheralStatus { drives: vec![drive.clone()], iec: None, printer: None }),
+                cartridge: Ok(None), info: Err("Unavailable".into()), api_version: Err("Unavailable".into()),
+            }),
+        });
+        assert_eq!(dialog.status.unwrap().peripherals.unwrap().drives, vec![drive]);
+        assert_eq!(dialog.error.as_deref(), Some("Disk is busy"));
+        assert!(dialog.notice.is_none());
+    }
+
+    #[test]
+    fn device_paths_require_the_matching_ftp_session() {
+        let site = Site::parse_url("ftp://anonymous@ultimate").unwrap();
+        let file = site.path("/USB0/Game Disk.d64");
+        assert_eq!(source_on(&file, &site), Some(MediaSource::Device("/USB0/Game Disk.d64".into())));
+        let different_port = Site { port: 2121, ..site.clone() };
+        assert_eq!(source_on(&file, &different_port), None);
+        let ssh = Site { protocol: Protocol::Sftp, ..site.clone() };
+        assert_eq!(source_on(&ssh.path("/USB0/Game Disk.d64"), &site), None);
+        let share = Path::new(r"\\nas\Games\Game Disk.d64");
+        assert_eq!(source_on(share, &site), Some(MediaSource::Local(share.into())));
+    }
+
+    #[test]
+    fn multiple_ultimates_wait_for_an_explicit_choice() {
+        let target = |host: &str| UltimateTarget {
+            site: Site::parse(Protocol::Ftp, &format!("anonymous@{host}")).unwrap(),
+            name: host.into(), http_port: 80, client: Arc::new(UltimateClient::new(host, 80, "").unwrap()),
+        };
+        let one = UltimateDialog::new(None, vec![target("one")]);
+        assert_eq!(one.selected, Some(0));
+        let two = UltimateDialog::new(None, vec![target("one"), target("two")]);
+        assert_eq!(two.selected, None);
+        assert!(!two.refresh);
+    }
+}

@@ -66,6 +66,29 @@ impl ColumnLayout {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LivePicture {
+    pub monitor_frame: bool,
+    pub hide_border: bool,
+    pub sharp_bilinear: bool,
+    pub crt: bool,
+    pub brightness: i32,
+    pub contrast: i32,
+    pub saturation: i32,
+}
+
+impl Default for LivePicture {
+    fn default() -> Self {
+        Self { monitor_frame: true, hide_border: false, sharp_bilinear: false, crt: false, brightness: 0, contrast: 100, saturation: 100 }
+    }
+}
+
+impl LivePicture {
+    pub fn uses_shader(self) -> bool {
+        self.sharp_bilinear || self.crt || self.brightness != 0 || self.contrast != 100 || self.saturation != 100
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub show_hidden: bool,
@@ -108,6 +131,7 @@ pub struct Settings {
     pub hotkeys: std::collections::BTreeMap<String, String>,
     /// Font, corner rounding and colour theme.
     pub appearance: Appearance,
+    pub live_picture: LivePicture,
     disk: storage::DiskState,
 }
 
@@ -122,11 +146,25 @@ pub struct Connection {
     pub key_file: String,
     /// The password (or key passphrase) is kept in the Windows Credential Manager.
     pub save_password: bool,
+    /// An explicitly configured Ultimate uses FTP for files and HTTP for device controls.
+    pub ultimate_http_port: Option<u16>,
 }
 
 impl Connection {
     pub fn title(&self) -> &str {
         if self.name.trim().is_empty() { &self.url } else { &self.name }
+    }
+
+    pub fn same_profile(&self, other: &Self) -> bool {
+        self.url == other.url && self.ultimate_http_port == other.ultimate_http_port
+    }
+
+    /// A device password is shared with the specified HTTP service only.
+    pub fn credential_target(&self) -> std::borrow::Cow<'_, str> {
+        match self.ultimate_http_port {
+            Some(port) => format!("ultimate:{port}:{}", self.url).into(),
+            None => self.url.as_str().into(),
+        }
     }
 }
 
@@ -243,6 +281,7 @@ impl Default for Settings {
             connections: Vec::new(),
             hotkeys: Default::default(),
             appearance: Appearance::default(),
+            live_picture: LivePicture::default(),
             disk: Default::default(),
         }
     }
@@ -328,6 +367,19 @@ impl Settings {
                 ["restore_session", v] => s.restore_session = flag(v),
                 ["tray_icon", v] => s.tray_icon = flag(v),
                 ["close_to_tray", v] => s.close_to_tray = flag(v),
+                ["live_monitor_frame", "0"] => s.live_picture.monitor_frame = false,
+                ["live_hide_border", v] => s.live_picture.hide_border = flag(v),
+                ["live_monitor_frame", "1" | "cyberpunk"] => s.live_picture.monitor_frame = true,
+                ["live_picture", sharp, crt, brightness, contrast, saturation] => {
+                    s.live_picture = LivePicture {
+                        sharp_bilinear: flag(sharp),
+                        crt: flag(crt),
+                        brightness: brightness.parse::<i32>().unwrap_or(0).clamp(-100, 100),
+                        contrast: contrast.parse::<i32>().unwrap_or(100).clamp(0, 200),
+                        saturation: saturation.parse::<i32>().unwrap_or(100).clamp(0, 200),
+                        ..s.live_picture
+                    };
+                }
                 ["multi_instance", v] => s.multi_instance = flag(v),
                 ["hotkey", id, keys] => {
                     s.hotkeys.insert(unesc(id), unesc(keys));
@@ -386,9 +438,20 @@ impl Settings {
                         }
                     }
                 }
-                ["connection", name, url, key, save] => s.connections.push(Connection {
-                    name: unesc(name), url: unesc(url), key_file: unesc(key), save_password: *save == "1",
-                }),
+                ["connection", name, url, key, save, extras @ ..] => {
+                    let ultimate_http_port = match extras {
+                        [] => None,
+                        [port] if url.starts_with("ftp://") => match port.parse::<u16>() {
+                            Ok(port) if port > 0 => Some(port),
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    s.connections.push(Connection {
+                        name: unesc(name), url: unesc(url), key_file: unesc(key),
+                        save_password: *save == "1", ultimate_http_port,
+                    });
+                }
                 ["find_mask", v] if s.find_masks.len() < HISTORY_LEN => s.find_masks.push(unesc(v)),
                 ["find_text", v] if s.find_texts.len() < HISTORY_LEN => s.find_texts.push(unesc(v)),
                 ["place", g, name, path, rest @ ..] => {
@@ -452,6 +515,12 @@ language	{}
             self.appearance.light_preset.key(),
             self.appearance.dark_preset.key()
         ));
+        let picture = self.live_picture;
+        let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
+        out.push_str(&format!("live_monitor_frame\t{frame}\n"));
+        out.push_str(&format!("live_hide_border\t{}\n", b(picture.hide_border)));
+        out.push_str(&format!("live_picture\t{}\t{}\t{}\t{}\t{}\n", b(picture.sharp_bilinear),
+            b(picture.crt), picture.brightness, picture.contrast, picture.saturation));
         for m in &self.rename_masks {
             out.push_str(&format!("rename_mask	{}
 ", esc(m)));
@@ -470,7 +539,11 @@ language	{}
             out.push_str(&format!("hotkey\t{}\t{}\n", esc(id), esc(keys)));
         }
         for c in &self.connections {
-            out.push_str(&format!("connection\t{}\t{}\t{}\t{}\n", esc(&c.name), esc(&c.url), esc(&c.key_file), b(c.save_password)));
+            out.push_str(&format!("connection\t{}\t{}\t{}\t{}", esc(&c.name), esc(&c.url), esc(&c.key_file), b(c.save_password)));
+            if let Some(port) = c.ultimate_http_port {
+                out.push_str(&format!("\t{port}"));
+            }
+            out.push('\n');
         }
         for m in &self.find_masks {
             out.push_str(&format!("find_mask\t{}\n", esc(m)));
@@ -543,8 +616,9 @@ mod tests {
     fn connections_round_trip() {
         let mut s = Settings::default();
         s.connections = vec![
-            Connection { name: "Сайт\tпрод".into(), url: "sftp://bob@host:2222".into(), key_file: r"C:\keys\id ed".into(), save_password: false },
-            Connection { name: String::new(), url: "ftps://root@h".into(), key_file: String::new(), save_password: true },
+            Connection { name: "Сайт\tпрод".into(), url: "sftp://bob@host:2222".into(), key_file: r"C:\keys\id ed".into(), ..Default::default() },
+            Connection { url: "ftps://root@h".into(), save_password: true, ..Default::default() },
+            Connection { name: "C64".into(), url: "ftp://anonymous@ultimate".into(), ultimate_http_port: Some(8080), ..Default::default() },
         ];
         assert_eq!(Settings::from_text(&s.to_text()).connections, s.connections);
         assert_eq!(s.connections[1].title(), "ftps://root@h");
@@ -636,6 +710,9 @@ mod tests {
         assert!(d.restore_session && d.tray_icon && !d.close_to_tray && !d.multi_instance);
         let mut s = Settings::default();
         s.close_to_tray = true;
+        s.live_picture = LivePicture { monitor_frame: true, hide_border: true, sharp_bilinear: true, crt: true, brightness: -20, contrast: 145, saturation: 0 };
+        assert!(!Settings::from_text("live_monitor_frame\t0\n").live_picture.monitor_frame);
+        assert!(Settings::from_text("live_monitor_frame\t1\n").live_picture.monitor_frame);
         s.multi_instance = true;
         s.tray_icon = false;
         s.rename_masks = vec!["[N]_[C]".into()];
@@ -645,6 +722,8 @@ mod tests {
             active: 1,
         };
         let r = Settings::from_text(&s.to_text());
+        assert_eq!(r.live_picture, s.live_picture);
+        assert_eq!(d.live_picture, LivePicture::default());
         assert_eq!(r.session, s.session);
         assert_eq!(r.rename_masks, s.rename_masks);
         assert!(r.close_to_tray && r.multi_instance && !r.tray_icon);

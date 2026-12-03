@@ -24,6 +24,10 @@ pub trait FileSystem: Send + Sync + 'static {
     /// Items of `dir`, without "..", hidden ones included (flagged in `Entry::hidden`).
     /// Should give up with `ErrorKind::Interrupted` soon after `cancel` is set.
     fn read_dir(&self, dir: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>>;
+    /// Pane navigation may reuse a recent listing. Reloads must read the directory again.
+    fn read_panel_dir(&self, dir: &Path, cancel: &AtomicBool, _refresh: bool) -> io::Result<Vec<Entry>> {
+        self.read_dir(dir, cancel)
+    }
     /// Metadata of one item, following links; `None` if it does not exist.
     fn stat(&self, path: &Path) -> Option<Meta>;
     /// Whether `dir` can be opened as a folder (error text for the user if not).

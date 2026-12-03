@@ -201,18 +201,69 @@ pub fn split(path: &Path) -> Option<(Site, String)> {
     Some((site, format!("/{}", parts.join("/"))))
 }
 
+fn disk_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("d64"))
+}
+
+/// Reserve the complete virtual scheme, including malformed or overly deep
+/// paths. They must never fall back to ordinary filesystem writes.
+pub fn is_d64_view(path: &Path) -> bool {
+    path.to_str().and_then(|uri| uri.split_once(':')).is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("d64+ftp") || scheme.eq_ignore_ascii_case("d64+ftps")
+    })
+}
+
+/// A view is explicitly entered from a file row. Its scheme keeps a server
+/// directory named `disk.d64` and ordinary copies of that file unambiguous.
+/// `split` and `is_remote` accept only physical endpoints, never virtual ones.
+pub fn d64_view(raw: &Path) -> Option<PathBuf> {
+    let (site, path) = split(raw)?;
+    if !matches!(site.protocol, Protocol::Ftp | Protocol::Ftps) || !disk_name(path.rsplit('/').next()?) {
+        return None;
+    }
+    Some(PathBuf::from(format!("d64+{}{path}", site.url())))
+}
+
+/// Resolve a virtual location to the FTP image and its single
+/// optional member. Parent FTP directories can themselves have a .d64 suffix.
+pub fn d64_parts(view: &Path) -> Option<(PathBuf, PathBuf)> {
+    if !is_d64_view(view) { return None; }
+    let uri = view.to_str()?;
+    let (site, path) = split(Path::new(&uri[4..]))?;
+    if !matches!(site.protocol, Protocol::Ftp | Protocol::Ftps) { return None; }
+    let (parent, leaf) = path.rsplit_once('/')?;
+    if disk_name(leaf) {
+        return Some((site.path(&path), PathBuf::new()));
+    }
+    if !disk_name(parent.rsplit('/').next()?) { return None; }
+    Some((site.path(parent), PathBuf::from(leaf)))
+}
+
 /// Same location written the canonical way (`/` separators, no trailing slash).
 pub fn normalize(path: &Path) -> Option<PathBuf> {
+    if let Some((image, member)) = d64_parts(path) {
+        let root = d64_view(&image)?;
+        return Some(if member.as_os_str().is_empty() { root }
+            else { PathBuf::from(format!("{}/{}", root.to_str()?, member.to_str()?)) });
+    }
     split(path).map(|(site, p)| site.path(&p))
 }
 
 /// What the address bar shows for a remote path.
 pub fn display(path: &Path) -> Option<String> {
+    if let Some((image, member)) = d64_parts(path) {
+        let image = image.to_str()?;
+        return Some(if member.as_os_str().is_empty() { image.to_string() }
+            else { format!("{image}/{}", member.to_str()?) });
+    }
     split(path).map(|(site, p)| format!("{}{p}", site.url()))
 }
 
 /// Parent folder; `None` for the server root.
 pub fn parent(path: &Path) -> Option<PathBuf> {
+    if let Some((image, member)) = d64_parts(path) {
+        return if member.as_os_str().is_empty() { parent(&image) } else { d64_view(&image) };
+    }
     let (site, p) = split(path)?;
     if p == "/" {
         return None;
@@ -296,5 +347,32 @@ mod tests {
         assert!(starts_with(&p.join("x"), &p));
         assert!(!starts_with(Path::new("sftp://bob@h/home/bobby"), &p));
         assert!(!starts_with(Path::new("sftp://eve@h/home/bob/x"), &p));
+    }
+
+    #[test]
+    fn ftp_disk_view_keeps_file_folder_and_flat_member_identities_distinct() {
+        let raw = Path::new("FTPS://me@[::1]:990/real.d64/Mixed DISK.D64");
+        let image = PathBuf::from("ftps://me@[::1]:990/real.d64/Mixed DISK.D64");
+        let view = d64_view(raw).unwrap();
+        assert_eq!(view, Path::new("d64+ftps://me@[::1]:990/real.d64/Mixed DISK.D64"));
+        assert_eq!(d64_parts(&view), Some((image.clone(), PathBuf::new())));
+        let member = view.join("DATA (2).seq");
+        assert_eq!(d64_parts(&member), Some((image.clone(), PathBuf::from("DATA (2).seq"))));
+        assert_eq!(display(&member).as_deref(), Some("ftps://me@[::1]:990/real.d64/Mixed DISK.D64/DATA (2).seq"));
+        assert_eq!(normalize(&member).unwrap().to_str().unwrap(), "d64+ftps://me@[::1]:990/real.d64/Mixed DISK.D64/DATA (2).seq");
+        assert_eq!(crate::paths::parent_of(&member).as_ref(), Some(&view));
+        assert_eq!(crate::paths::parent_of(&view), Some(PathBuf::from("ftps://me@[::1]:990/real.d64")));
+        assert!(is_remote(&image));
+        assert!(!is_remote(&view) && split(&member).is_none());
+        assert!(d64_parts(&image).is_none());
+        let too_deep = member.join("too-deep");
+        assert!(d64_parts(&too_deep).is_none() && is_d64_view(&too_deep));
+        assert!(is_d64_view(Path::new("D64+FTP:malformed")));
+        assert!(!is_d64_view(&image));
+        assert!(d64_view(Path::new("sftp://me@host/x.d64")).is_none());
+        assert!(d64_view(Path::new("ftp://me@host/x.zip")).is_none());
+        assert!(d64_parts(Path::new("d64+sftp://me@host/x.d64")).is_none());
+        let root_disk = d64_view(Path::new("ftp://me@host/D.D64")).unwrap();
+        assert_eq!(parent(&root_disk), Some(PathBuf::from("ftp://me@host/")));
     }
 }
