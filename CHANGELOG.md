@@ -6,8 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-06
+
+### Fixed
+
+- Fixed red duplicate-widget warnings and conflicting file-row interactions when both panes are visible.
+
+### Added
+
+- The website’s Changelog page is generated from the same release notes as the app whenever the site is published.
+- Help → Changelog shows the full release history inside Monkey Commander, starting with unreleased changes.
+- Live View remembers the screenshot folder and Capture to folder setting between sessions.
+- View → Thumbnail View (Ctrl+Shift+T) shows a grid of image previews with filenames underneath in the active tab. The grid adapts to the pane width and supports arrow-key navigation. The shortcut appears in F1 Help and can be reassigned in Settings.
+- Help → About Monkey Commander has a custom monkey-face icon.
+- F3 displays SID tune credits, subtunes, playback hardware and header details. Right-click a local or SMB SID file to play it on a connected Ultimate.
+- Alt+F2 copies a Live View screenshot. Enable Capture → Capture to folder to also save every screenshot as a timestamped PNG in your chosen folder.
+- Live screen → Capture → Screen shot renders the C64 picture at monitor scale and crops clipboard images and PNGs to the picture edges. Windowed captures preserve the C64 border setting, aspect ratio and picture effects.
+- Live View accepts the PC backtick key for the C64 ← key beside 1. Shift + minus still works on US keyboards.
+- Find Files (Alt+F7) sorts results by name, folder, type, size, or modification time while keeping the selected result. A third click restores discovery order. Go to file keeps the target in view.
+- Create ZIP archive and Convert images offer the active or opposite folder as a destination and remember the pane choice for the session.
+
 ### Changed
 
+- On Windows, View (F3) opens images, videos, and audio files with the default app for each file type. Ctrl+Q still previews supported images in the opposite pane.
+
+- Windows Live View screenshots encode one lossless PNG for the clipboard and optional file. Bitmap paste remains available.
+
+- Dragging files copies by default, including on the same drive or server. Hold Shift to move. Dragging over an overlapping application or the taskbar hands the files to Windows.
 - Removed the unused Commodore monitor and keyboard photographs from the source tree. The firewall guide now uses an example LAN address and the default MSI installation folder.
 
 ## [0.5.0] — 2026-12-03

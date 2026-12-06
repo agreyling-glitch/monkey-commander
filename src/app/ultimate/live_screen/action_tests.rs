@@ -146,7 +146,7 @@ impl Viewer {
         let mut root_output = self.ctx.run_ui(egui::RawInput::default(), |_| {
             self.dialog.poll(&mut vec![]);
             if self.dialog.live_screen.is_some() {
-                self.dialog.live_window_ui(&self.ctx, false);
+                self.dialog.live_window_ui(&self.ctx, false, &mut Default::default());
             }
         });
         root_output.textures_delta.clear();
@@ -325,11 +325,16 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         ]
     };
     let click = |pos, pressed| pointer(pos, pressed, egui::PointerButton::Primary);
-    for (filename, menu_label, route) in [
-        ("Test #1.CRT", tr!("Запустить картридж", "Run Cart"), "/v1/runners:run_crt"),
-        ("Test #1.SID", tr!("Воспроизвести SID", "Play SID"), "/v1/runners:sidplay"),
+    let local_sid = std::env::temp_dir().join(format!("mc-context-{}.sid", std::process::id()));
+    std::fs::write(&local_sid, b"local SID upload fixture").unwrap();
+    for (filename, menu_label, route, local) in [
+        ("Test #1.CRT", tr!("Запустить картридж", "Run Cart"), "/v1/runners:run_crt", false),
+        ("Test #1.SID", tr!("Воспроизвести SID", "Play SID"), "/v1/runners:sidplay", false),
+        ("Local.SID", tr!("Воспроизвести SID", "Play SID"), "/v1/runners:sidplay", true),
     ] {
-        let file = site.path(&format!("/Flash/html/{filename}"));
+        let before = v.count(route);
+        let file = if local { local_sid.clone() } else { site.path(&format!("/Flash/html/{filename}")) };
+        app.sides[1].panel_mut().path = if local { std::env::temp_dir() } else { path.clone() };
         let panel = app.sides[1].panel_mut();
         panel.all = vec![Entry::item(filename.into(), filename, file.clone(), Default::default())];
         panel.visible = vec![0];
@@ -356,10 +361,12 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(v.count(route), 1);
+        assert_eq!(v.count(route), before + 1);
         assert!(d.error.is_none() && d.notice.is_some());
         assert_eq!(app.ultimate_sessions[0].client.sid_loaded(), sid);
     }
+    std::fs::remove_file(local_sid).unwrap();
+    app.sides[1].panel_mut().path = path;
     for (label, cmd) in [
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
         (tr!("Снимок в CRT…", "Freeze to CRT…"), PaneCommand::FreezeCrt),

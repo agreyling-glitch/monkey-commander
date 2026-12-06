@@ -115,6 +115,12 @@ pub fn open_downloaded(source: &Path, copy: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(copy)?.is_file() {
         return Err(io::Error::other(tr!("Загружен не обычный файл", "Downloaded item is not a regular file")));
     }
+    // An archive member extracted for external viewing gets the same origin
+    // marker as a download, even when the archive itself is on a local disk.
+    #[cfg(windows)]
+    if crate::archive::is_member(source) {
+        fs::write(zone_stream(copy), INTERNET_ZONE)?;
+    }
     #[cfg(windows)]
     if !remote::is_device(source) && !fs::read(zone_stream(copy)).is_ok_and(|mark| mark == INTERNET_ZONE) {
         return Err(io::Error::other(tr!("Невозможно подтвердить интернет-зону файла", "Cannot open a download without its Internet security zone")));

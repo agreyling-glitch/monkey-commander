@@ -1,6 +1,7 @@
 /target
 /release
 /website/downloads/
+/website/changelog.html
 /.wix/
 .wrangler/
 /demo/

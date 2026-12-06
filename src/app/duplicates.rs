@@ -236,7 +236,7 @@ impl DuplicateDialog {
                     self.clear_results();
                 }
                 if ui.button(tr!("Обзор…", "Browse…")).clicked()
-                    && let Some(path) = monkey_commander_infra::pick::folder(hwnd, &self.root)
+                    && let Some(path) = monkey_commander_infra::pick::folder(hwnd, &self.root, tr!("Выберите папку для поиска", "Choose a folder to scan"))
                 {
                     self.root_text = path.display().to_string();
                     self.root = path;

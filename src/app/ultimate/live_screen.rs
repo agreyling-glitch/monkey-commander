@@ -1,4 +1,5 @@
 //! A native preview of the selected Ultimate's picture and stereo sound.
+mod capture;
 mod keycaps;
 mod monitor;
 mod menus;
@@ -16,6 +17,9 @@ pub(super) struct LiveScreen {
     pub(super) target: UltimateTarget,
     session: Result<LiveVideo, String>,
     texture: Option<egui::TextureHandle>,
+    screenshot_requested: bool,
+    captured_image: Arc<Mutex<Option<(Option<PathBuf>, Result<egui::ColorImage, String>)>>>,
+    capture_message: Option<String>,
     monitor_artwork: Option<monitor::Artwork>,
     started: Instant,
     last_frame: Option<Instant>,
@@ -45,6 +49,9 @@ impl LiveScreen {
             target,
             session,
             texture: None,
+            screenshot_requested: false,
+            capture_message: None,
+            captured_image: Default::default(),
             monitor_artwork: None,
             started: Instant::now(),
             last_frame: None,
@@ -141,6 +148,7 @@ impl LiveScreen {
         close: bool,
         powering_off: bool,
         machine_ready: bool,
+        prefs: &mut config::LiveCapture,
         chosen: &mut Option<MachineAction>,
         feedback: impl FnOnce(&mut Ui),
     ) -> bool {
@@ -164,7 +172,13 @@ impl LiveScreen {
         }
 
         let native = self.texture.as_ref().map_or([384, 272], |t| t.size());
-        let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, |ui| {
+        // Wait for the menu to close before reading the rendered viewport.
+        if std::mem::take(&mut self.keyboard().screenshot) && self.texture.is_some() && !close && !self.closing {
+            egui::Popup::close_all(ui.ctx());
+            self.screenshot_requested = true;
+        }
+        let capture = std::mem::take(&mut self.screenshot_requested).then(|| prefs.folder.clone().filter(|_| prefs.enabled));
+        let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, |ui| {
             menus::machine_controls(ui, machine_ready, chosen);
         });
         if !self.fullscreen {
@@ -182,7 +196,7 @@ impl LiveScreen {
 
         let (canvas, _) =
             ui.allocate_exact_size(ui.available_size().max(egui::Vec2::ZERO), Sense::hover());
-        let keyboard_rect = monitor::paint(
+        let (picture_rect, keyboard_rect) = monitor::paint(
             ui,
             canvas,
             native,
@@ -191,6 +205,27 @@ impl LiveScreen {
             self.fullscreen,
             &mut self.monitor_artwork,
         );
+        let captured = self.captured_image.lock().unwrap().take();
+        if let Some((target, image)) = captured {
+            match image {
+                Ok(image) => self.finish_capture(ui.ctx(), target, image),
+                Err(error) => self.capture_message = Some(trf!("Ошибка снимка: {error}", "Screen shot failed: {error}")),
+            }
+        }
+        if let Some(target) = capture && let Some(rect) = picture_rect && let Some(texture) = &self.texture {
+            let monitor = ui.input(|i| i.viewport().monitor_size.map(|size| size * i.pixels_per_point()));
+            if let Some(size) = monitor {
+                let result = self.captured_image.clone();
+                let ctx = ui.ctx().clone();
+                let viewport = ctx.viewport_id();
+                picture::capture(ui, rect, texture, size, self.picture, self.fullscreen, move |image| {
+                    *result.lock().unwrap() = Some((target.clone(), image));
+                    ctx.request_repaint_of(viewport);
+                });
+            } else {
+                self.capture_message = Some(tr!("Размер монитора недоступен", "Monitor resolution unavailable").into());
+            }
+        }
         let interactive = !self.closing
             && !close
             && !powering_off
@@ -270,6 +305,9 @@ mod tests {
             target,
             session: Err("Stopped test source".into()),
             texture: None,
+            screenshot_requested: false,
+            capture_message: None,
+            captured_image: Default::default(),
             monitor_artwork: None,
             started: Instant::now(),
             last_frame: None,
@@ -289,7 +327,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert!(screen.show(ui, false, false, true, &mut None, |_| {}));
+                    assert!(screen.show(ui, false, false, true, &mut Default::default(), &mut None, |_| {}));
                 },
             )
         };
@@ -344,7 +382,7 @@ mod tests {
                 assert!(window.contains_rect(bounds));
                 assert!(clip.contains_rect(label) && window.contains_rect(label));
                 assert!(label.bottom() <= bounds.top());
-                for menu in [tr!("Изображение", "Picture"), tr!("Клавиатура", "Keyboard"), "C64"] {
+                for menu in [tr!("Захват", "Capture"), tr!("Изображение", "Picture"), tr!("Клавиатура", "Keyboard"), "C64"] {
                     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
                         if t.galley.job.text == menu && window.contains_rect(t.visual_bounding_rect())
                         && t.visual_bounding_rect().bottom() <= bounds.top())), "Menu outside the bar: {menu}");

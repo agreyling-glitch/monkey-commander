@@ -129,6 +129,59 @@ pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: 
     });
 }
 
+/// Render the original VIC texture again so filtering and CRT scanlines use the
+/// output pixel grid, independent of Live View's window size.
+pub(super) fn capture(
+    ui: &Ui, rect: Rect, texture: &egui::TextureHandle, monitor: egui::Vec2,
+    settings: LivePicture, fullscreen: bool,
+    deliver: impl Fn(Result<egui::ColorImage, String>) + Send + Sync + 'static,
+) {
+    let cache = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<ShaderCache>(cache_id()).clone());
+    let id = texture.id();
+    let native = texture.size();
+    let source = monitor::source_rect(native, fullscreen || settings.hide_border);
+    let monitor = monitor.round();
+    let fitted = if fullscreen { monitor } else { display_size(native[1], source.size(), monitor).round() };
+    ui.painter().add(egui::PaintCallback {
+        rect,
+        callback: Arc::new(egui_glow::CallbackFn::new(move |_, painter| {
+            let image = (|| {
+                let gl = painter.gl();
+                let shader = cache.get_or_init(|| PictureShader::new(gl)).as_ref().map_err(Clone::clone)?;
+                let texture = painter.texture(id).ok_or("Missing video texture")?;
+                let (w, h) = (fitted.x as i32, fitted.y as i32);
+                unsafe {
+                    let limit = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
+                    if w <= 0 || h <= 0 || w > limit || h > limit {
+                        return Err(format!("Unsupported capture size {w} × {h}"));
+                    }
+                    let framebuffer = gl.create_framebuffer()?;
+                    let color = gl.create_renderbuffer().inspect_err(|_| gl.delete_framebuffer(framebuffer))?;
+                    let old_buffer = gl.get_parameter_renderbuffer(glow::RENDERBUFFER_BINDING);
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+                    gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, w, h);
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+                    gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+                    let result = if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
+                        gl.disable(glow::SCISSOR_TEST);
+                        gl.viewport(0, 0, w, h);
+                        shader.draw(gl, texture, vec2(native[0] as f32, native[1] as f32), source, fitted, settings);
+                        Ok(painter.read_screen_rgba([w as u32, h as u32]))
+                    } else {
+                        Err("Could not allocate the capture framebuffer".into())
+                    };
+                    gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
+                    gl.bind_renderbuffer(glow::RENDERBUFFER, old_buffer);
+                    gl.delete_renderbuffer(color);
+                    gl.delete_framebuffer(framebuffer);
+                    result
+                }
+            })();
+            deliver(image);
+        })),
+    });
+}
+
 pub(crate) fn destroy(ctx: &egui::Context, gl: &glow::Context) {
     let cache = ctx.data_mut(|d| d.remove_temp::<ShaderCache>(cache_id()));
     if let Some(cache) = cache

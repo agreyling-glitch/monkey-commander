@@ -41,8 +41,11 @@ mod blank_d64;
 mod convert;
 mod hotkeys;
 mod quickview;
+mod thumbnails;
 
-const ROW_H: f32 = 28.0;
+fn file_row_height(panel: &Panel) -> f32 {
+    if panel.thumbnails { 132.0 } else { 28.0 }
+}
 const TABS_H: f32 = 34.0;
 const TOOL_H: f32 = 54.0;
 const HEAD_H: f32 = 30.0;
@@ -116,6 +119,7 @@ fn row_double_clicked(resp: &Response, target: Id) -> bool {
 pub enum Action {
     Help,
     About,
+    Changelog,
     Rename,
     View,
     Edit,
@@ -139,6 +143,7 @@ pub enum Action {
     ToggleHidden,
     ToggleDual,
     /// The other pane shows the file under the cursor (Ctrl+Q).
+    ThumbnailView,
     QuickView,
     Settings,
     ConfigureColumns(usize),
@@ -244,6 +249,7 @@ enum Modal {
     None,
     Help,
     About,
+    Changelog,
     Filter { first: bool },
     Settings { group: SettingsGroup, filter: String, duplicate_folder_name: String },
     PlaceEdit(Box<PlaceEditor>),
@@ -568,6 +574,34 @@ pub(crate) fn waker(ctx: &egui::Context) -> Waker {
     Waker::new(move || ctx.request_repaint())
 }
 
+/// Whether the last new archive went to the active panel (else to the other one).
+fn zip_here_id() -> Id {
+    Id::unique("zip-here")
+}
+
+/// `text` (a path typed in a dialog) moved to `dir`, keeping its file name.
+fn with_folder(text: &str, dir: &Path) -> String {
+    let t = text.trim();
+    let name = t.rsplit(['\\', '/']).next().unwrap_or(t);
+    if dir.as_os_str().is_empty() { name.to_string() } else { dir.join(name).display().to_string() }
+}
+
+/// "This panel / Other panel" switch for a path typed in a dialog. Highlights the
+/// panel whose folder `text` is in; returns the folder picked this frame.
+fn panel_choice(ui: &mut Ui, text: &str, here: &Path, other: Option<&Path>) -> Option<PathBuf> {
+    let other = other?;
+    let parent = Path::new(text.trim()).parent().map(Path::to_path_buf).unwrap_or_default();
+    let sel = if parent == here { 0 } else if parent == other { 1 } else { usize::MAX };
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr!("Куда", "Where")).size(13.0).color(TEXT_SOFT()));
+        ui.add_space(6.0);
+        let items = [tr!("В эту панель", "To this panel"), tr!("В другую панель", "To the other panel")];
+        picked = segmented(ui, &items, sel).map(|i| if i == 0 { here.to_path_buf() } else { other.to_path_buf() });
+    });
+    picked
+}
+
 fn path_edit_id(idx: usize) -> Id {
     Id::unique(("path-edit", idx))
 }
@@ -885,6 +919,14 @@ impl MonkeyCommanderApp {
         if panel.lists_roots() { PathBuf::new() } else { panel.path.clone() }
     }
 
+    fn output_dirs(&self) -> (PathBuf, Option<PathBuf>) {
+        let here = self.ap_ref().path.clone();
+        let other = self.other_path();
+        let usable = self.settings.dual && other != here && !other.as_os_str().is_empty()
+            && !is_remote(&other) && monkey_commander_infra::archive::location(&other).is_none();
+        (here, usable.then_some(other))
+    }
+
     fn toast(&mut self, text: impl Into<String>, error: bool) {
         self.toast = Some(Toast::new(text, error));
     }
@@ -1124,7 +1166,9 @@ impl MonkeyCommanderApp {
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
         let typing = self.text_focus(ctx);
-        let page = ((self.ap_ref().view_height / ROW_H) as isize - 1).max(1);
+        let grid = self.ap_ref().thumbnails;
+        let step = if grid { self.ap_ref().grid_columns as isize } else { 1 };
+        let page = ((self.ap_ref().view_height / file_row_height(self.ap_ref())) as isize - 1).max(1) * step;
         let mut acts = Vec::new();
         let mut side = None;
         ctx.input_mut(|i| {
@@ -1135,8 +1179,8 @@ impl MonkeyCommanderApp {
                 acts.push(Action::SwitchPanel);
             }
             let nav = [
-                (Key::ArrowUp, Action::Cursor(-1)),
-                (Key::ArrowDown, Action::Cursor(1)),
+                (Key::ArrowUp, Action::Cursor(-step)),
+                (Key::ArrowDown, Action::Cursor(step)),
                 (Key::PageUp, Action::Cursor(-page)),
                 (Key::PageDown, Action::Cursor(page)),
             ];
@@ -1147,6 +1191,11 @@ impl MonkeyCommanderApp {
                 }
             }
             if !typing {
+                if grid {
+                    for (key, delta) in [(Key::ArrowLeft, -1), (Key::ArrowRight, 1)] {
+                        while i.consume_key(Modifiers::NONE, key) { acts.push(Action::Cursor(delta)); }
+                    }
+                }
                 let mods = i.modifiers;
                 acts.extend(clipboard_actions(&mut i.events, mods));
                 let keys = [
@@ -1201,6 +1250,10 @@ impl MonkeyCommanderApp {
     // ───────────────────────────── actions ─────────────────────────────
 
     fn run(&mut self, a: Action, ctx: &egui::Context) {
+        if self.ap_ref().lists_roots() && matches!(a, Action::Zip | Action::ConvertImages) {
+            self.toast(tr!("Сначала откройте папку", "Open a folder first"), true);
+            return;
+        }
         if is_smb_server(&self.ap_ref().path) && matches!(a,
             Action::MkDir | Action::NewFile | Action::CreateWindows | Action::ClipboardPaste |
             Action::OpenTerminal | Action::FindFiles | Action::CalculateSizes | Action::CalculateAllSizes |
@@ -1282,6 +1335,7 @@ impl MonkeyCommanderApp {
             Action::DisconnectFrom(path) => self.disconnect_from(&path),
             Action::TabClosed(path) => self.tab_closed(&path),
             Action::OpenInOtherPane(from, path) => self.open_in_other_pane(from, path),
+            Action::Changelog => self.modal = Modal::Changelog,
             Action::About => self.modal = Modal::About,
             Action::FindFiles => self.open_find(),
             Action::FindDuplicates => self.open_duplicates(),
@@ -1316,6 +1370,11 @@ impl MonkeyCommanderApp {
             // with quick view on, the other pane is the preview: there is nothing to switch to
             Action::SwitchPanel if self.quick_view.is_some() => {}
             Action::SwitchPanel => self.active = 1 - self.active,
+            Action::ThumbnailView => {
+                let panel = self.ap();
+                panel.thumbnails = !panel.thumbnails;
+                panel.ensure_visible = true;
+            }
             Action::QuickView => {
                 self.quick_view = match self.quick_view {
                     Some(_) => None,
@@ -1546,8 +1605,11 @@ impl MonkeyCommanderApp {
                 };
                 let base = if base.is_empty() { tr!("Архив", "Archive").to_string() } else { base };
                 let name = format!("{base}.zip");
-                // like F5: the archive goes to the other panel
-                let dir = self.dest_dir();
+                // this panel or, like F5, the other one — whichever was chosen last time
+                let dir = match self.output_dirs().1 {
+                    Some(other) if !ctx.data(|d| d.get_temp::<bool>(zip_here_id())).unwrap_or(false) => other,
+                    _ => self.ap_ref().path.clone(),
+                };
                 let text = if dir.as_os_str().is_empty() { name } else { dir.join(name).display().to_string() };
                 let label = trf!("Будет упаковано: {}", "Will be packed: {}", items_text(sources.len() as u64));
                 self.modal = Modal::Input {
@@ -1612,7 +1674,7 @@ impl MonkeyCommanderApp {
                 if e.is_dir {
                     self.open_current();
                 } else {
-                    self.modal = load_viewer(e.path);
+                    self.view_file(e.path);
                 }
             }
             Action::Edit | Action::EditBuiltin => {
@@ -1695,18 +1757,34 @@ impl MonkeyCommanderApp {
             self.report(r);
         } else if monkey_commander_infra::archive::is_member(&e.path) {
             self.modal = load_viewer(e.path);
-        } else if is_remote(&e.path) {
-            match xfer::prepare_open_copy(&std::env::temp_dir(), &e.name) {
+        } else {
+            self.open_associated(e.path, &e.name);
+        }
+    }
+
+    fn view_file(&mut self, path: PathBuf) {
+        let name = monkey_commander_domain::remote::file_name(&path)
+            .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+        if cfg!(windows) && matches!(FileKind::from_name(&name), FileKind::Image | FileKind::Video | FileKind::Audio) {
+            self.open_associated(path, &name);
+        } else {
+            self.modal = load_viewer(path);
+        }
+    }
+
+    fn open_associated(&mut self, path: PathBuf, name: &str) {
+        if is_remote(&path) || monkey_commander_infra::archive::is_member(&path) {
+            match xfer::prepare_open_copy(&std::env::temp_dir(), name) {
                 Ok(dest) => {
                     self.open_after.push(dest.clone());
-                    self.enqueue(OpSpec::Copy { sources: vec![e.path], dest, overwrite: true });
+                    self.enqueue(OpSpec::Copy { sources: vec![path], dest, overwrite: true });
                 }
                 Err(err) => self.toast(err.to_string(), true),
             }
-        } else if let Err(err) = fsops::open_external(&e.path) {
-            self.toast(trf!("Не удалось открыть «{}»: {}", "Failed to open “{}”: {}", e.name, err), true);
+        } else if let Err(err) = fsops::open_external(&path) {
+            self.toast(trf!("Не удалось открыть «{}»: {}", "Failed to open “{}”: {}", name, err), true);
         } else {
-            let feedback = OpenFeedback { path: e.path, started: self.ctx.input(|i| i.time) };
+            let feedback = OpenFeedback { path, started: self.ctx.input(|i| i.time) };
             self.ctx.data_mut(|d| d.insert_temp(open_feedback_id(), feedback));
             self.ctx.request_repaint();
         }
@@ -2182,7 +2260,8 @@ impl MonkeyCommanderApp {
                 for (i, out) in outs {
                     if let Some(sources) = out.drag_start {
                         self.active = i;
-                        self.file_drag = Some(drag::FileDrag { sources, from: i });
+                        let allow_shell_move = self.ctx.input(|input| crate::dnd::is_move(input.modifiers.command, input.modifiers.shift));
+                        self.file_drag = Some(drag::FileDrag { sources, from: i, allow_shell_move });
                     }
                     if out.clicked || !out.actions.is_empty() {
                         self.active = i;
@@ -2332,6 +2411,7 @@ impl MonkeyCommanderApp {
                 }
                 outcome == columns::Outcome::Open
             }
+            Modal::Changelog => self.changelog_ui(ctx, esc || enter),
             Modal::About => self.about_ui(ctx, esc || enter),
             Modal::Settings { group, filter, duplicate_folder_name } => {
                 enum Transfer { Import, Export }
@@ -2895,6 +2975,14 @@ impl MonkeyCommanderApp {
                     }
                     if out.response.lost_focus() && enter {
                         submit = true;
+                    }
+                    if matches!(kind, InputKind::Zip(_)) {
+                        let (here, other) = self.output_dirs();
+                        ui.add_space(10.0);
+                        if let Some(dir) = panel_choice(ui, text, &here, other.as_deref()) {
+                            *text = with_folder(text, &dir);
+                            ctx.data_mut(|d| d.insert_temp(zip_here_id(), dir == here));
+                        }
                     }
                     if let Some(e) = error {
                         ui.add_space(4.0);
@@ -4320,6 +4408,10 @@ fn sort_arrow(p: &egui::Painter, at: egui::Pos2, asc: bool) {
 }
 
 fn table(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) {
+    if panel.thumbnails {
+        table_content(ui, panel, active, idx, rect, col_widths, layout, out, file_icons, sessions);
+        return;
+    }
     let content_width = Cols::content_width(rect.width(), col_widths, layout);
     #[allow(deprecated)]
     ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -4336,45 +4428,52 @@ fn table(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, c
 }
 
 fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, mut file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) {
+    let row_height = file_row_height(panel);
     let opening = ui.ctx().data(|d| d.get_temp::<OpenFeedback>(open_feedback_id()));
     let now = ui.input(|i| i.time);
     let head = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD_H));
-    resize_columns(ui, idx, head, col_widths, layout, out);
+    let grid = panel.thumbnails;
     let cols = Cols::layout(head, col_widths, layout);
     let p = ui.painter().clone();
-    p.rect_filled(head, rad(8.0), HEADER_BG());
+    if !grid {
+        resize_columns(ui, idx, head, col_widths, layout, out);
+        p.rect_filled(head, rad(8.0), HEADER_BG());
 
-    let header_cols: Vec<_> = layout.order.into_iter().filter_map(|id| {
-        let key = column_sort(id);
-        cols.cell(id).map(|cell| (id, column_label(id), key, cell))
-    }).collect();
-    let grip_hot = |k: usize| ui.ctx().memory(|m| m.data.get_temp::<usize>(Id::unique(("col-grip-hot", idx)))) == Some(k);
-    for (k, (id, label, key, (x0, x1))) in header_cols.into_iter().enumerate() {
-        // leave the column edges to the resize grips (see `resize_columns`)
-        let cr = Rect::from_min_max(pos2(x0 + 5.0, head.top()), pos2(x1 - 5.0, head.bottom()));
-        let resp = ui.interact(cr, Id::unique(("head", idx, k)), Sense::click());
-        if k > 0 {
-            let col = id.checked_sub(1);
-            let (h, c) = if col.is_some_and(grip_hot) { (13.0, BLUE()) } else { (9.0, BORDER()) };
-            p.line_segment([pos2(x0, head.center().y - h), pos2(x0, head.center().y + h)], Stroke::new(if c == BLUE() { 2.0 } else { 1.0 }, c));
+        let header_cols: Vec<_> = layout.order.into_iter().filter_map(|id| {
+            let key = column_sort(id);
+            cols.cell(id).map(|cell| (id, column_label(id), key, cell))
+        }).collect();
+        let grip_hot = |k: usize| ui.ctx().memory(|m| m.data.get_temp::<usize>(Id::unique(("col-grip-hot", idx)))) == Some(k);
+        for (k, (id, label, key, (x0, x1))) in header_cols.into_iter().enumerate() {
+            // leave the column edges to the resize grips (see `resize_columns`)
+            let cr = Rect::from_min_max(pos2(x0 + 5.0, head.top()), pos2(x1 - 5.0, head.bottom()));
+            let resp = ui.interact(cr, Id::unique(("head", idx, k)), Sense::click());
+            if k > 0 {
+                let col = id.checked_sub(1);
+                let (h, c) = if col.is_some_and(grip_hot) { (13.0, BLUE()) } else { (9.0, BORDER()) };
+                p.line_segment([pos2(x0, head.center().y - h), pos2(x0, head.center().y + h)], Stroke::new(if c == BLUE() { 2.0 } else { 1.0 }, c));
+            }
+            let tx = if k == 0 { x0 + 11.0 } else { x0 + 12.0 };
+            let hp = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(pos2(x0, head.top()), pos2(x1, head.bottom()))));
+            let sorted = panel.sort == key;
+            let available = (x1 - tx - 8.0 - if sorted { 18.0 } else { 0.0 }).max(0.0);
+            let shown = elide_with_suffix(&hp, label, &regular(11.5), available, "...");
+            hp.text(pos2(tx, head.center().y), Align2::LEFT_CENTER, &shown, regular(11.5), if resp.hovered() { BLUE() } else { TEXT_SOFT() });
+            if shown != label { resp.clone().on_hover_text(label); }
+            if sorted {
+                sort_arrow(&hp, pos2(x1 - 12.0, head.center().y), panel.asc);
+            }
+            if resp.clicked() {
+                panel.set_sort(key);
+            }
+            header_menu(resp, idx, col_widths, out);
         }
-        let tx = if k == 0 { x0 + 11.0 } else { x0 + 12.0 };
-        let hp = p.with_clip_rect(p.clip_rect().intersect(Rect::from_min_max(pos2(x0, head.top()), pos2(x1, head.bottom()))));
-        let sorted = panel.sort == key;
-        let available = (x1 - tx - 8.0 - if sorted { 18.0 } else { 0.0 }).max(0.0);
-        let shown = elide_with_suffix(&hp, label, &regular(11.5), available, "...");
-        hp.text(pos2(tx, head.center().y), Align2::LEFT_CENTER, &shown, regular(11.5), if resp.hovered() { BLUE() } else { TEXT_SOFT() });
-        if shown != label { resp.clone().on_hover_text(label); }
-        if sorted {
-            sort_arrow(&hp, pos2(x1 - 12.0, head.center().y), panel.asc);
-        }
-        if resp.clicked() {
-            panel.set_sort(key);
-        }
-        header_menu(resp, idx, col_widths, out);
+
     }
-
-    let rows_r = Rect::from_min_max(pos2(rect.left(), head.bottom() + 4.0), rect.max);
+    let rows_r = if grid { rect } else { Rect::from_min_max(pos2(rect.left(), head.bottom() + 4.0), rect.max) };
+    let columns = if grid { ((rect.width() - 12.0) / 124.0).floor().max(1.0) as usize } else { 1 };
+    if columns != panel.grid_columns { panel.ensure_visible = true; }
+    panel.grid_columns = columns;
     let browsing_shares = is_smb_server(&panel.path);
     out.zone.folder = (panel.results.is_none() && !panel.lists_roots()).then(|| panel.path.clone());
     let n = panel.visible.len();
@@ -4425,7 +4524,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
         match pointer {
             Some(pos) if primary_down => {
                 // auto-scroll when the pointer leaves the list vertically
-                let max_off = (n as f32 * ROW_H - panel.view_height).max(0.0);
+                let max_off = (n.div_ceil(columns) as f32 * row_height - panel.view_height).max(0.0);
                 let mut off = panel.scroll_offset;
                 if pos.y < rows_r.top() + 6.0 {
                     off -= ((rows_r.top() + 6.0 - pos.y) * 0.4).clamp(3.0, 40.0);
@@ -4441,11 +4540,16 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                 let cur_y = (pos.y.clamp(rows_r.top(), rows_r.bottom()) - rows_r.top() + off).max(0.0);
                 let (y0, y1) = (panel.drag_start_y.min(cur_y), panel.drag_start_y.max(cur_y));
                 panel.marked = panel.drag_base.clone();
-                let first = (y0 / ROW_H) as usize;
+                let first = (y0 / row_height) as usize * columns;
                 if first < n {
-                    let last = ((y1 / ROW_H) as usize).min(n - 1);
-                    panel.mark_range(first, last);
-                    panel.cursor = ((cur_y / ROW_H) as usize).min(n - 1);
+                    let last_row = ((y1 / row_height) as usize).min((n - 1) / columns);
+                    let start_x = press.unwrap_or(pos).x;
+                    let column = |x: f32| (((x - rows_r.left()) / panel.grid_cell_width.max(1.0)) as usize).min(columns - 1);
+                    let (left, right, cursor_col) = (column(start_x.min(pos.x)), column(start_x.max(pos.x)), column(pos.x));
+                    for row in first / columns..=last_row {
+                        panel.mark_range(row * columns + left, (row * columns + right).min(n - 1));
+                    }
+                    panel.cursor = ((cur_y / row_height) as usize * columns + cursor_col).min(n - 1);
                 }
                 band = Some((panel.drag_start_y - off + rows_r.top(), cur_y - off + rows_r.top()));
             }
@@ -4454,12 +4558,12 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
     }
 
     if panel.ensure_visible && !panel.selecting {
-        let y = panel.cursor as f32 * ROW_H;
+        let y = (panel.cursor / columns) as f32 * row_height;
         let mut off = panel.scroll_offset;
         if y < off {
             off = y;
-        } else if y + ROW_H > off + panel.view_height {
-            off = y + ROW_H - panel.view_height;
+        } else if y + row_height > off + panel.view_height {
+            off = y + row_height - panel.view_height;
         }
         sa = sa.vertical_scroll_offset(off.max(0.0));
         panel.ensure_visible = false;
@@ -4468,249 +4572,269 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
     let sa_out = ui
         .scope_builder(eframe::egui::UiBuilder::new().max_rect(rows_r), |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            sa.show_rows(ui, ROW_H, n, |ui, range| {
-                for i in range {
-                    let e = panel.all[panel.visible[i]].clone();
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click_and_drag());
-                    if e.is_dir && !is_smb_server(&e.path) {
-                        out.zone.rows.push((rect.intersect(rows_r).intersect(ui.clip_rect()), e.path.clone()));
-                    }
-                    let pr = ui.painter();
-                    let is_cur = i == panel.cursor;
-                    let is_marked = panel.marked.contains(&e.path);
-                    let bg = rect.shrink2(vec2(0.0, 1.0));
-                    if is_cur {
-                        pr.rect_filled(bg, rad(6.0), if active { SEL_ACTIVE() } else { SEL_INACTIVE() });
-                    } else if is_marked {
-                        pr.rect_filled(bg, rad(6.0), MARKED_BG());
-                    } else if resp.hovered() {
-                        pr.rect_filled(bg, rad(6.0), HOVER());
-                    }
-                    let open_age = opening.as_ref().filter(|o| o.path == e.path)
-                        .map(|o| (now - o.started).max(0.0) as f32)
-                        .filter(|age| *age < OPEN_FEEDBACK_SECS as f32);
-                    let open_fade = open_age.map_or(0.0, |age| {
-                        ((OPEN_FEEDBACK_SECS as f32 - age) / 0.3).clamp(0.0, 1.0)
-                    });
-                    if let Some(age) = open_age {
-                        let pulse = (1.0 - age / OPEN_FEEDBACK_SECS as f32).powi(2);
-                        pr.rect_filled(bg, rad(6.0), BLUE().gamma_multiply(0.16 * pulse));
-                        let stripe = Rect::from_min_size(bg.min + vec2(2.0, 4.0), vec2(3.0, bg.height() - 8.0));
-                        pr.rect_filled(stripe, rad(2.0), BLUE().gamma_multiply(open_fade));
-                    }
-                    if !is_cur {
-                        pr.line_segment(
-                            [pos2(rect.left() + 10.0, rect.bottom() - 0.5), pos2(rect.right() - 10.0, rect.bottom() - 0.5)],
-                            Stroke::new(1.0, ROW_LINE()),
-                        );
-                    }
-                    let cy = rect.center().y;
-                    let bounce = open_age.map_or(0.0, |age| {
-                        ((age / 0.32).clamp(0.0, 1.0) * std::f32::consts::PI).sin() * 2.0
-                    });
-                    let ir = Rect::from_center_size(pos2(cols.name.0 + 20.0, cy), vec2(18.0 + bounce, 18.0 + bounce));
-                    if e.is_parent {
-                        icons::parent(pr, ir);
-                    } else if e.is_drive {
-                        icons::drive(pr, ir);
-                    } else if e.is_dir {
-                        icons::folder(pr, ir);
-                    } else {
-                        crate::file_icons::paint(file_icons.as_deref_mut(), pr, ir, &e.path, e.kind, &e.ext);
-                    }
-                    let show_open_status = open_age.is_some() && cols.name.1 - cols.name.0 >= 300.0;
-                    let status_width = if show_open_status { 110.0 } else { 0.0 };
-                    let name_clip = Rect::from_min_max(pos2(cols.name.0, rect.top()), pos2(cols.name.1 - 8.0 - status_width, rect.bottom()));
-                    if let Some(age) = open_age {
-                        let status = pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(
-                            pos2(cols.name.0, rect.top()), pos2(cols.name.1 - 8.0, rect.bottom()),
-                        )));
-                        let center = if show_open_status { pos2(cols.name.1 - 107.0, cy) } else { ir.center() };
-                        let radius = if show_open_status { 4.0 } else { 12.0 };
-                        let points = (0..=20).map(|step| {
-                            let angle = age * 8.0 + step as f32 / 20.0 * std::f32::consts::PI * 1.5;
-                            center + vec2(angle.cos(), angle.sin()) * radius
-                        }).collect();
-                        status.add(egui::Shape::line(points, Stroke::new(1.7, BLUE().gamma_multiply(open_fade))));
-                        if show_open_status {
-                            status.text(pos2(center.x + 11.0, cy), Align2::LEFT_CENTER,
-                                tr!("Открывается…", "Opening…"), regular(11.0), BLUE().gamma_multiply(open_fade));
+            // No spring past the edge: the bounds egui checks are last frame's, so a jump
+            // into a longer list (e.g. "Go to file" from search while the folder was
+            // loading) would count as overscroll and animate away from the file.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+            sa.show_rows(ui, row_height, n.div_ceil(columns), |ui, range| {
+                for row in range {
+                    let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
+                    panel.grid_cell_width = strip.width() / columns as f32;
+                    for i in row * columns..((row + 1) * columns).min(n) {
+                        let e = panel.all[panel.visible[i]].clone();
+                        let x = strip.left() + (i % columns) as f32 * panel.grid_cell_width;
+                        let cell = Rect::from_min_size(pos2(x, strip.top()), vec2(panel.grid_cell_width, row_height));
+                        let rect = if grid { cell.shrink(3.0) } else { cell };
+                        let resp = ui.interact(rect, Id::unique(("file-cell", idx, i)), Sense::click_and_drag());
+                        if e.is_dir && !is_smb_server(&e.path) {
+                            out.zone.rows.push((rect.intersect(rows_r).intersect(ui.clip_rect()), e.path.clone()));
                         }
-                    }
-                    let name_color = if is_marked {
-                        MARKED_FG()
-                    } else if e.hidden {
-                        MUTED()
-                    } else {
-                        TEXT()
-                    };
-                    let label = if e.is_drive && !browsing_shares { trf!("Локальный диск ({})", "Local Disk ({})", e.name) } else { e.name.clone() };
-                    let name_font = if is_marked { semibold(12.0) } else { regular(12.0) };
-                    let name_x = cols.name.0 + 36.0;
-                    let shown = elide_right(pr, &label, &name_font, name_clip.right() - name_x);
-                    let elided = shown != label;
-                    let text_r = pr.with_clip_rect(name_clip.intersect(pr.clip_rect())).text(
-                        pos2(name_x, cy),
-                        Align2::LEFT_CENTER,
-                        shown,
-                        name_font,
-                        name_color,
-                    );
-                    if elided && ui.rect_contains_pointer(text_r) {
-                        resp.clone().on_hover_text(label);
-                    }
-                    if resp.drag_started_by(egui::PointerButton::Primary) {
-                        // by the icon or the name, or anywhere on a marked row (as in
-                        // Explorer): drag the files; elsewhere: selection band
-                        let grip = ir.union(text_r).expand2(vec2(6.0, 4.0)).intersect(name_clip);
-                        let draggable = !e.is_parent && !e.is_drive && !panel.selecting;
-                        let on_grip = press.is_some_and(|p| grip.contains(p));
-                        if draggable && (on_grip || is_marked) {
-                            let sources = if panel.marked.contains(&e.path) { panel.targets() } else { vec![e.path.clone()] };
-                            panel.cursor = i;
-                            out.drag_start = Some(sources);
-                        } else {
-                            start_band(panel, press.map_or(rect.center().y, |p| p.y), rows_r, ctrl);
+                        let pr = ui.painter();
+                        let is_cur = i == panel.cursor;
+                        let is_marked = panel.marked.contains(&e.path);
+                        let bg = rect.shrink2(vec2(0.0, 1.0));
+                        if is_cur {
+                            pr.rect_filled(bg, rad(6.0), if active { SEL_ACTIVE() } else { SEL_INACTIVE() });
+                        } else if is_marked {
+                            pr.rect_filled(bg, rad(6.0), MARKED_BG());
+                        } else if resp.hovered() {
+                            pr.rect_filled(bg, rad(6.0), HOVER());
                         }
-                    }
-                    if let Some((x0, x1)) = cols.modified {
-                        let t = if e.is_parent || e.is_drive { String::new() } else { format_time(e.modified) };
-                        let t = elide_right(pr, &t, &regular(11.5), x1 - x0 - 22.0);
-                        pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom()))))
-                            .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, t, regular(11.5), TEXT_SOFT());
-                    }
-                    let size_txt = if e.is_parent || browsing_shares {
-                        String::new()
-                    } else if e.is_dir && !e.is_drive {
-                        if panel.folder_sizes.pending.contains(&e.path) {
-                            "…".into()
-                        } else if let Some(size) = panel.folder_sizes.sizes.get(&e.path) {
-                            if size.skipped > 0 { format!("≥ {}", format_size(size.bytes)) }
-                            else { format_size(size.bytes) }
-                        } else { "—".into() }
-                    } else {
-                        format_size(e.size)
-                    };
-                    if let Some(size) = cols.size {
-                        let size_txt = elide_right(pr, &size_txt, &regular(11.5), size.1 - size.0 - 24.0);
-                        pr.text(pos2(size.1 - 16.0, cy), Align2::RIGHT_CENTER, size_txt, regular(11.5), TEXT_SOFT());
-                        if e.is_dir && !e.is_parent && !e.is_drive {
-                            let cell = Rect::from_min_max(pos2(size.0, rect.top()), pos2(size.1, rect.bottom()));
-                            if let Some(size) = panel.folder_sizes.sizes.get(&e.path) {
-                                let hint = if size.skipped > 0 {
-                                    trf!("Неполный размер: {} байт. Пропущено недоступных объектов или ссылок: {}", "Incomplete size: {} bytes. Inaccessible items or links skipped: {}", size.bytes, size.skipped)
-                                } else { trf!("{} байт, включая вложенные и скрытые файлы", "{} bytes, including nested and hidden files", size.bytes) };
-                                if ui.rect_contains_pointer(cell) { resp.clone().on_hover_text(hint); }
-                            }
-                        }
-                    }
-                    for id in 4..config::COLUMN_COUNT {
-                        if let Some((x0, x1)) = cols.cell(id) {
-                            let text = if e.is_parent || e.is_drive { String::new() } else {
-                                match id {
-                                    4 => format_time(e.created),
-                                    5 => format_time(e.accessed),
-                                    6 => e.ext.clone(),
-                                    _ => e.attributes.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()),
-                                }
-                            };
-                            let text = elide_right(pr, &text, &regular(11.5), x1 - x0 - 22.0);
-                            pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom()))))
-                                .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, text, regular(11.5), TEXT_SOFT());
-                        }
-                    }
-                    if let Some((x0, x1)) = cols.kind {
-                        let kind_txt = elide_right(pr, &e.type_name, &regular(11.5), x1 - x0 - 22.0);
-                        pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1 - 4.0, rect.bottom()))))
-                            .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, kind_txt, regular(11.5), TEXT_SOFT());
-                    }
-
-                    if resp.clicked() || resp.secondary_clicked() {
-                        if resp.clicked() && ctrl {
-                            panel.toggle_mark(i);
-                        } else if resp.clicked() && shift {
-                            let c = panel.cursor;
-                            panel.mark_range(c, i);
-                        }
-                        panel.cursor = i;
-                    }
-                    if row_double_clicked(&resp, Id::unique(("file-row", idx, &panel.path, &e.path))) {
-                        panel.cursor = i;
-                        out.actions.push(Action::Open);
-                    }
-                    resp.context_menu(|ui| {
-                        menu_style(ui, 280.0);
-                        let fav = if e.is_dir && !e.is_parent {
-                            tr!("Добавить в избранное…\tCtrl+D", "Add to favorites…\tCtrl+D")
-                        } else {
-                            tr!("Добавить эту папку в избранное…\tCtrl+D", "Add this folder to favorites…\tCtrl+D")
-                        };
-                        let mut items: Vec<(&str, Glyph, Action)> = vec![
-                            (tr!("Открыть\tEnter", "Open\tEnter"), Glyph::ArrowRight, Action::Open),
-                            (tr!("Просмотр\tF3", "View\tF3"), Glyph::Eye, Action::View),
-                            (tr!("Редактировать\tF4", "Edit\tF4"), Glyph::Pencil, Action::Edit),
-                            (tr!("Встроенный редактор\tShift+F4", "Built-in editor\tShift+F4"), Glyph::Code, Action::EditBuiltin),
-                            (tr!("Переименовать\tF2", "Rename\tF2"), Glyph::Pencil, Action::Rename),
-                            (tr!("Групповое переименование…\tCtrl+M", "Multi-rename…\tCtrl+M"), Glyph::Columns, Action::MultiRename),
-                            (tr!("Копировать\tCtrl+C", "Copy\tCtrl+C"), Glyph::Copy, Action::ClipboardCopy),
-                            (tr!("Вырезать\tCtrl+X", "Cut\tCtrl+X"), Glyph::Scissors, Action::ClipboardCut),
-                            (tr!("Вставить\tCtrl+V", "Paste\tCtrl+V"), Glyph::Clipboard, Action::ClipboardPaste),
-                            (tr!("Копировать в другую панель\tF5", "Copy to other pane\tF5"), Glyph::Copy, Action::Copy),
-                            (tr!("Переместить в другую панель\tF6", "Move to other pane\tF6"), Glyph::ArrowRight, Action::Move),
-                            (tr!("Добавить в ZIP-архив…\tAlt+F5", "Add to ZIP archive…\tAlt+F5"), Glyph::Archive, Action::Zip),
-                            (tr!("Конвертировать изображения…\tCtrl+Shift+E", "Convert images…\tCtrl+Shift+E"), Glyph::Image, Action::ConvertImages),
-                            (fav, Glyph::Star, Action::AddFavorite),
-                            (tr!("Удалить в корзину\tDel", "Move to Recycle Bin\tDel"), Glyph::Trash, Action::Delete),
-                            (tr!("Удалить навсегда\tShift+Del", "Delete permanently\tShift+Del"), Glyph::Close, Action::DeletePermanent),
-                            (tr!("Новая папка\tF7", "New folder\tF7"), Glyph::FolderPlus, Action::MkDir),
-                            (tr!("Новый файл\tF9", "New file\tF9"), Glyph::Document, Action::NewFile),
-                            (tr!("Отметить / снять\tSpace", "Mark / unmark\tSpace"), Glyph::Check, Action::Mark),
-                            (tr!("Отметить всё\tCtrl+A", "Mark all\tCtrl+A"), Glyph::Check, Action::MarkAll),
-                        ];
-                        // the listing already knows the type: no disk access while the menu is open
-                        if cfg!(windows) && !panel.is_pc() {
-                            let index = items.iter().position(|(_, _, a)| *a == Action::NewFile).unwrap() + 1;
-                            items.insert(index, (tr!("Создать\t›", "New\t›"), Glyph::Plus, Action::CreateWindows));
-                        }
-                        if !e.is_dir && e.ext == "zip" {
-                            items.insert(10, (tr!("Распаковать…\tAlt+F6", "Extract…\tAlt+F6"), Glyph::Unpack, Action::Unzip));
-                        }
-                        if e.is_dir && !e.is_parent && !e.is_drive {
-                            items.insert(1, (tr!("Рассчитать размер папок\tAlt+Enter", "Calculate folder size\tAlt+Enter"), Glyph::Drive, Action::CalculateSizes));
-                        }
-                        items.push((tr!("Размеры всех папок", "Sizes of all folders"), Glyph::Drive, Action::CalculateAllSizes));
-                        if !panel.folder_sizes.pending.is_empty() {
-                            items.push((tr!("Отменить расчёт размеров", "Cancel size calculation"), Glyph::Close, Action::CancelSizes));
-                        }
-                        if cfg!(windows) && !is_remote(&panel.path) && monkey_commander_infra::archive::location(&panel.path).is_none() {
-                            items.push((tr!("Показать меню Windows", "Show Windows menu"), Glyph::Windows, Action::WindowsMenu));
-                        }
-                        if cfg!(windows) {
-                            items.push((tr!("Свойства	Ctrl+Alt+Enter", "Properties	Ctrl+Alt+Enter"), Glyph::Info, Action::Properties));
-                        }
-                        if browsing_shares {
-                            items.retain(|(_, _, action)| matches!(action, Action::Open | Action::AddFavorite)
-                                || (*action == Action::Properties && !e.is_parent));
-                        }
-                        // a long menu in a small window scrolls instead of being cut off
-                        menu_scroll(ui, |ui| for (label, g, a) in items {
-                            let after_open = a == Action::Open && !browsing_shares;
-                            if matches!(a, Action::Zip | Action::Delete | Action::MkDir | Action::Mark | Action::WindowsMenu)
-                                || (a == Action::Properties && !cfg!(windows)) {
-                                menu_sep(ui);
-                            }
-                            let (name, key) = label.split_once('\t').unwrap_or((label, ""));
-                            let key = hotkeys::menu_key(&a, key);
-                            let r = menu_item_icon(ui, Some(g), name, &key, true, matches!(a, Action::Delete | Action::DeletePermanent));
-                            if r.clicked() {
-                                out.actions.push(a);
-                                ui.close();
-                            }
-                            if after_open {
-                                out.actions.extend(ultimate::context_items(ui, panel, Some(&e), sessions));
-                            }
+                        let open_age = opening.as_ref().filter(|o| o.path == e.path)
+                            .map(|o| (now - o.started).max(0.0) as f32)
+                            .filter(|age| *age < OPEN_FEEDBACK_SECS as f32);
+                        let open_fade = open_age.map_or(0.0, |age| {
+                            ((OPEN_FEEDBACK_SECS as f32 - age) / 0.3).clamp(0.0, 1.0)
                         });
-                    });
+                        if let Some(age) = open_age {
+                            let pulse = (1.0 - age / OPEN_FEEDBACK_SECS as f32).powi(2);
+                            pr.rect_filled(bg, rad(6.0), BLUE().gamma_multiply(0.16 * pulse));
+                            let stripe = Rect::from_min_size(bg.min + vec2(2.0, 4.0), vec2(3.0, bg.height() - 8.0));
+                            pr.rect_filled(stripe, rad(2.0), BLUE().gamma_multiply(open_fade));
+                        }
+                        if !is_cur && !grid {
+                            pr.line_segment(
+                                [pos2(rect.left() + 10.0, rect.bottom() - 0.5), pos2(rect.right() - 10.0, rect.bottom() - 0.5)],
+                                Stroke::new(1.0, ROW_LINE()),
+                            );
+                        }
+                        let cy = rect.center().y;
+                        let bounce = open_age.map_or(0.0, |age| {
+                            ((age / 0.32).clamp(0.0, 1.0) * std::f32::consts::PI).sin() * 2.0
+                        });
+                        let size = 18.0 + bounce;
+                        let ir = if grid {
+                            let width = (rect.width() - 8.0).clamp(1.0, 110.0);
+                            Rect::from_center_size(pos2(rect.center().x, rect.top() + 52.0), vec2(width, 96.0))
+                        } else { Rect::from_center_size(pos2(cols.name.0 + 11.0 + size / 2.0, cy), vec2(size, size)) };
+                        if e.is_parent {
+                            icons::parent(pr, ir);
+                        } else if e.is_drive {
+                            icons::drive(pr, ir);
+                        } else if e.is_dir {
+                            icons::folder(pr, ir);
+                        } else if panel.thumbnails && preview::is_photo_extension(&e.ext) && thumbnails::paint(ui, ir, &e.path, e.size, e.modified) {
+                            // The decoded image occupies the icon slot.
+                        } else {
+                            crate::file_icons::paint(file_icons.as_deref_mut(), pr, ir, &e.path, e.kind, &e.ext);
+                        }
+                        let show_open_status = open_age.is_some() && cols.name.1 - cols.name.0 >= 300.0;
+                        let status_width = if show_open_status { 110.0 } else { 0.0 };
+                        let name_clip = Rect::from_min_max(pos2(cols.name.0, rect.top()), pos2(cols.name.1 - 8.0 - status_width, rect.bottom()));
+                        if let Some(age) = open_age.filter(|_| !grid) {
+                            let status = pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(
+                                pos2(cols.name.0, rect.top()), pos2(cols.name.1 - 8.0, rect.bottom()),
+                            )));
+                            let center = if show_open_status { pos2(cols.name.1 - 107.0, cy) } else { ir.center() };
+                            let radius = if show_open_status { 4.0 } else { 12.0 };
+                            let points = (0..=20).map(|step| {
+                                let angle = age * 8.0 + step as f32 / 20.0 * std::f32::consts::PI * 1.5;
+                                center + vec2(angle.cos(), angle.sin()) * radius
+                            }).collect();
+                            status.add(egui::Shape::line(points, Stroke::new(1.7, BLUE().gamma_multiply(open_fade))));
+                            if show_open_status {
+                                status.text(pos2(center.x + 11.0, cy), Align2::LEFT_CENTER,
+                                    tr!("Открывается…", "Opening…"), regular(11.0), BLUE().gamma_multiply(open_fade));
+                            }
+                        }
+                        let name_color = if is_marked {
+                            MARKED_FG()
+                        } else if e.hidden {
+                            MUTED()
+                        } else {
+                            TEXT()
+                        };
+                        let label = if e.is_drive && !browsing_shares { trf!("Локальный диск ({})", "Local Disk ({})", e.name) } else { e.name.clone() };
+                        let name_font = if is_marked { semibold(12.0) } else { regular(12.0) };
+                        let name_clip = if grid { rect.shrink(2.0) } else { name_clip };
+                        let name_x = if grid { name_clip.left() } else { ir.right() + 7.0 };
+                        let shown = elide_right(pr, &label, &name_font, name_clip.right() - name_x);
+                        let elided = shown != label;
+                        let text_r = pr.with_clip_rect(name_clip.intersect(pr.clip_rect())).text(
+                            if grid { pos2(rect.center().x, rect.bottom() - 13.0) } else { pos2(name_x, cy) },
+                            if grid { Align2::CENTER_CENTER } else { Align2::LEFT_CENTER },
+                            shown,
+                            name_font,
+                            name_color,
+                        );
+                        if elided && ui.rect_contains_pointer(text_r) {
+                            resp.clone().on_hover_text(label);
+                        }
+                        if resp.drag_started_by(egui::PointerButton::Primary) {
+                            // by the icon or the name, or anywhere on a marked row (as in
+                            // Explorer): drag the files; elsewhere: selection band
+                            let grip = ir.union(text_r).expand2(vec2(6.0, 4.0)).intersect(name_clip);
+                            let draggable = !e.is_parent && !e.is_drive && !panel.selecting;
+                            let on_grip = press.is_some_and(|p| grip.contains(p));
+                            if draggable && (on_grip || is_marked) {
+                                let sources = if panel.marked.contains(&e.path) { panel.targets() } else { vec![e.path.clone()] };
+                                panel.cursor = i;
+                                out.drag_start = Some(sources);
+                            } else {
+                                start_band(panel, press.map_or(rect.center().y, |p| p.y), rows_r, ctrl);
+                            }
+                        }
+                        if !grid {
+                            if let Some((x0, x1)) = cols.modified {
+                                let t = if e.is_parent || e.is_drive { String::new() } else { format_time(e.modified) };
+                                let t = elide_right(pr, &t, &regular(11.5), x1 - x0 - 22.0);
+                                pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom()))))
+                                    .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, t, regular(11.5), TEXT_SOFT());
+                            }
+                            let size_txt = if e.is_parent || browsing_shares {
+                                String::new()
+                            } else if e.is_dir && !e.is_drive {
+                                if panel.folder_sizes.pending.contains(&e.path) {
+                                    "…".into()
+                                } else if let Some(size) = panel.folder_sizes.sizes.get(&e.path) {
+                                    if size.skipped > 0 { format!("≥ {}", format_size(size.bytes)) }
+                                    else { format_size(size.bytes) }
+                                } else { "—".into() }
+                            } else {
+                                format_size(e.size)
+                            };
+                            if let Some(size) = cols.size {
+                                let size_txt = elide_right(pr, &size_txt, &regular(11.5), size.1 - size.0 - 24.0);
+                                pr.text(pos2(size.1 - 16.0, cy), Align2::RIGHT_CENTER, size_txt, regular(11.5), TEXT_SOFT());
+                                if e.is_dir && !e.is_parent && !e.is_drive {
+                                    let cell = Rect::from_min_max(pos2(size.0, rect.top()), pos2(size.1, rect.bottom()));
+                                    if let Some(size) = panel.folder_sizes.sizes.get(&e.path) {
+                                        let hint = if size.skipped > 0 {
+                                            trf!("Неполный размер: {} байт. Пропущено недоступных объектов или ссылок: {}", "Incomplete size: {} bytes. Inaccessible items or links skipped: {}", size.bytes, size.skipped)
+                                        } else { trf!("{} байт, включая вложенные и скрытые файлы", "{} bytes, including nested and hidden files", size.bytes) };
+                                        if ui.rect_contains_pointer(cell) { resp.clone().on_hover_text(hint); }
+                                    }
+                                }
+                            }
+                            for id in 4..config::COLUMN_COUNT {
+                                if let Some((x0, x1)) = cols.cell(id) {
+                                    let text = if e.is_parent || e.is_drive { String::new() } else {
+                                        match id {
+                                            4 => format_time(e.created),
+                                            5 => format_time(e.accessed),
+                                            6 => e.ext.clone(),
+                                            _ => e.attributes.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()),
+                                        }
+                                    };
+                                    let text = elide_right(pr, &text, &regular(11.5), x1 - x0 - 22.0);
+                                    pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1, rect.bottom()))))
+                                        .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, text, regular(11.5), TEXT_SOFT());
+                                }
+                            }
+                            if let Some((x0, x1)) = cols.kind {
+                                let kind_txt = elide_right(pr, &e.type_name, &regular(11.5), x1 - x0 - 22.0);
+                                pr.with_clip_rect(pr.clip_rect().intersect(Rect::from_min_max(pos2(x0, rect.top()), pos2(x1 - 4.0, rect.bottom()))))
+                                    .text(pos2(x0 + 12.0, cy), Align2::LEFT_CENTER, kind_txt, regular(11.5), TEXT_SOFT());
+                            }
+
+                        }
+                        if resp.clicked() || resp.secondary_clicked() {
+                            if resp.clicked() && ctrl {
+                                panel.toggle_mark(i);
+                            } else if resp.clicked() && shift {
+                                let c = panel.cursor;
+                                panel.mark_range(c, i);
+                            }
+                            panel.cursor = i;
+                        }
+                        if row_double_clicked(&resp, Id::unique(("file-row", idx, &panel.path, &e.path))) {
+                            panel.cursor = i;
+                            out.actions.push(Action::Open);
+                        }
+                        resp.context_menu(|ui| {
+                            menu_style(ui, 280.0);
+                            let fav = if e.is_dir && !e.is_parent {
+                                tr!("Добавить в избранное…\tCtrl+D", "Add to favorites…\tCtrl+D")
+                            } else {
+                                tr!("Добавить эту папку в избранное…\tCtrl+D", "Add this folder to favorites…\tCtrl+D")
+                            };
+                            let mut items: Vec<(&str, Glyph, Action)> = vec![
+                                (tr!("Открыть\tEnter", "Open\tEnter"), Glyph::ArrowRight, Action::Open),
+                                (tr!("Просмотр\tF3", "View\tF3"), Glyph::Eye, Action::View),
+                                (tr!("Редактировать\tF4", "Edit\tF4"), Glyph::Pencil, Action::Edit),
+                                (tr!("Встроенный редактор\tShift+F4", "Built-in editor\tShift+F4"), Glyph::Code, Action::EditBuiltin),
+                                (tr!("Переименовать\tF2", "Rename\tF2"), Glyph::Pencil, Action::Rename),
+                                (tr!("Групповое переименование…\tCtrl+M", "Multi-rename…\tCtrl+M"), Glyph::Columns, Action::MultiRename),
+                                (tr!("Копировать\tCtrl+C", "Copy\tCtrl+C"), Glyph::Copy, Action::ClipboardCopy),
+                                (tr!("Вырезать\tCtrl+X", "Cut\tCtrl+X"), Glyph::Scissors, Action::ClipboardCut),
+                                (tr!("Вставить\tCtrl+V", "Paste\tCtrl+V"), Glyph::Clipboard, Action::ClipboardPaste),
+                                (tr!("Копировать в другую панель\tF5", "Copy to other pane\tF5"), Glyph::Copy, Action::Copy),
+                                (tr!("Переместить в другую панель\tF6", "Move to other pane\tF6"), Glyph::ArrowRight, Action::Move),
+                                (tr!("Добавить в ZIP-архив…\tAlt+F5", "Add to ZIP archive…\tAlt+F5"), Glyph::Archive, Action::Zip),
+                                (tr!("Конвертировать изображения…\tCtrl+Shift+E", "Convert images…\tCtrl+Shift+E"), Glyph::Image, Action::ConvertImages),
+                                (fav, Glyph::Star, Action::AddFavorite),
+                                (tr!("Удалить в корзину\tDel", "Move to Recycle Bin\tDel"), Glyph::Trash, Action::Delete),
+                                (tr!("Удалить навсегда\tShift+Del", "Delete permanently\tShift+Del"), Glyph::Close, Action::DeletePermanent),
+                                (tr!("Новая папка\tF7", "New folder\tF7"), Glyph::FolderPlus, Action::MkDir),
+                                (tr!("Новый файл\tF9", "New file\tF9"), Glyph::Document, Action::NewFile),
+                                (tr!("Отметить / снять\tSpace", "Mark / unmark\tSpace"), Glyph::Check, Action::Mark),
+                                (tr!("Отметить всё\tCtrl+A", "Mark all\tCtrl+A"), Glyph::Check, Action::MarkAll),
+                            ];
+                            // the listing already knows the type: no disk access while the menu is open
+                            if cfg!(windows) && !panel.is_pc() {
+                                let index = items.iter().position(|(_, _, a)| *a == Action::NewFile).unwrap() + 1;
+                                items.insert(index, (tr!("Создать\t›", "New\t›"), Glyph::Plus, Action::CreateWindows));
+                            }
+                            if !e.is_dir && e.ext == "zip" {
+                                items.insert(10, (tr!("Распаковать…\tAlt+F6", "Extract…\tAlt+F6"), Glyph::Unpack, Action::Unzip));
+                            }
+                            if e.is_dir && !e.is_parent && !e.is_drive {
+                                items.insert(1, (tr!("Рассчитать размер папок\tAlt+Enter", "Calculate folder size\tAlt+Enter"), Glyph::Drive, Action::CalculateSizes));
+                            }
+                            items.push((tr!("Размеры всех папок", "Sizes of all folders"), Glyph::Drive, Action::CalculateAllSizes));
+                            if !panel.folder_sizes.pending.is_empty() {
+                                items.push((tr!("Отменить расчёт размеров", "Cancel size calculation"), Glyph::Close, Action::CancelSizes));
+                            }
+                            if cfg!(windows) && !is_remote(&panel.path) && monkey_commander_infra::archive::location(&panel.path).is_none() {
+                                items.push((tr!("Показать меню Windows", "Show Windows menu"), Glyph::Windows, Action::WindowsMenu));
+                            }
+                            if cfg!(windows) {
+                                items.push((tr!("Свойства	Ctrl+Alt+Enter", "Properties	Ctrl+Alt+Enter"), Glyph::Info, Action::Properties));
+                            }
+                            if browsing_shares {
+                                items.retain(|(_, _, action)| matches!(action, Action::Open | Action::AddFavorite)
+                                    || (*action == Action::Properties && !e.is_parent));
+                            }
+                            // a long menu in a small window scrolls instead of being cut off
+                            menu_scroll(ui, |ui| for (label, g, a) in items {
+                                let after_open = a == Action::Open && !browsing_shares;
+                                if matches!(a, Action::Zip | Action::Delete | Action::MkDir | Action::Mark | Action::WindowsMenu)
+                                    || (a == Action::Properties && !cfg!(windows)) {
+                                    menu_sep(ui);
+                                }
+                                let (name, key) = label.split_once('\t').unwrap_or((label, ""));
+                                let key = hotkeys::menu_key(&a, key);
+                                let r = menu_item_icon(ui, Some(g), name, &key, true, matches!(a, Action::Delete | Action::DeletePermanent));
+                                if r.clicked() {
+                                    out.actions.push(a);
+                                    ui.close();
+                                }
+                                if after_open {
+                                    out.actions.extend(ultimate::context_items(ui, panel, Some(&e), sessions));
+                                }
+                            });
+                        });
+                    }
                 }
             })
         })
@@ -4720,7 +4844,12 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
 
     // translucent selection band while dragging
     if let Some((y0, y1)) = band {
-        let r = Rect::from_min_max(pos2(rows_r.left() + 2.0, y0.min(y1)), pos2(rows_r.right() - 2.0, y0.max(y1)));
+        let (left, right) = if grid {
+            let x = pointer.map_or(rows_r.left(), |p| p.x);
+            let start = press.map_or(x, |p| p.x);
+            (x.min(start), x.max(start))
+        } else { (rows_r.left() + 2.0, rows_r.right() - 2.0) };
+        let r = Rect::from_min_max(pos2(left, y0.min(y1)), pos2(right, y0.max(y1)));
         let p = ui.painter().with_clip_rect(rows_r.intersect(ui.clip_rect()));
         let accent = BLUE();
         p.rect(r, rad(6.0), accent.gamma_multiply(28.0 / 255.0), Stroke::new(1.0, accent.gamma_multiply(140.0 / 255.0)), eframe::egui::StrokeKind::Middle);
@@ -6168,6 +6297,57 @@ mod column_tests {
             assert_eq!(cells.first().unwrap().0, 0.0);
             assert_eq!(cells.last().unwrap().1, content_width);
             for pair in cells.windows(2) { assert_eq!(pair[0].1, pair[1].0); }
+        }
+    }
+
+    #[test]
+    fn thumbnail_tiles_wrap_and_reflow_with_the_pane() {
+        use monkey_commander_domain::{Entry, entry::Meta};
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &theme::Appearance::default());
+        let services = Services { fs: Arc::new(monkey_commander_infra::stdfs::StdFs), watcher: None, waker: Waker::noop() };
+        let mut panel = Panel::new(std::env::current_dir().unwrap(), false, services);
+        panel.wait_loaded();
+        panel.thumbnails = true;
+        panel.all = ["one", "two", "three", "four"].into_iter().map(|name|
+            Entry::item(name.into(), name, name.into(), Meta { is_dir: true, ..Default::default() })).collect();
+        panel.visible = (0..4).collect();
+        for (width, columns) in [(400.0, 3), (270.0, 2)] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = Rect::from_min_size(ui.cursor().min, vec2(width, 300.0));
+                let mut out = PaneOut::default();
+                let mut widths = config::DEFAULT_COL_WIDTHS;
+                table(ui, &mut panel, true, 0, rect, &mut widths, &mut Default::default(), &mut out, None, &[]);
+                let cells = &out.zone.rows;
+                assert_eq!(cells.len(), 4);
+                assert_eq!(panel.grid_columns, columns);
+                assert_eq!(cells[0].0.top(), cells[1].0.top());
+                assert!(cells[1].0.left() > cells[0].0.right());
+                assert_eq!(cells[columns].0.left(), cells[0].0.left());
+                assert!(cells[columns].0.top() > cells[0].0.bottom());
+            }).textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn file_cells_in_two_panes_have_independent_hit_targets() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &theme::Appearance::default());
+        let services = Services { fs: Arc::new(monkey_commander_infra::stdfs::StdFs), watcher: None, waker: Waker::noop() };
+        let mut panels = [0, 1].map(|_| Panel::new(std::env::current_dir().unwrap(), false, services.clone()));
+        for panel in &mut panels { panel.wait_loaded(); }
+        for grid in [false, true] {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                for (idx, panel) in panels.iter_mut().enumerate() {
+                    panel.thumbnails = grid;
+                    let rect = Rect::from_min_size(pos2(idx as f32 * 500.0, 0.0), vec2(450.0, 300.0));
+                    table(ui, panel, idx == 0, idx, rect, &mut config::DEFAULT_COL_WIDTHS.clone(), &mut Default::default(), &mut PaneOut::default(), None, &[]);
+                }
+                for idx in 0usize..2 {
+                    let response = ctx.read_response(Id::unique(("file-cell", idx, 0usize))).unwrap();
+                    assert!((response.rect.left() - idx as f32 * 500.0).abs() < 10.0);
+                }
+            }).textures_delta.clear();
         }
     }
 

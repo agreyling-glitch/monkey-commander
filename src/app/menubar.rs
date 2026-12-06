@@ -116,6 +116,7 @@ impl MonkeyCommanderApp {
         let on_server = remote::site_for(&self.ap_ref().path).is_some() && !monkey_commander_domain::remote::is_device(&self.ap_ref().path);
         let on_sftp = super::remote::is_sftp(&self.ap_ref().path);
         let (dual, hidden, queue_open) = (self.settings.dual, self.settings.show_hidden, self.queue_open);
+        let thumbnails = self.ap_ref().thumbnails;
         let quick_view = self.quick_view.is_some();
         let (regex, case) = (self.settings.regex, self.settings.case_sensitive);
         let mut out = BarOut::default();
@@ -182,6 +183,7 @@ impl MonkeyCommanderApp {
 
             top_menu(ui, tr!("Вид", "View"), 270.0, |ui| {
                 out.check(ui, tr!("Две панели", "Two panes"), "F12", dual, Action::ToggleDual);
+                out.check(ui, tr!("Миниатюры", "Thumbnail View"), "Ctrl+Shift+T", thumbnails, Action::ThumbnailView);
                 out.check(ui, tr!("Быстрый просмотр", "Quick view"), "Ctrl+Q", quick_view, Action::QuickView);
                 out.check(ui, tr!("Скрытые файлы", "Hidden files"), "F11", hidden, Action::ToggleHidden);
                 out.check(ui, tr!("Очередь операций", "Operation queue"), "Ctrl+J", queue_open, Action::ToggleQueue);
@@ -260,7 +262,8 @@ impl MonkeyCommanderApp {
                     )));
                     ui.close();
                 }
-                out.item(ui, None, tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
+                out.item(ui, Some(Glyph::Book), tr!("История изменений", "Changelog"), "", true, Action::Changelog);
+                out.item(ui, Some(Glyph::AboutMonkey), tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
             });
         });
 
@@ -278,6 +281,44 @@ impl MonkeyCommanderApp {
             self.save_settings();
         }
         self.actions.extend(out.actions);
+    }
+
+    pub(super) fn changelog_ui(&self, ctx: &egui::Context, mut close: bool) -> bool {
+        let screen = ctx.content_rect();
+        let width = (screen.width() - 48.0).clamp(240.0, 760.0);
+        dialog(ctx, "changelog", width, |ui| {
+            dialog_header(ui, Glyph::Book, BLUE(), tr!("История изменений", "Changelog"), None);
+            egui::ScrollArea::vertical().id_salt("changelog-notes")
+                .max_height((screen.height() - 180.0).clamp(96.0, 640.0)).show(ui, |ui| {
+                    for line in include_str!("../../CHANGELOG.md").lines().skip_while(|line| !line.starts_with("## ")) {
+                        if let Some(version) = line.strip_prefix("## ") {
+                            ui.add_space(8.0);
+                            ui.heading(version.replace(['[', ']'], ""));
+                        } else if let Some(section) = line.strip_prefix("### ") {
+                            ui.strong(section);
+                        } else if let Some(note) = line.strip_prefix("- ") {
+                            let note = note.replace("**", "").replace('`', "");
+                            let (body, source) = note.split_once(" [").unwrap_or((&note, ""));
+                            ui.horizontal_top(|ui| {
+                                ui.label("•");
+                                ui.vertical(|ui| {
+                                    ui.add(egui::Label::new(body).wrap());
+                                    if let Some((title, url)) = source.trim_end_matches(')').split_once("](") {
+                                        ui.hyperlink_to(title, url);
+                                    }
+                                });
+                            });
+                        } else if !line.is_empty() {
+                            ui.separator();
+                            ui.label(line);
+                        }
+                    }
+                });
+            buttons_row(ui, |ui| {
+                if btn(ui, tr!("Закрыть", "Close"), BLUE(), Color32::WHITE).clicked() { close = true; }
+            });
+        });
+        !close
     }
 
     pub(super) fn about_ui(&mut self, ctx: &egui::Context, dismiss: bool) -> bool {

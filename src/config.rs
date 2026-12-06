@@ -66,6 +66,12 @@ impl ColumnLayout {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveCapture {
+    pub folder: Option<PathBuf>,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LivePicture {
     pub monitor_frame: bool,
@@ -131,6 +137,7 @@ pub struct Settings {
     pub hotkeys: std::collections::BTreeMap<String, String>,
     /// Font, corner rounding and colour theme.
     pub appearance: Appearance,
+    pub live_capture: LiveCapture,
     pub live_picture: LivePicture,
     disk: storage::DiskState,
 }
@@ -281,6 +288,7 @@ impl Default for Settings {
             connections: Vec::new(),
             hotkeys: Default::default(),
             appearance: Appearance::default(),
+            live_capture: LiveCapture::default(),
             live_picture: LivePicture::default(),
             disk: Default::default(),
         }
@@ -368,6 +376,9 @@ impl Settings {
                 ["tray_icon", v] => s.tray_icon = flag(v),
                 ["close_to_tray", v] => s.close_to_tray = flag(v),
                 ["live_monitor_frame", "0"] => s.live_picture.monitor_frame = false,
+                ["live_capture", enabled, path] if !path.is_empty() => {
+                    s.live_capture = LiveCapture { enabled: flag(enabled), folder: Some(unesc(path).into()) };
+                }
                 ["live_hide_border", v] => s.live_picture.hide_border = flag(v),
                 ["live_monitor_frame", "1" | "cyberpunk"] => s.live_picture.monitor_frame = true,
                 ["live_picture", sharp, crt, brightness, contrast, saturation] => {
@@ -515,6 +526,9 @@ language	{}
             self.appearance.light_preset.key(),
             self.appearance.dark_preset.key()
         ));
+        if let Some(folder) = &self.live_capture.folder {
+            out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
+        }
         let picture = self.live_picture;
         let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
         out.push_str(&format!("live_monitor_frame\t{frame}\n"));
@@ -710,6 +724,7 @@ mod tests {
         assert!(d.restore_session && d.tray_icon && !d.close_to_tray && !d.multi_instance);
         let mut s = Settings::default();
         s.close_to_tray = true;
+        s.live_capture.folder = Some(PathBuf::from(r"C:\Screenshots"));
         s.live_picture = LivePicture { monitor_frame: true, hide_border: true, sharp_bilinear: true, crt: true, brightness: -20, contrast: 145, saturation: 0 };
         assert!(!Settings::from_text("live_monitor_frame\t0\n").live_picture.monitor_frame);
         assert!(Settings::from_text("live_monitor_frame\t1\n").live_picture.monitor_frame);
@@ -722,6 +737,7 @@ mod tests {
             active: 1,
         };
         let r = Settings::from_text(&s.to_text());
+        assert_eq!(r.live_capture, s.live_capture);
         assert_eq!(r.live_picture, s.live_picture);
         assert_eq!(d.live_picture, LivePicture::default());
         assert_eq!(r.session, s.session);

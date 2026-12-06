@@ -572,14 +572,7 @@ pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_co
     menu_sep(ui);
     let mut chosen = None;
     if let Some(e) = media {
-        if e.ext.eq_ignore_ascii_case("crt") {
-            chosen = run_cart_item(ui, &e.path, sessions);
-        }
-        if e.ext.eq_ignore_ascii_case("sid") && let Some(site) = remote::site_for(&e.path)
-            && sessions.iter().any(|t| t.site == site)
-            && context_row(ui, Glyph::Music, tr!("Воспроизвести SID", "Play SID"), "").clicked() {
-            chosen = Some(Action::PlaySid(site, e.path.clone()));
-        }
+        chosen = launch_media_item(ui, &e.path, sessions);
         if panel.marked.contains(&e.path)
             && let Some(images) = selected_disk_set(&panel.path, &panel.all, &panel.marked)
             && context_row(ui, Glyph::Drive, tr!("Создать набор дисков…", "Create disk set…"), "").clicked() {
@@ -597,21 +590,25 @@ pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_co
     chosen
 }
 
-fn run_cart_item(ui: &mut Ui, path: &Path, sessions: &[UltimateTarget]) -> Option<Action> {
+fn launch_media_item(ui: &mut Ui, path: &Path, sessions: &[UltimateTarget]) -> Option<Action> {
     let site = remote::site_for(path);
     let mut targets = sessions.iter().filter(|t| site.as_ref().is_none_or(|s| *s == t.site)).peekable();
     let first = targets.next()?;
-    let label = tr!("Запустить картридж", "Run Cart");
+    let (label, glyph, action): (_, _, fn(Site, PathBuf) -> Action) = match MediaAction::for_path(path)? {
+        MediaAction::RunCrt => (tr!("Запустить картридж", "Run Cart"), Glyph::Game, Action::RunCart),
+        MediaAction::PlaySid => (tr!("Воспроизвести SID", "Play SID"), Glyph::Music, Action::PlaySid),
+        _ => return None,
+    };
     let choose = |ui: &mut Ui, target: &UltimateTarget, text: &str| {
-        if context_row(ui, Glyph::Game, text, "").clicked() {
-            Some(Action::RunCart(target.site.clone(), path.to_owned()))
+        if context_row(ui, glyph, text, "").clicked() {
+            Some(action(target.site.clone(), path.to_owned()))
         } else { None }
     };
     if targets.peek().is_none() {
         return choose(ui, first, label);
     }
     let mut selected = None;
-    let row = context_row(ui, Glyph::Game, label, "›");
+    let row = context_row(ui, glyph, label, "›");
     egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
         for target in std::iter::once(first).chain(targets) {
             if let Some(action) = choose(ui, target, &target_label(target)) {
@@ -693,9 +690,14 @@ impl MonkeyCommanderApp {
     }
 
     fn draw_live_window(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, embedded_close: bool) {
-        if let Some(picture) = d.live_window_ui(ctx, embedded_close)
+        let previous = self.settings.live_capture.clone();
+        let mut changed = false;
+        if let Some(picture) = d.live_window_ui(ctx, embedded_close, &mut self.settings.live_capture)
             && picture != self.settings.live_picture {
             self.settings.live_picture = picture;
+            changed = true;
+        }
+        if changed || previous != self.settings.live_capture {
             self.save_settings();
         }
     }

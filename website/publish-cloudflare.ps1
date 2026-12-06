@@ -18,6 +18,8 @@ foreach ($file in $publicFiles) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $destination
 }
 
+& (Join-Path $PSScriptRoot 'build-changelog.ps1') -Destination (Join-Path $stage 'changelog.html')
+
 foreach ($download in $downloads) {
     $archive = Join-Path $stage $download
     $expected = ((Get-Content -LiteralPath "$archive.sha256" -Raw).Trim() -split '\s+')[0]

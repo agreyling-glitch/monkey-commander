@@ -22,6 +22,7 @@ impl LiveScreen {
         close: bool,
         powering_off: bool,
         native: [usize; 2],
+        prefs: &mut config::LiveCapture,
         machine_controls: impl FnOnce(&mut Ui),
     ) -> bool {
         let running = matches!(status, VideoStatus::Waiting);
@@ -29,6 +30,9 @@ impl LiveScreen {
         let available = !close && !self.closing;
         let mut restart = false;
         bar(ui, "ultimate-live-menubar", |ui| {
+            if ui.available_width() < 480.0 {
+                ui.spacing_mut().button_padding.x = 3.0;
+            }
             top_menu(ui, tr!("Поток", "Stream"), 220.0, |ui| {
                 if finished {
                     if menu_item_icon(
@@ -109,6 +113,18 @@ impl LiveScreen {
                     }
                 }
             });
+            top_menu(ui, tr!("Захват", "Capture"), 245.0, |ui| {
+                if menu_item_icon(ui, Some(Glyph::Camera), tr!("Снимок экрана", "Screen shot"), "Alt+F2", available && self.texture.is_some(), false).clicked() {
+                    self.screenshot_requested = true;
+                    ui.close();
+                    ui.ctx().request_repaint();
+                }
+                if live_option(ui, Glyph::Folder, tr!("Снимок в папку", "Capture to folder"), prefs.enabled, available, "").clicked() {
+                    Self::toggle_capture_folder(prefs);
+                    ui.close();
+                    ui.ctx().request_repaint();
+                }
+            });
             settings_menu(ui, tr!("Изображение", "Picture"), 280.0, |ui| {
                 if menu_item_icon(ui, Some(Glyph::Fullscreen), tr!("Полный экран", "Full screen"), "F11", available, false).clicked() {
                     ui.close();
@@ -128,6 +144,7 @@ impl LiveScreen {
     }
 
     pub(super) fn show_status(&self, ui: &mut Ui, status: &VideoStatus) {
+        if let Some(message) = &self.capture_message { ui.label(message); }
         match status {
             VideoStatus::Starting => {
                 ui.weak(tr!("Запуск трансляции…", "Starting stream…"));

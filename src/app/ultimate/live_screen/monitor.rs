@@ -67,6 +67,15 @@ impl Artwork {
     }
 }
 
+pub(super) fn source_rect(native: [usize; 2], hide_border: bool) -> Rect {
+    // PAL boot frames have one fewer top border row than a centered crop.
+    match (hide_border, native) {
+        (true, [384, 272]) => Rect::from_min_size(pos2(32., 35.), vec2(320., 200.)),
+        (true, [384, 240]) => Rect::from_min_size(pos2(32., 20.), vec2(320., 200.)),
+        _ => Rect::from_min_size(egui::Pos2::ZERO, vec2(native[0] as f32, native[1] as f32)),
+    }
+}
+
 pub(super) fn paint(
     ui: &Ui,
     canvas: Rect,
@@ -75,7 +84,7 @@ pub(super) fn paint(
     settings: LivePicture,
     fullscreen: bool,
     artwork: &mut Option<Artwork>,
-) -> Option<Rect> {
+) -> (Option<Rect>, Option<Rect>) {
     ui.painter().rect_filled(canvas, 0.0, Color32::BLACK);
     let frame = (settings.monitor_frame && !fullscreen).then(|| {
         let artwork = artwork.get_or_insert_with(|| Artwork::load(ui.ctx()));
@@ -88,21 +97,16 @@ pub(super) fn paint(
         (artwork.texture.id(), bezel, glass, keyboard)
     });
     let screen = frame.map_or(canvas, |(_, _, glass, _)| glass);
-    if let Some(texture) = video {
-        // Bounds in Ultimate boot frames: the PAL top border is one row
-        // shorter than a centered crop. NTSC uses 20 rows on either side.
-        let source = match (fullscreen || settings.hide_border, native) {
-            (true, [384, 272]) => Rect::from_min_size(pos2(32., 35.), vec2(320., 200.)),
-            (true, [384, 240]) => Rect::from_min_size(pos2(32., 20.), vec2(320., 200.)),
-            _ => Rect::from_min_size(egui::Pos2::ZERO, texture.size_vec2()),
-        };
+    let picture = video.map(|texture| {
+        let source = source_rect(native, fullscreen || settings.hide_border);
         let picture = if fullscreen {
             screen
         } else {
             Rect::from_center_size(screen.center(), display_size(native[1], source.size(), screen.size()))
         };
         picture::paint(ui, picture, texture, source, settings);
-    }
+        picture
+    });
     if let Some((id, bezel, _, _)) = frame {
         ui.painter().image(
             id,
@@ -111,7 +115,7 @@ pub(super) fn paint(
             Color32::WHITE,
         );
     }
-    frame.map(|(_, _, _, keyboard)| keyboard)
+    (picture, frame.map(|(_, _, _, keyboard)| keyboard))
 }
 
 #[cfg(test)]
@@ -148,7 +152,7 @@ mod tests {
                     },
                     |ui| {
                         let keyboard =
-                            paint(ui, canvas, [384, 272], None, settings, false, &mut artwork).unwrap();
+                            paint(ui, canvas, [384, 272], None, settings, false, &mut artwork).1.unwrap();
                         let art = artwork.as_ref().unwrap();
                         let (bezel, glass) = art.layout(canvas);
                         assert!(canvas.contains_rect(keyboard) && glass.bottom() < keyboard.top());

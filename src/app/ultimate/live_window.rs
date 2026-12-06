@@ -9,6 +9,7 @@ impl UltimateDialog {
         &mut self,
         ctx: &egui::Context,
         embedded_close: bool,
+        prefs: &mut config::LiveCapture,
     ) -> Option<config::LivePicture> {
         let mut screen = self.live_screen.take()?;
         let title = format!(
@@ -47,7 +48,7 @@ impl UltimateDialog {
                 .as_ref()
                 .is_some_and(|p| matches!(p.disk_change, Some(DiskChange::PowerOff)));
             let mut chosen = None;
-            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), &mut chosen, |ui| self.command_feedback(ui));
+            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), prefs, &mut chosen, |ui| self.command_feedback(ui));
             if let Some(action) = chosen {
                 if action == MachineAction::MenuButton { request = Some(Request::Machine(action)); }
                 else { self.confirm_machine = Some(action); }

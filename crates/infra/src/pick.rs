@@ -46,7 +46,7 @@ pub fn key_file(_owner: isize, _start: Option<&Path>) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-pub fn folder(owner: isize, start: &Path) -> Option<PathBuf> {
+pub fn folder(owner: isize, start: &Path, title: &str) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::Foundation::HWND;
@@ -60,7 +60,7 @@ pub fn folder(owner: isize, start: &Path) -> Option<PathBuf> {
         0
     }
 
-    let title: Vec<u16> = tr!("Выберите папку для поиска", "Choose a folder to scan").encode_utf16().chain(Some(0)).collect();
+    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
     let start: Vec<u16> = start.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut display_name = [0u16; 260];
     let initialized = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) } >= 0;
@@ -88,7 +88,7 @@ pub fn folder(owner: isize, start: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-pub fn folder(_owner: isize, _start: &Path) -> Option<PathBuf> {
+pub fn folder(_owner: isize, _start: &Path, _title: &str) -> Option<PathBuf> {
     None
 }
 

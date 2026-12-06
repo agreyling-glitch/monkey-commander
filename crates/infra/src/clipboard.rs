@@ -79,6 +79,22 @@ mod native {
         unsafe { RegisterClipboardFormatW(name.as_ptr()) }
     }
 
+    /// Advertise the already encoded PNG and a native bitmap for Windows paste targets.
+    pub fn write_picture(hwnd: isize, png: &[u8], dib: &[u8]) -> Result<(), String> {
+        let format = unsafe { RegisterClipboardFormatW(windows_sys::w!("PNG")) };
+        if format == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        let png = Memory::new(png)?;
+        let bitmap = Memory::new(dib)?;
+        let _clipboard = Clipboard::open(hwnd)?;
+        if unsafe { EmptyClipboard() } == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        png.publish(format)?;
+        bitmap.publish(windows_sys::Win32::System::Ole::CF_DIB as u32)
+    }
+
     pub fn write(hwnd: isize, files: &Files) -> Result<(), String> {
         let header = std::mem::size_of::<DROPFILES>();
         let mut bytes = vec![0u8; header];
@@ -194,7 +210,7 @@ mod native {
 }
 
 #[cfg(windows)]
-pub use native::{paste_down, read, write};
+pub use native::{paste_down, read, write, write_picture};
 
 #[cfg(not(windows))]
 pub fn paste_down() -> bool {

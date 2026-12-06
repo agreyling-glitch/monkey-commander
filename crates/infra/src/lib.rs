@@ -52,6 +52,12 @@ pub fn write_settings_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
     })
 }
 
+/// Publish a new file only after its contents are complete.
+pub fn write_new_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    safe_write::create_staged(path, |file, _| file.write_all(bytes))
+}
+
 /// The production adapters, ready to hand to tabs.
 pub fn services(waker: Waker) -> Services {
     Services {

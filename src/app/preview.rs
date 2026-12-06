@@ -1,5 +1,6 @@
 //! Background viewer for text, photos, and Commodore cartridges, including ZIP members.
 mod crt;
+mod sid;
 pub(super) mod disk;
 use monkey_commander_infra::d64::DiskFormat;
 
@@ -54,6 +55,10 @@ fn load_document(
     cancel: &AtomicBool,
     duplicate: bool,
 ) -> Result<(Document, String), Box<dyn std::error::Error>> {
+    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sid")) {
+        let (text, info) = sid::load(path, cancel)?;
+        return Ok((Document::File(Content::Text(text)), info));
+    }
     if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("crt")) {
         let cart = crt::load(path, cancel)?;
         let info = format!("{} · CRT · {}", cart.machine, format_size(cart.file_size));

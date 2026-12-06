@@ -39,6 +39,8 @@ pub(super) struct KeyboardCapture {
     mapping: KeyMap,
     escape_down: bool,
     f11_down: bool,
+    screenshot_down: bool,
+    pub(super) screenshot: bool,
     pub(super) toggle_fullscreen: bool,
     pub(super) error: Option<String>,
 }
@@ -258,6 +260,15 @@ impl KeyboardCapture {
         // Reserve F11 for the viewer before either the C64 or the file manager
         // sees it. Native repeats can arrive without their repeat flag set.
         raw.events.retain(|event| {
+            if let Event::Key { key: Key::F2, pressed, repeat, modifiers, .. } = event
+                && (self.screenshot_down || (focused && *pressed && *modifiers == Modifiers::ALT))
+            {
+                if *pressed && !self.screenshot_down && !repeat {
+                    self.screenshot = true;
+                }
+                self.screenshot_down = *pressed && focused;
+                return false;
+            }
             if let Event::Key { key: Key::F11, pressed, repeat, modifiers, .. } = event {
                 if focused && *pressed && !self.f11_down && !repeat && modifiers.is_none() {
                     self.toggle_fullscreen ^= true;
@@ -269,6 +280,7 @@ impl KeyboardCapture {
         });
         if !focused {
             self.f11_down = false;
+            self.screenshot_down = false;
         }
         if focused {
             self.update_focus(true);
@@ -559,7 +571,7 @@ fn char_chord(ch: char, shift_letter: bool) -> Option<Chord> {
         '/' => ("slash", false),
         '£' | '\\' => ("pound", false),
         '^' | '↑' => ("arrow_up", false),
-        '_' | '←' => ("arrow_left", false),
+        '`' | '_' | '←' => ("arrow_left", false),
         ' ' => ("space", false),
         '\n' | '\r' => ("return", false),
         _ => return petscii::for_character(ch),
@@ -569,6 +581,16 @@ fn char_chord(ch: char, shift_letter: bool) -> Option<Chord> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn backtick_and_shift_minus_send_c64_left_arrow() {
+        for (key, text, modifiers) in [
+            (Key::Backtick, "`", Modifiers::NONE),
+            (Key::Minus, "_", Modifiers::SHIFT),
+        ] {
+            assert_eq!(host_chord(key, Some(text), modifiers), Some(vec!["arrow_left"]));
+        }
+    }
+
     use super::*;
     use KeyEvent::{Press, Release, Tap};
 
@@ -591,6 +613,25 @@ mod tests {
             })
             .unwrap();
         output
+    }
+
+    #[test]
+    fn alt_f2_is_consumed_once_and_plain_f2_is_preserved() {
+        let mut capture = KeyboardCapture::default();
+        let mut raw = RawInput { focused: true, ..Default::default() };
+        for (pressed, modifiers, triggered) in [
+            (true, Modifiers::ALT, true),
+            (true, Modifiers::ALT, false),
+            (false, Modifiers::NONE, false),
+        ] {
+            raw.events = vec![key(Key::F2, pressed, modifiers)];
+            capture.capture_keys(&mut raw);
+            assert!(raw.events.is_empty());
+            assert_eq!(std::mem::take(&mut capture.screenshot), triggered);
+        }
+        raw.events = vec![key(Key::F2, true, Modifiers::NONE)];
+        capture.capture_keys(&mut raw);
+        assert_eq!(raw.events.len(), 1);
     }
 
     #[test]

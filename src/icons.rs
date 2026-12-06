@@ -88,6 +88,7 @@ pub enum Glyph {
     Desktop,
     Fullscreen,
     NoFrame,
+    Camera,
     Crop,
     SharpPixels,
     Scanlines,
@@ -123,6 +124,7 @@ pub enum Glyph {
     ChevronDown,
     ChevronRight,
     Close,
+    AboutMonkey,
     Question,
     Folder,
     Star,
@@ -204,6 +206,11 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
             } else {
                 for y in [0.41, 0.59] { p.line_segment([at(0.26, y), at(0.74, y)], s); }
             }
+        }
+        Glyph::Camera => {
+            p.add(Shape::closed_line(vec![at(0.08, 0.30), at(0.29, 0.30), at(0.37, 0.16),
+                at(0.62, 0.16), at(0.70, 0.30), at(0.92, 0.30), at(0.92, 0.83), at(0.08, 0.83)], s));
+            p.circle_stroke(at(0.5, 0.55), w * 0.16, s);
         }
         Glyph::Crop => {
             p.add(Shape::line(vec![at(0.27, 0.07), at(0.27, 0.73), at(0.94, 0.73)], s));
@@ -526,6 +533,16 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
                 s,
             ));
             p.circle_filled(at(0.5, 0.7), w * 0.045, c);
+        }
+        Glyph::AboutMonkey => {
+            for x in [0.13, 0.87] {
+                p.circle_stroke(at(x, 0.51), w * 0.10, s);
+            }
+            p.circle_stroke(at(0.50, 0.50), w * 0.32, s);
+            for x in [0.39, 0.61] {
+                p.circle_filled(at(x, 0.45), w * 0.044, c);
+            }
+            p.add(Shape::line(vec![at(0.37, 0.59), at(0.50, 0.65), at(0.63, 0.59)], s));
         }
         Glyph::Info => {
             p.circle_stroke(r.center(), w * 0.38, s);

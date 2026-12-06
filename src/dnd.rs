@@ -4,7 +4,7 @@
 //! the eframe window.
 
 pub use monkey_commander_domain::transfer::{can_drop, is_move};
-pub use monkey_commander_infra::shell_dnd::{cursor_in_client, drag_out, keys};
+pub use monkey_commander_infra::shell_dnd::{cursor_in_client, cursor_over_other_window, drag_out, keys};
 
 /// Native window handle (HWND on Windows), 0 when unavailable.
 pub fn window_handle(frame: &eframe::Frame) -> isize {
