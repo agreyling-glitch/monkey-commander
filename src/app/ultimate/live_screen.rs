@@ -1,5 +1,6 @@
 //! A native preview of the selected Ultimate's picture and stereo sound.
 mod capture;
+mod replay;
 mod keycaps;
 mod monitor;
 mod menus;
@@ -17,6 +18,8 @@ pub(super) struct LiveScreen {
     pub(super) target: UltimateTarget,
     session: Result<LiveVideo, String>,
     texture: Option<egui::TextureHandle>,
+    recording: Option<(PathBuf, monkey_commander_infra::ultimate::recording::Recording)>,
+    replay: replay::ReplayCapture,
     screenshot_requested: bool,
     captured_image: Arc<Mutex<Option<(Option<PathBuf>, Result<egui::ColorImage, String>)>>>,
     capture_message: Option<String>,
@@ -49,6 +52,8 @@ impl LiveScreen {
             target,
             session,
             texture: None,
+            recording: None,
+            replay: Default::default(),
             screenshot_requested: false,
             capture_message: None,
             captured_image: Default::default(),
@@ -149,7 +154,7 @@ impl LiveScreen {
         powering_off: bool,
         machine_ready: bool,
         prefs: &mut config::LiveCapture,
-        chosen: &mut Option<MachineAction>,
+        chosen: &mut Option<PaneCommand>,
         feedback: impl FnOnce(&mut Ui),
     ) -> bool {
         let status = match &self.session {
@@ -157,6 +162,13 @@ impl LiveScreen {
             Err(error) => VideoStatus::Failed(error.clone()),
         };
         let finished = matches!(status, VideoStatus::Stopped | VideoStatus::Failed(_));
+        if self.recording.as_ref().is_some_and(|(_, rec)| rec.ended() || !matches!(status, VideoStatus::Waiting) || close || powering_off) {
+            self.finish_recording();
+        }
+        self.replay.poll(&mut self.capture_message);
+        if !matches!(status, VideoStatus::Waiting) && self.replay.buffer.is_some() {
+            self.disable_replay();
+        }
         if self.keyboard().poll() {
             self.closing = false;
         }
@@ -178,9 +190,7 @@ impl LiveScreen {
             self.screenshot_requested = true;
         }
         let capture = std::mem::take(&mut self.screenshot_requested).then(|| prefs.folder.clone().filter(|_| prefs.enabled));
-        let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, |ui| {
-            menus::machine_controls(ui, machine_ready, chosen);
-        });
+        let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, machine_ready, chosen);
         if !self.fullscreen {
             egui::Panel::bottom("ultimate-live-status")
                 .resizable(false)
@@ -205,6 +215,14 @@ impl LiveScreen {
             self.fullscreen,
             &mut self.monitor_artwork,
         );
+        let shortcut = std::mem::take(&mut self.keyboard().save_replay);
+        if (std::mem::take(&mut self.replay.requested) || shortcut) && !self.closing && !close && !powering_off
+            && self.replay.buffer.is_some() && self.replay.worker.is_none()
+        {
+            if let Err(err) = self.save_replay(ui, picture_rect, prefs.folder.as_deref(), prefs.lossless_audio) {
+                self.capture_message = Some(trf!("Ошибка повтора: {err}", "Replay failed: {err}"));
+            }
+        }
         let captured = self.captured_image.lock().unwrap().take();
         if let Some((target, image)) = captured {
             match image {
@@ -235,7 +253,7 @@ impl LiveScreen {
             let mut keyboard = self.keyboard();
             if !can_type { keyboard.clear_mouse_modifiers(); }
             match keycaps::show(ui, rect, can_type.then_some(&*keyboard), interactive && machine_ready) {
-                Some("menu") => *chosen = Some(MachineAction::MenuButton),
+                Some("menu") => *chosen = Some(PaneCommand::Machine(MachineAction::MenuButton)),
                 Some(key) => keyboard.click_key(key, &self.target.client, ui.ctx()),
                 None => {}
             }
@@ -256,7 +274,7 @@ impl LiveScreen {
         } else if restart {
             *self = Self::start(self.target.clone(), ui.ctx(), self.muted, self.picture);
         }
-        if !finished {
+        if !finished || self.replay.worker.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         true
@@ -305,6 +323,8 @@ mod tests {
             target,
             session: Err("Stopped test source".into()),
             texture: None,
+            recording: None,
+            replay: Default::default(),
             screenshot_requested: false,
             capture_message: None,
             captured_image: Default::default(),
@@ -431,7 +451,17 @@ mod tests {
                 _ => None,
             }).unwrap();
             assert_eq!(video.calc_bounds(), Rect::from_min_size(egui::Pos2::ZERO, maximized));
-            assert!(video.vertices.iter().all(|v| v.uv.x > 0.0 && v.uv.x < 1.0 && v.uv.y > 0.0 && v.uv.y < 1.0));
+            assert!(video.vertices.iter().any(|v| v.uv == pos2(0., 0.)));
+            assert!(video.vertices.iter().any(|v| v.uv == pos2(1., 1.)));
+            screen.picture.hide_border = true;
+            let hidden = render(&mut screen, maximized);
+            let crop = hidden.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) if mesh.texture_id == id => Some(mesh),
+                _ => None,
+            }).unwrap();
+            assert_eq!(crop.calc_bounds(), video.calc_bounds());
+            assert!(crop.vertices.iter().all(|v| sampled.expand(0.001).contains((v.uv.to_vec2() * texture_size).to_pos2())));
+            screen.picture.hide_border = false;
             assert!(!full.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(_))));
             full.textures_delta.clear();
             screen.fullscreen = false;

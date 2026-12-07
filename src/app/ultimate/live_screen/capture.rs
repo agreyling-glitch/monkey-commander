@@ -2,6 +2,43 @@ use super::*;
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
 impl LiveScreen {
+    pub(super) fn start_recording(&mut self, prefs: &config::LiveCapture, size: [usize; 2]) {
+        self.release_keyboard();
+        #[cfg(windows)]
+        let owner = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize };
+        #[cfg(not(windows))]
+        let owner = 0;
+        let folder = prefs.folder.clone().filter(|_| prefs.enabled).or_else(|| {
+            #[cfg(windows)]
+            { monkey_commander_infra::pick::folder(owner, prefs.folder.as_deref().unwrap_or(Path::new("")), tr!("Папка для записи", "Choose a recording folder")) }
+            #[cfg(not(windows))]
+            { let _ = owner; std::env::current_dir().ok() }
+        });
+        let Some(folder) = folder else { return; };
+        let time = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f");
+        let extension = if cfg!(windows) { "mp4" } else { "mkv" };
+        let path = folder.join(format!("C64_{time}.{extension}"));
+        if let Ok(session) = &self.session {
+            match session.start_recording(&path, size, prefs.lossless_audio) {
+                Ok(recording) => {
+                    self.recording = Some((path, recording));
+                    self.capture_message = None;
+                }
+                Err(e) => self.capture_message = Some(trf!("Ошибка записи: {e}", "Recording failed: {e}")),
+            }
+        }
+    }
+
+    pub(super) fn finish_recording(&mut self) {
+        if let Some((path, recording)) = self.recording.take() {
+            if let Ok(session) = &self.session { session.detach_recording(); }
+            self.capture_message = Some(match recording.finish() {
+                Ok(()) => trf!("Запись сохранена: {}", "Recording saved to {}", path.display()),
+                Err(e) => trf!("Ошибка записи: {e}", "Recording failed: {e}"),
+            });
+        }
+    }
+
     pub(super) fn toggle_capture_folder(prefs: &mut config::LiveCapture) {
         if prefs.enabled {
             prefs.enabled = false;
@@ -69,7 +106,7 @@ fn bitmap_dib(image: &egui::ColorImage) -> Vec<u8> {
     dib
 }
 
-fn encode_png(image: &egui::ColorImage) -> image::ImageResult<Vec<u8>> {
+pub(super) fn encode_png(image: &egui::ColorImage) -> image::ImageResult<Vec<u8>> {
     let mut bytes = Vec::new();
     PngEncoder::new_with_quality(&mut bytes, image::codecs::png::CompressionType::Fast,
         image::codecs::png::FilterType::Sub)

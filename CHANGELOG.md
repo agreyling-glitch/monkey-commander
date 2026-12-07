@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] — 2026-12-07
+
+- The Windows installer introduces Monkey Commander and credits the original Quokka File Manager before displaying the MIT license.
+
+### Added
+
+- **Capture → Start recording…** records the C64 picture and stereo sound to MP4 on Windows. Choose **Stop recording** to finish the file.
+- **Capture → Keep last 30 seconds** buffers the live stream. Press **Alt+F3** to save a replay and a matching monitor-resolution PNG in the capture folder.
+- The Live View keyboard has eight individually clickable function keys in four paired rows. Clicking F2, F4, F6 or F8 sends its shifted C64 key automatically.
+- **Capture → Save lossless stereo WAV** saves the original 16-bit stereo samples at the C64's PAL or NTSC rate alongside recordings and 30-second replays.
+- The C64 menu in Live View now matches the connected pane’s menu, including Freeze to CRT, SID playback controls, and Information.
+- Alt+F7 searches connected FTP, FTPS and SFTP folders. FTP and FTPS searches reuse recent directory listings and fetch unvisited subfolders as needed.
+- The C64 Ultimate information window shows the connection, drives, peripherals and firmware versions in a read-only layout.
+- The website download section explains how to keep and verify the Windows installer when Edge flags it as an uncommon download.
+
+### Fixed
+
+- F11 fullscreen and fullscreen screenshots now follow the **Hide C64 border** setting.
+
 ## [0.6.0] — 2026-12-06
 
 ### Fixed

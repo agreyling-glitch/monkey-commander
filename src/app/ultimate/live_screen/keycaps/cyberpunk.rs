@@ -34,17 +34,13 @@ fn legends(key: &str) -> (&str, &str) {
         "commodore" => ("C=", ""),
         "cursor_up_down" => ("↓", "↑"),
         "cursor_left_right" => ("→", "←"),
-        "f1" => ("F1", "F2"),
-        "f3" => ("F3", "F4"),
-        "f5" => ("F5", "F6"),
-        "f7" => ("F7", "F8"),
         "space" => ("", ""),
         other => (other, ""),
     }
 }
 
 pub(super) fn paint(p: &egui::Painter, cap: Rect, key: &str, scale: f32) {
-    let function = matches!(key, "f1" | "f3" | "f5" | "f7");
+    let function = matches!(key, "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8");
     let accent = if function {
         Color32::from_rgb(253, 135, 214)
     } else {

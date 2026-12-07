@@ -98,7 +98,7 @@ pub(super) fn paint(
     });
     let screen = frame.map_or(canvas, |(_, _, glass, _)| glass);
     let picture = video.map(|texture| {
-        let source = source_rect(native, fullscreen || settings.hide_border);
+        let source = source_rect(native, settings.hide_border);
         let picture = if fullscreen {
             screen
         } else {

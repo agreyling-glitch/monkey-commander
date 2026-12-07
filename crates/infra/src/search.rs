@@ -4,6 +4,7 @@
 
 use monkey_commander_domain::{tr, trf};
 use crate::zip::ZipReader;
+use monkey_commander_domain::remote;
 use monkey_commander_core::Waker;
 use regex::bytes::{Regex as BytesRegex, RegexBuilder as BytesRegexBuilder};
 use regex::{Regex, RegexBuilder};
@@ -136,7 +137,12 @@ impl Search {
             return Err(tr!("Укажите, где искать", "Specify where to search").into());
         }
         for r in &q.roots {
-            if !r.is_dir() {
+            if remote::is_remote(r) {
+                let (site, _) = remote::split(r).ok_or_else(|| trf!("Некорректный путь: {}", "Invalid server path: {}", r.display()))?;
+                if remote::is_device(r) || !crate::net::is_connected(&site) {
+                    return Err(crate::net::not_connected(&site).to_string());
+                }
+            } else if !r.is_dir() {
                 return Err(trf!("Папка не найдена: {}", "Folder not found: {}", r.display()));
             }
         }
@@ -423,7 +429,9 @@ fn snippet(buf: &[u8], start: usize, end: usize) -> String {
 /// Stream the file in chunks (with overlap so matches across a boundary are found).
 /// `Ok(Some(line))` when the text is present.
 fn find_in_file(path: &Path, re: &BytesRegex, cancel: &AtomicBool) -> io::Result<Option<String>> {
-    let mut f = File::open(path)?;
+    let mut f: Box<dyn Read> = if remote::is_remote(path) {
+        crate::net::resolve(path)?.reader()?
+    } else { Box::new(File::open(path)?) };
     let mut buf: Vec<u8> = Vec::with_capacity(CHUNK as usize + OVERLAP);
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -442,6 +450,16 @@ fn find_in_file(path: &Path, re: &BytesRegex, cancel: &AtomicBool) -> io::Result
 }
 
 // ───────────────────────────── worker ─────────────────────────────
+
+struct SearchItem {
+    name: String,
+    path: PathBuf,
+    is_dir: bool,
+    is_link: bool,
+    hidden: bool,
+    size: u64,
+    modified: Option<SystemTime>,
+}
 
 struct Worker {
     q: Query,
@@ -526,6 +544,34 @@ impl Worker {
         self.waker.wake();
     }
 
+    fn list_items(&mut self, dir: &Path) -> io::Result<Vec<SearchItem>> {
+        let mut items: Vec<SearchItem> = if remote::is_remote(dir) {
+            crate::net::read_panel_dir(dir, &self.cancel, false)?.into_iter().map(|e| SearchItem {
+                name: e.name, path: e.path, is_dir: e.is_dir, is_link: e.is_link,
+                hidden: e.hidden, size: e.size, modified: e.modified,
+            }).collect()
+        } else {
+            let mut items = Vec::new();
+            for de in fs::read_dir(dir)?.flatten() {
+                if self.cancelled() { break; }
+                let path = de.path();
+                let name = de.file_name().to_string_lossy().into_owned();
+                let Ok(link_md) = de.metadata() else { self.errors += 1; continue; };
+                let hidden = is_hidden(&name, &link_md);
+                let is_link = link_md.file_type().is_symlink();
+                let md = if is_link {
+                    let Ok(target) = fs::metadata(&path) else { continue };
+                    target
+                } else { link_md };
+                items.push(SearchItem { name, path, is_dir: md.is_dir(), is_link,
+                    hidden, size: md.len(), modified: md.modified().ok() });
+            }
+            items
+        };
+        items.sort_by_cached_key(|e| e.name.to_lowercase());
+        Ok(items)
+    }
+
     fn walk(&mut self, root: PathBuf) {
         let mut stack = vec![(root, 0usize)];
         while let Some((dir, depth)) = stack.pop() {
@@ -535,40 +581,18 @@ impl Worker {
             self.dirs += 1;
             self.current = dir.display().to_string();
             self.flush(false);
-            let rd = match fs::read_dir(&dir) {
-                Ok(rd) => rd,
+            let items = match self.list_items(&dir) {
+                Ok(items) => items,
                 Err(_) => {
-                    self.errors += 1;
+                    if !self.cancelled() { self.errors += 1; }
                     continue;
                 }
             };
-            let mut items: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
-            for de in rd.flatten() {
-                match de.metadata() {
-                    Ok(m) => items.push((de.file_name().to_string_lossy().into_owned(), de.path(), m)),
-                    Err(_) => self.errors += 1,
-                }
-            }
-            items.sort_by_cached_key(|(n, _, _)| n.to_lowercase());
             let mut subdirs = Vec::new();
-            for (name, path, link_md) in items {
-                if self.cancelled() {
-                    return;
-                }
-                if !self.q.hidden && is_hidden(&name, &link_md) {
-                    continue;
-                }
-                let is_link = link_md.file_type().is_symlink();
-                let md = if is_link {
-                    match fs::metadata(&path) {
-                        Ok(m) => m,
-                        Err(_) => continue, // broken link
-                    }
-                } else {
-                    link_md
-                };
-                let modified = md.modified().ok();
-                if md.is_dir() {
+            for SearchItem {name, path, is_dir, is_link, hidden, size, modified} in items {
+                if self.cancelled() { return; }
+                if !self.q.hidden && hidden { continue; }
+                if is_dir {
                     if self.names.dir_excluded(&name) {
                         continue;
                     }
@@ -585,7 +609,7 @@ impl Worker {
                     }
                 } else {
                     self.files += 1;
-                    let size = md.len();
+
                     if self.q.kinds != Kinds::Dirs
                         && self.names.matches(&name)
                         && !self.names.file_excluded(&name)
@@ -622,7 +646,20 @@ impl Worker {
         if self.text.is_some() {
             return;
         }
-        let Ok(zr) = ZipReader::open(archive) else {
+        let opened = if remote::is_remote(archive) {
+            (|| {
+                let mut reader = crate::net::resolve(archive)?.reader()?;
+                let mut tmp = tempfile::tempfile()?;
+                while !self.cancelled() {
+                    if io::copy(&mut (&mut reader).take(CHUNK), &mut tmp)? < CHUNK {
+                        return ZipReader::from_file(tmp);
+                    }
+                }
+                Err(io::ErrorKind::Interrupted.into())
+            })()
+        } else { ZipReader::open(archive) };
+        if self.cancelled() { return; }
+        let Ok(zr) = opened else {
             self.errors += 1;
             return;
         };
@@ -699,6 +736,39 @@ mod tests {
 
     fn hit(path: &str, is_dir: bool, size: u64, secs: u64) -> Hit {
         Hit { path: PathBuf::from(path), inner: None, is_dir, size, modified: Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)), snippet: None }
+    }
+
+    #[test]
+    fn server_search_reuses_cached_parent_and_finds_unvisited_children() {
+        let (disk, site) = crate::ftp_test_server::served("search");
+        let home = site.path("/home");
+        fs::create_dir(disk.join("home/sub")).unwrap();
+        fs::write(disk.join("home/sub/demo.prg"), b"1541 Ultimate").unwrap();
+        fs::write(disk.join("home/known.prg"), b"other").unwrap();
+        crate::net::read_panel_dir(&home, &AtomicBool::new(false), false).unwrap();
+        fs::write(disk.join("home/uncached.prg"), b"other").unwrap();
+        let mut query = Query {
+            roots: vec![home], mask: "*.prg".into(), mask_regex: false, mask_case: false,
+            depth: None, kinds: Kinds::Files, hidden: false, archives: false,
+            text: None, size: None, newer_than: None, older_than: None,
+        };
+        let run = |q: &Query| {
+            let mut search = Search::start(q.clone(), Waker::noop()).unwrap();
+            while search.running {
+                std::thread::sleep(Duration::from_millis(5));
+                search.poll();
+            }
+            assert_eq!(search.errors, 0);
+            search.hits.iter().map(|hit| hit.path.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(run(&query), vec![site.path("/home/known.prg"), site.path("/home/sub/demo.prg")]);
+        query.depth = Some(0);
+        assert_eq!(run(&query), vec![site.path("/home/known.prg")]);
+        query.depth = None;
+        query.text = Some(TextQuery {text:"1541".into(), case:false, words:false, regex:false,
+            not_containing:false, other_encodings:false});
+        assert_eq!(run(&query), vec![site.path("/home/sub/demo.prg")]);
+        crate::net::disconnect(&site);
     }
 
     #[test]

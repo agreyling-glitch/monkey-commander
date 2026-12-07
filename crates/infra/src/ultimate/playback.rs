@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 type Stereo = [i16; 2];
 // The Ultimate's audio clock follows its video standard.
 // https://1541u-documentation.readthedocs.io/en/latest/data_streams.html
-const PAL_RATE: u32 = 47_983;
-const NTSC_RATE: u32 = 47_940;
+pub(super) const PAL_RATE: u32 = 47_983;
+pub(super) const NTSC_RATE: u32 = 47_940;
 const TARGET_FRAMES: usize = 1152; // Six packets, about 24 ms of jitter allowance.
 const MAX_FRAMES: usize = 8192;
 

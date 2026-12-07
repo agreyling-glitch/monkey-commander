@@ -25,6 +25,8 @@ struct State {
     audio_connecting: bool,
     muted: bool,
     ntsc: bool,
+    replay: Option<super::recording::Replay>,
+    recording: Option<super::recording::Input>,
 }
 
 enum Control {
@@ -73,6 +75,8 @@ impl LiveVideo {
             audio_connecting: true,
             muted: false,
             ntsc: false,
+            replay: None,
+            recording: None,
         }));
         let shared = Arc::clone(&state);
         let (control, signal) = mpsc::channel();
@@ -145,6 +149,33 @@ impl LiveVideo {
 
     pub fn audio_status(&self) -> AudioStatus {
         self.state.lock().unwrap().audio_status()
+    }
+
+    pub fn set_replay(&self, replay: Option<super::recording::Replay>) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(audio) = &state.audio { audio.set_replay(replay.clone()); }
+        if let Some(video) = &state.receiver { video.set_replay(replay.clone()); }
+        state.replay = replay;
+    }
+
+    pub fn start_recording(&self, path: &std::path::Path, size: [usize; 2], lossless: bool) -> Result<super::recording::Recording, String> {
+        let mut state = self.state.lock().unwrap();
+        if state.status != VideoStatus::Waiting || state.audio_status() != AudioStatus::Playing {
+            return Err("Waiting for live video and audio".into());
+        }
+        let recording = super::recording::Recording::start(path, size, lossless)?;
+        let input = Some(recording.input.clone());
+        state.receiver.as_ref().unwrap().set_recording(input.clone());
+        state.audio.as_ref().unwrap().set_recording(input.clone());
+        state.recording = input;
+        Ok(recording)
+    }
+
+    pub fn detach_recording(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.recording = None;
+        if let Some(audio) = &state.audio { audio.set_recording(None); }
+        if let Some(video) = &state.receiver { video.set_recording(None); }
     }
 
     pub fn restart_audio(&self) {
@@ -227,6 +258,8 @@ fn run(
         let mut state = state.lock().unwrap();
         state.audio_error = match audio {
             Ok(Some(receiver)) => {
+                receiver.set_replay(state.replay.clone());
+                receiver.set_recording(state.recording.clone());
                 receiver.set_ntsc(state.ntsc);
                 receiver.set_muted(state.muted || state.status == VideoStatus::Stopping);
                 state.audio = Some(receiver);

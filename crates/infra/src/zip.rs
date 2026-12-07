@@ -286,7 +286,10 @@ pub struct ZipReader {
 
 impl ZipReader {
     pub fn open(path: &std::path::Path) -> io::Result<Self> {
-        let mut file = File::open(path)?;
+        Self::from_file(File::open(path)?)
+    }
+
+    pub(crate) fn from_file(mut file: File) -> io::Result<Self> {
         let len = file.metadata()?.len();
         if len < 22 {
             return Err(bad(tr!("это не ZIP-архив", "this is not a ZIP archive")));

@@ -66,38 +66,44 @@ pub(in crate::app) fn pane_menu(
     let mut selected = None;
     egui::Popup::menu(&response).show(|ui| {
         menu_style(ui, 186.0);
-        use MachineAction::*;
-        use PaneCommand::*;
-        for (cmd, label, glyph) in [
-            (Live, tr!("Экран C64", "Live View"), Glyph::Desktop),
-            (FreezeCrt, tr!("Снимок в CRT…", "Freeze to CRT…"), Glyph::Download),
-            (
-                Machine(MenuButton),
-                tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
-                Glyph::Game,
-            ),
-            (Machine(Reset), machine_label(Reset), Glyph::Refresh),
-            (Machine(Reboot), machine_label(Reboot), Glyph::Refresh),
-            (Machine(PowerOff), machine_label(PowerOff), Glyph::Close),
-            (Sid(SidControl::Previous), tr!("Предыдущая подмелодия", "Previous subtune"), Glyph::PreviousTune),
-            (Sid(SidControl::PauseResume), tr!("Пауза / продолжить SID", "Pause / resume SID"), Glyph::PlayPause),
-            (Sid(SidControl::Next), tr!("Следующая подмелодия", "Next subtune"), Glyph::NextTune),
-            (Sid(SidControl::FastForward), tr!("Ускорить SID", "Fast forward SID"), Glyph::FastForward),
-            (Sid(SidControl::Stop), tr!("Остановить SID (сброс C64)", "Stop SID (reset C64)"), Glyph::StopPlayback),
-            (Information, tr!("Информация", "Information"), Glyph::Info),
-        ] {
-            if matches!(cmd, Sid(SidControl::Previous) | Information) {
-                menu_sep(ui);
-            }
-            let enabled = !matches!(cmd, Sid(_)) || target.client.sid_loaded();
-            let row = menu_item_icon(ui, Some(glyph), label, "", enabled, cmd == Machine(PowerOff));
-            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
-            if enabled && row.clicked() {
-                selected = Some(cmd);
-                ui.close();
-            }
-        }
+        selected = command_rows(ui, target.client.sid_loaded(), true);
     });
+    selected
+}
+
+pub(super) fn command_rows(ui: &mut Ui, sid_loaded: bool, ready: bool) -> Option<PaneCommand> {
+    let mut selected = None;
+    use MachineAction::*;
+    use PaneCommand::*;
+    for (cmd, label, glyph) in [
+        (Live, tr!("Экран C64", "Live View"), Glyph::Desktop),
+        (FreezeCrt, tr!("Снимок в CRT…", "Freeze to CRT…"), Glyph::Download),
+        (
+            Machine(MenuButton),
+            tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
+            Glyph::Game,
+        ),
+        (Machine(Reset), machine_label(Reset), Glyph::Refresh),
+        (Machine(Reboot), machine_label(Reboot), Glyph::Refresh),
+        (Machine(PowerOff), machine_label(PowerOff), Glyph::Close),
+        (Sid(SidControl::Previous), tr!("Предыдущая подмелодия", "Previous subtune"), Glyph::PreviousTune),
+        (Sid(SidControl::PauseResume), tr!("Пауза / продолжить SID", "Pause / resume SID"), Glyph::PlayPause),
+        (Sid(SidControl::Next), tr!("Следующая подмелодия", "Next subtune"), Glyph::NextTune),
+        (Sid(SidControl::FastForward), tr!("Ускорить SID", "Fast forward SID"), Glyph::FastForward),
+        (Sid(SidControl::Stop), tr!("Остановить SID (сброс C64)", "Stop SID (reset C64)"), Glyph::StopPlayback),
+        (Information, tr!("Информация", "Information"), Glyph::Info),
+    ] {
+        if matches!(cmd, Sid(SidControl::Previous) | Information) {
+            menu_sep(ui);
+        }
+        let enabled = ready && (!matches!(cmd, Sid(_)) || sid_loaded);
+        let row = menu_item_icon(ui, Some(glyph), label, "", enabled, cmd == Machine(PowerOff));
+        row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        if enabled && row.clicked() {
+            selected = Some(cmd);
+            ui.close();
+        }
+    }
     selected
 }
 

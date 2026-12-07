@@ -77,6 +77,8 @@ pub enum AudioStatus {
 }
 
 struct Shared {
+    replay: Mutex<Option<super::recording::Replay>>,
+    recording: Mutex<Option<super::recording::Input>>,
     status: Mutex<AudioStatus>,
     stop: AtomicBool,
     ntsc: AtomicBool,
@@ -121,6 +123,8 @@ impl AudioReceiver {
         let (socket, peer, destination) = super::stream_socket::bind(host, "audio", multicast)?;
         let shared = Arc::new(Shared {
             status: Mutex::new(AudioStatus::Waiting),
+            replay: Mutex::default(),
+            recording: Mutex::default(),
             stop: AtomicBool::new(false),
             ntsc: AtomicBool::new(false),
             muted: AtomicBool::new(false),
@@ -153,6 +157,12 @@ impl AudioReceiver {
             shared,
             worker: Some(worker),
         })
+    }
+
+    pub(super) fn set_replay(&self, replay: Option<super::recording::Replay>) { *self.shared.replay.lock().unwrap() = replay; }
+
+    pub(super) fn set_recording(&self, input: Option<super::recording::Input>) {
+        *self.shared.recording.lock().unwrap() = input;
     }
 
     pub fn destination(&self) -> SocketAddrV4 {
@@ -245,7 +255,11 @@ fn receive(
         }
         match socket.recv_from(&mut datagram) {
             Ok((length, from)) if from.ip() == peer => {
-                if queue.push(&datagram[..length], |samples| sink.push(samples))? {
+                if queue.push(&datagram[..length], |samples| {
+                    if let Some(replay) = state.replay.lock().unwrap().as_ref() { replay.audio(samples); }
+                    if let Some(input) = state.recording.lock().unwrap().as_ref() { input.audio(samples); }
+                    sink.push(samples)
+                })? {
                     last_valid = Instant::now();
                     state.report(AudioStatus::Playing);
                 }

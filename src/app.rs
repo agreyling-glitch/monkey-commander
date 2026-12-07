@@ -1262,7 +1262,7 @@ impl MonkeyCommanderApp {
             return;
         }
         let ftp_disk = monkey_commander_domain::remote::is_d64_view(&self.ap_ref().path);
-        if ((is_remote(&self.ap_ref().path) || ftp_disk) && remote::local_only(&a)) || (ftp_disk && a == Action::OpenTerminal) {
+        if ((is_remote(&self.ap_ref().path) || ftp_disk) && remote::local_only(&a)) || (ftp_disk && matches!(a, Action::OpenTerminal | Action::FindFiles)) || (is_device(&self.ap_ref().path) && a == Action::FindFiles) {
             self.toast(tr!("На сервере это действие недоступно", "This action is not available on a server"), true);
             return;
         }

@@ -35,6 +35,22 @@ impl UltimateDialog {
                     return true;
                 }
             }
+            if self.live_information && !close {
+                let mut dismiss = escape || keyboard_escape || take_dialog_close(&ctx);
+                let width = 520.0_f32.min(ctx.content_rect().width() - 36.0);
+                dialog(&ctx, "ultimate-live-information", width, |ui| {
+                    let address = target_label(&screen.target);
+                    dialog_header(ui, Glyph::Game, BLUE(), "C64 Ultimate", Some(&address));
+                    if let Some(status) = &self.status {
+                        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 180.0).max(80.0))
+                            .show(ui, |ui| status.information(ui));
+                    }
+                    self.command_feedback(ui);
+                    buttons_row(ui, |ui| { dismiss |= ui.button(tr!("Закрыть", "Close")).clicked(); });
+                });
+                self.live_information = !dismiss;
+                return true;
+            }
             if toggle_fullscreen && !close {
                 screen.toggle_fullscreen(&ctx);
             }
@@ -49,9 +65,25 @@ impl UltimateDialog {
                 .is_some_and(|p| matches!(p.disk_change, Some(DiskChange::PowerOff)));
             let mut chosen = None;
             let keep = screen.show(ui, close, powering_off, self.pending.is_none(), prefs, &mut chosen, |ui| self.command_feedback(ui));
-            if let Some(action) = chosen {
-                if action == MachineAction::MenuButton { request = Some(Request::Machine(action)); }
-                else { self.confirm_machine = Some(action); }
+            match chosen {
+                Some(PaneCommand::Machine(MachineAction::MenuButton)) => request = Some(Request::Machine(MachineAction::MenuButton)),
+                Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
+                Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
+                Some(PaneCommand::FreezeCrt) => {
+                    screen.release_keyboard();
+                    #[cfg(windows)]
+                    let owner = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize };
+                    #[cfg(not(windows))]
+                    let owner = 0;
+                    request = monkey_commander_infra::pick::freeze_crt_save(owner).map(Request::FreezeCrt);
+                }
+                Some(PaneCommand::Information) => {
+                    screen.release_keyboard();
+                    self.live_information = true;
+                    request = Some(Request::Refresh);
+                }
+                Some(PaneCommand::Live) => ctx.send_viewport_cmd(egui::ViewportCommand::Focus),
+                None => {}
             }
             if self.confirm_machine.is_some() {
                 screen.release_keyboard();
@@ -108,6 +140,7 @@ impl UltimateDialog {
             self.live_screen = Some(screen);
         } else {
             self.confirm_machine = None;
+            self.live_information = false;
             if !ctx.embed_viewports() && !crate::tray::window_hidden() {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             }

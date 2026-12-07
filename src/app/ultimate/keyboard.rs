@@ -39,6 +39,9 @@ pub(super) struct KeyboardCapture {
     mapping: KeyMap,
     escape_down: bool,
     f11_down: bool,
+    pub(super) replay_enabled: bool,
+    replay_down: bool,
+    pub(super) save_replay: bool,
     screenshot_down: bool,
     pub(super) screenshot: bool,
     pub(super) toggle_fullscreen: bool,
@@ -216,6 +219,11 @@ impl KeyboardCapture {
             }
             return;
         }
+        let chord = self.click_chord(key);
+        self.send_click(chord, client, ctx);
+    }
+
+    fn click_chord(&mut self, key: &'static str) -> Chord {
         let mut chord = Vec::new();
         for &modifier in &self.mouse_modifiers {
             let matrix_key = if modifier == "shift_lock" {
@@ -231,8 +239,16 @@ impl KeyboardCapture {
         if key == "restore" {
             chord.clear();
         }
-        chord.push(key);
-        self.send_click(chord, client, ctx);
+        // Even function keys are shifted positions in the C64 keyboard matrix.
+        let shifted = match key {
+            "f2" => Some("f1"), "f4" => Some("f3"), "f6" => Some("f5"), "f8" => Some("f7"),
+            _ => None,
+        };
+        if shifted.is_some() && !chord.iter().any(|&m| matches!(m, "left_shift" | "right_shift")) {
+            chord.push(SHIFT);
+        }
+        chord.push(shifted.unwrap_or(key));
+        chord
     }
 
     fn send_click(&mut self, chord: Chord, client: &Arc<UltimateClient>, ctx: &egui::Context) {
@@ -260,6 +276,13 @@ impl KeyboardCapture {
         // Reserve F11 for the viewer before either the C64 or the file manager
         // sees it. Native repeats can arrive without their repeat flag set.
         raw.events.retain(|event| {
+            if let Event::Key { key: Key::F3, pressed, repeat, modifiers, .. } = event
+                && (self.replay_down || (self.replay_enabled && focused && *pressed && *modifiers == Modifiers::ALT))
+            {
+                if *pressed && !self.replay_down && !repeat { self.save_replay = true; }
+                self.replay_down = *pressed && focused;
+                return false;
+            }
             if let Event::Key { key: Key::F2, pressed, repeat, modifiers, .. } = event
                 && (self.screenshot_down || (focused && *pressed && *modifiers == Modifiers::ALT))
             {
@@ -280,6 +303,7 @@ impl KeyboardCapture {
         });
         if !focused {
             self.f11_down = false;
+            self.replay_down = false;
             self.screenshot_down = false;
         }
         if focused {
@@ -581,6 +605,17 @@ fn char_chord(ch: char, shift_letter: bool) -> Option<Chord> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn visual_function_keys_send_the_c64_matrix_chords() {
+        let mut keyboard = KeyboardCapture::default();
+        for (odd, even) in [("f1", "f2"), ("f3", "f4"), ("f5", "f6"), ("f7", "f8")] {
+            assert_eq!(keyboard.click_chord(odd), [odd]);
+            assert_eq!(keyboard.click_chord(even), [SHIFT, odd]);
+            keyboard.mouse_modifiers.push("right_shift");
+            assert_eq!(keyboard.click_chord(even), ["right_shift", odd]);
+        }
+    }
+
     #[test]
     fn backtick_and_shift_minus_send_c64_left_arrow() {
         for (key, text, modifiers) in [

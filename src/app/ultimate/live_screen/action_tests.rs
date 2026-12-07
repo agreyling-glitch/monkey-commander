@@ -528,36 +528,27 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
         out.shapes
     };
     let deadline = Instant::now() + Duration::from_secs(15);
-    let button = loop {
+    loop {
         let shapes = frame(&mut app, &mut v, vec![]);
-        if matches!(&app.modal, Modal::Ultimate(d) if d.status.is_some())
-            && let Some(p) = shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.job.text == tr!("Экран C64", "Live screen") => {
-                    Some(t.pos + t.galley.size() * 0.5)
-                }
-                _ => None,
-            })
-        {
-            break p;
+        let has_text = |label: &str| shapes.iter().any(|s|
+            matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label));
+        if has_text(tr!("Прошивка и версии", "Firmware and versions")) {
+            assert!(has_text(tr!("Диски и периферия", "Drives and peripherals")));
+            for action in [tr!("Экран C64", "Live screen"), machine_label(MachineAction::Reset),
+                tr!("Обновить состояние", "Refresh status")] {
+                assert!(!has_text(action));
+            }
+            break;
         }
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
-    };
-    for pressed in [true, false] {
-        frame(
-            &mut app,
-            &mut v,
-            vec![
-                egui::Event::PointerMoved(button),
-                egui::Event::PointerButton {
-                    pos: button,
-                    pressed,
-                    button: egui::PointerButton::Primary,
-                    modifiers: Modifiers::NONE,
-                },
-            ],
-        );
     }
+    frame(&mut app, &mut v, vec![egui::Event::Key {
+        key: Key::Escape, physical_key: Some(Key::Escape), pressed: true,
+        repeat: false, modifiers: Modifiers::NONE,
+    }]);
+    assert!(app.idle());
+    app.run_ultimate_pane(&ctx, &v.dialog.targets[0].site, PaneCommand::Live);
     assert!(app.idle() && app.detached_ultimate.as_ref().unwrap().has_live_screen());
     while v.count("/v1/streams/audio:start") == 0 {
         frame(&mut app, &mut v, vec![]);
@@ -669,8 +660,12 @@ fn purple_menu_key_presses_the_device_button_with_the_stream_running_or_stopped(
 #[test]
 fn viewer_machine_buttons_confirm_destructive_commands_and_send_each_command_once() {
     let mut v = Viewer::open();
+    v.menu_command("C64", tr!("Информация", "Information"));
+    v.wait(|v| v.labels.contains_key(tr!("Прошивка и версии", "Firmware and versions")));
+    v.click(tr!("Закрыть", "Close"));
+    v.wait_for_running();
     assert!(!v.labels.contains_key(tr!("Назад", "Back")));
-    v.menu_command("C64", machine_label(MachineAction::MenuButton));
+    v.menu_command("C64", tr!("Меню C64 Ultimate", "C64 Ultimate Menu"));
     v.wait(|v| v.count("/v1/machine:menu_button") == 1 && v.dialog.pending.is_none());
     assert!(v.dialog.confirm_machine.is_none());
     assert!(v.dialog.capture_keys(&mut egui::RawInput::default()));

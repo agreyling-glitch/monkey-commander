@@ -8,6 +8,7 @@ pub mod keyboard;
 pub mod live;
 mod mounted;
 mod playback;
+pub mod recording;
 mod stream_socket;
 pub mod video;
 pub use disk_set::is_disk_set_image;

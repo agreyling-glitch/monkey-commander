@@ -114,28 +114,28 @@ const ROWS: &[Row] = &[
         keys: &[("menu", 785)],
     },
     Row {
-        x: 934,
+        x: 914,
         top: 23,
         bottom: 75,
-        keys: &[("f1", 1018)],
+        keys: &[("f1", 976), ("f2", 1038)],
     },
     Row {
-        x: 934,
+        x: 914,
         top: 77,
         bottom: 129,
-        keys: &[("f3", 1018)],
+        keys: &[("f3", 976), ("f4", 1038)],
     },
     Row {
-        x: 934,
+        x: 914,
         top: 131,
         bottom: 183,
-        keys: &[("f5", 1018)],
+        keys: &[("f5", 976), ("f6", 1038)],
     },
     Row {
-        x: 934,
+        x: 914,
         top: 185,
         bottom: 237,
-        keys: &[("f7", 1018)],
+        keys: &[("f7", 976), ("f8", 1038)],
     },
 ];
 
@@ -207,7 +207,7 @@ mod tests {
             (clicked, labels)
         };
         let labels = render(None, vec![]).1;
-        for legend in ["Q", "RESTORE", "SHIFT", "C=", "F7", "F8", "MENU"] {
+        for legend in ["Q", "RESTORE", "SHIFT", "C=", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "MENU"] {
             assert!(labels.iter().any(|s| s == legend));
         }
         render(Some(&capture), vec![]);
@@ -216,6 +216,8 @@ mod tests {
             ("commodore", vec2(55., 205.)), ("menu", vec2(725., 262.)),
             ("f1", vec2(936., 48.)), ("f3", vec2(936., 103.)),
             ("f5", vec2(936., 156.)), ("f7", vec2(936., 207.)),
+            ("f2", vec2(1007., 48.)), ("f4", vec2(1007., 103.)),
+            ("f6", vec2(1007., 156.)), ("f8", vec2(1007., 207.)),
         ] {
             let pos = layout.min + position * 0.65;
             for pressed in [true, false] {

@@ -735,3 +735,6 @@ footer {
 .release-notes h3 { margin: 1.5rem 0 .5rem; }
 .release-notes ul { padding-left: 1.4rem; line-height: 1.65; }
 .release-notes li + li { margin-top: .45rem; }
+.download-help { margin-top: 1rem; }
+.download-help ol { padding-left: 1.5rem; line-height: 1.6; overflow-wrap: anywhere; }
+.download-help li + li { margin-top: .5rem; }

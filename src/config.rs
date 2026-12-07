@@ -68,6 +68,7 @@ impl ColumnLayout {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveCapture {
+    pub lossless_audio: bool,
     pub folder: Option<PathBuf>,
     pub enabled: bool,
 }
@@ -377,8 +378,10 @@ impl Settings {
                 ["close_to_tray", v] => s.close_to_tray = flag(v),
                 ["live_monitor_frame", "0"] => s.live_picture.monitor_frame = false,
                 ["live_capture", enabled, path] if !path.is_empty() => {
-                    s.live_capture = LiveCapture { enabled: flag(enabled), folder: Some(unesc(path).into()) };
+                    s.live_capture.enabled = flag(enabled);
+                    s.live_capture.folder = Some(unesc(path).into());
                 }
+                ["live_lossless_audio", v] => s.live_capture.lossless_audio = flag(v),
                 ["live_hide_border", v] => s.live_picture.hide_border = flag(v),
                 ["live_monitor_frame", "1" | "cyberpunk"] => s.live_picture.monitor_frame = true,
                 ["live_picture", sharp, crt, brightness, contrast, saturation] => {
@@ -526,6 +529,7 @@ language	{}
             self.appearance.light_preset.key(),
             self.appearance.dark_preset.key()
         ));
+        if self.live_capture.lossless_audio { out.push_str("live_lossless_audio\t1\n"); }
         if let Some(folder) = &self.live_capture.folder {
             out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
         }
@@ -724,6 +728,7 @@ mod tests {
         assert!(d.restore_session && d.tray_icon && !d.close_to_tray && !d.multi_instance);
         let mut s = Settings::default();
         s.close_to_tray = true;
+        s.live_capture.lossless_audio = true;
         s.live_capture.folder = Some(PathBuf::from(r"C:\Screenshots"));
         s.live_picture = LivePicture { monitor_frame: true, hide_border: true, sharp_bilinear: true, crt: true, brightness: -20, contrast: 145, saturation: 0 };
         assert!(!Settings::from_text("live_monitor_frame\t0\n").live_picture.monitor_frame);

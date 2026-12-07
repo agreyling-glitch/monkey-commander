@@ -287,7 +287,9 @@ fn list_entries(node: &Node, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
         .into_iter()
         .map(|(name, st)| {
             let path = site.path(&child_path(node.path(), &name));
-            Entry::item(name.clone(), &name, path, st.meta(&name))
+            let mut entry = Entry::item(name.clone(), &name, path, st.meta(&name));
+            entry.is_link = st.is_link;
+            entry
         })
         .collect())
 }

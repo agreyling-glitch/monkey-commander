@@ -85,10 +85,27 @@ struct Status {
 }
 
 fn status_row(ui: &mut Ui, label: &str, value: &str) -> egui::Response {
-    ui.horizontal_wrapped(|ui| {
-        ui.strong(label);
-        ui.label(value)
+    let label_width = (ui.available_width() * 0.40).min(162.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(label_width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.label(RichText::new(label).color(TEXT_SOFT()));
+        });
+        ui.add(egui::Label::new(value).wrap())
     }).inner
+}
+
+fn information_section(ui: &mut Ui, icon: Glyph, title: &str, rows: impl FnOnce(&mut Ui)) {
+    egui::Frame::new().fill(CARD()).stroke(Stroke::new(1.0, BORDER()))
+        .corner_radius(8).inner_margin(12).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                icons::glyph(ui.painter(), rect, icon, BLUE());
+                ui.label(RichText::new(title).font(semibold(15.0)));
+            });
+            ui.add_space(4.0);
+            rows(ui);
+        });
 }
 
 fn peripheral_row(ui: &mut Ui, name: &str, number: Option<u8>, enabled: Option<bool>) {
@@ -103,7 +120,6 @@ fn peripheral_row(ui: &mut Ui, name: &str, number: Option<u8>, enabled: Option<b
 
 impl Status {
     fn show_peripherals(&self, ui: &mut Ui) {
-        ui.separator();
         match &self.peripherals {
             Ok(peripherals) => {
                 if peripherals.drives.is_empty() {
@@ -113,7 +129,7 @@ impl Status {
                 peripheral_row(ui, tr!("Дисковод IEC", "IEC drive"), iec.and_then(|d| d.bus_id), iec.and_then(|d| d.enabled));
                 if let Some(iec) = iec {
                     ui.indent("ultimate-iec", |ui| {
-                        if let Some(kind) = &iec.device_type { ui.label(kind); }
+                        if let Some(kind) = &iec.device_type { status_row(ui, tr!("Тип", "Type"), kind); }
                         for part in &iec.partitions {
                             status_row(ui, &trf!("Раздел {}", "Partition {}", part.id), &part.path);
                         }
@@ -144,22 +160,43 @@ impl Status {
         egui::CollapsingHeader::new(tr!("Сведения об устройстве", "Device details"))
             .id_salt("ultimate-device-details")
             .default_open(false)
-            .show(ui, |ui| {
-                let unavailable = tr!("Недоступно", "Unavailable");
-                let info = self.info.as_ref().ok();
-                for (label, value) in [
-                    (tr!("Прошивка", "Firmware"), info.map(|i| i.firmware_version.as_str())),
-                    ("FPGA", info.and_then(|i| i.fpga_version.as_deref())),
-                    (tr!("Ядро C64", "C64 core"), info.and_then(|i| i.core_version.as_deref())),
-                    (tr!("Сборка прошивки", "Firmware build"), info.and_then(|i| i.git_commit_hash.as_deref())),
-                ] {
-                    let row = status_row(ui, label, value.filter(|v| !v.is_empty()).unwrap_or(unavailable));
-                    if let Err(error) = &self.info { row.on_hover_text(error); }
+            .show(ui, |ui| self.version_rows(ui));
+    }
+
+    fn information(&self, ui: &mut Ui) {
+        information_section(ui, Glyph::Drive, tr!("Диски и периферия", "Drives and peripherals"), |ui| {
+            if let Ok(peripherals) = &self.peripherals {
+                for drive in &peripherals.drives {
+                    let name = drive_name(drive.drive);
+                    let label = drive.bus_id.map_or_else(|| name.to_owned(), |id| format!("{name} ({id})"));
+                    let image = if !drive.enabled { tr!("Отключён", "Disabled") }
+                        else if drive.image_file.is_empty() { tr!("Пусто", "Empty") }
+                        else { &drive.image_file };
+                    status_row(ui, &label, image).on_hover_text(&drive.image_path);
                 }
-                let version = self.api_version.as_deref().ok().filter(|v| !v.is_empty()).unwrap_or(unavailable);
-                let api = status_row(ui, "REST API", version);
-                if let Err(error) = &self.api_version { api.on_hover_text(error); }
-            });
+                if !peripherals.drives.is_empty() { ui.separator(); }
+            }
+            self.show_peripherals(ui);
+        });
+        ui.add_space(8.0);
+        information_section(ui, Glyph::Code, tr!("Прошивка и версии", "Firmware and versions"), |ui| self.version_rows(ui));
+    }
+
+    fn version_rows(&self, ui: &mut Ui) {
+        let unavailable = tr!("Недоступно", "Unavailable");
+        let info = self.info.as_ref().ok();
+        for (label, value) in [
+            (tr!("Прошивка", "Firmware"), info.map(|i| i.firmware_version.as_str())),
+            ("FPGA", info.and_then(|i| i.fpga_version.as_deref())),
+            (tr!("Ядро C64", "C64 core"), info.and_then(|i| i.core_version.as_deref())),
+            (tr!("Сборка прошивки", "Firmware build"), info.and_then(|i| i.git_commit_hash.as_deref())),
+        ] {
+            let row = status_row(ui, label, value.filter(|v| !v.is_empty()).unwrap_or(unavailable));
+            if let Err(error) = &self.info { row.on_hover_text(error); }
+        }
+        let version = self.api_version.as_deref().ok().filter(|v| !v.is_empty()).unwrap_or(unavailable);
+        let api = status_row(ui, "REST API", version);
+        if let Err(error) = &self.api_version { api.on_hover_text(error); }
     }
 }
 
@@ -263,6 +300,7 @@ pub(super) struct UltimateDialog {
     selected: Option<usize>,
     refresh: bool,
     writable: bool,
+    live_information: bool,
     confirm_machine: Option<MachineAction>,
     status: Option<Status>,
     notice: Option<Notice>,
@@ -275,7 +313,7 @@ impl UltimateDialog {
         let selected = (targets.len() == 1).then_some(0);
         Self {
             command_only: false, file, set_editor: None, live_screen: None, targets, selected, refresh: selected.is_some(), writable: false,
-            confirm_machine: None, status: None, notice: None, error: None, pending: None,
+            live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
         }
     }
 
@@ -732,9 +770,22 @@ impl MonkeyCommanderApp {
         }
         let mut close = esc;
         let mut connect = false;
+        let information = d.file.is_none() && d.set_editor.is_none();
         dialog(ctx, "ultimate", 520.0_f32.min(ctx.content_rect().width() - 36.0), |ui| {
             let title = if d.set_editor.is_some() { tr!("Набор дисков", "Disk set") } else { "C64 Ultimate" };
-            dialog_header(ui, Glyph::Game, BLUE(), title, None);
+            let target = d.selected.and_then(|index| d.targets.get(index));
+            let address = target.map(|t| format!("{}:{}", t.site.host, t.http_port));
+            let product = d.status.as_ref().and_then(|s| s.info.as_ref().ok())
+                .map(|i| i.product.as_str()).filter(|s| !s.is_empty()).unwrap_or(title);
+            if information {
+                let subtitle = target.zip(address.as_deref()).map(|(t, addr)| {
+                    if t.name.is_empty() || t.name == product || t.name == t.site.host { addr.to_owned() }
+                    else { format!("{}  ·  {addr}", t.name) }
+                });
+                dialog_header(ui, Glyph::Game, BLUE(), product, subtitle.as_deref());
+            } else {
+                dialog_header(ui, Glyph::Game, BLUE(), title, None);
+            }
             if d.confirm_machine.is_some() { ui.disable(); }
             if let Some(file) = &d.file {
                 let name = file.display().to_string();
@@ -745,8 +796,15 @@ impl MonkeyCommanderApp {
                 ui.label(tr!("Подключитесь к устройству через профиль C64 Ultimate.", "Connect to the device using a C64 Ultimate profile."));
                 connect = btn(ui, tr!("Подключиться…", "Connect…"), BLUE(), Color32::WHITE).clicked();
             } else {
-                d.choose_target(ui);
-                let mut request = if let Some(editor) = &mut d.set_editor {
+                if !information || d.targets.len() > 1 { d.choose_target(ui); }
+                let mut request = if information {
+                    if let Some(status) = &d.status {
+                        egui::ScrollArea::vertical().id_salt("ultimate-information")
+                            .max_height((ctx.content_rect().height() - 180.0).max(80.0))
+                            .show(ui, |ui| status.information(ui));
+                    }
+                    None
+                } else if let Some(editor) = &mut d.set_editor {
                     let peripherals = d.status.as_ref().map(|s| s.peripherals.as_ref());
                     ui.add_enabled_ui(d.pending.is_none(), |ui| {
                         editor.controls(ui, peripherals, &self.ultimate_disk_sets, &d.targets[0].client)
@@ -764,7 +822,7 @@ impl MonkeyCommanderApp {
                     machine.or(media)
                 };
                 d.command_feedback(ui);
-                if d.pending.is_none() && d.selected.is_some() && ui.button(tr!("Обновить состояние", "Refresh status")).clicked() {
+                if !information && d.pending.is_none() && d.selected.is_some() && ui.button(tr!("Обновить состояние", "Refresh status")).clicked() {
                     request = Some(Request::Refresh);
                 }
                 if std::mem::take(&mut d.refresh) { request = Some(Request::Refresh); }

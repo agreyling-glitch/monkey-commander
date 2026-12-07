@@ -36,6 +36,7 @@ const PALETTE: [[u8; 3]; 16] = [
     [0xb2, 0xb2, 0xb2],
 ];
 
+#[derive(Clone)]
 pub struct VideoFrame {
     pub width: usize,
     pub height: usize,
@@ -100,21 +101,24 @@ impl Assembler {
         if self.received != (1_u128 << (height / LINES_PER_PACKET)) - 1 {
             return None;
         }
-        let mut rgb = Vec::with_capacity(WIDTH * height * 3);
-        for &pair in &self.packed[..WIDTH * height / 2] {
+        Some(unpack(&self.packed[..WIDTH * height / 2]))
+    }
+}
+
+pub(super) fn unpack(packed: &[u8]) -> VideoFrame {
+        let height = packed.len() * 2 / WIDTH;
+        let mut rgb = Vec::with_capacity(packed.len() * 6);
+        for &pair in packed {
             rgb.extend_from_slice(&PALETTE[usize::from(pair & 15)]);
             rgb.extend_from_slice(&PALETTE[usize::from(pair >> 4)]);
         }
-        Some(VideoFrame {
-            width: WIDTH,
-            height,
-            rgb,
-        })
-    }
+        VideoFrame { width: WIDTH, height, rgb }
 }
 
 #[derive(Default)]
 struct Output {
+    replay: Option<super::recording::Replay>,
+    recording: Option<super::recording::Input>,
     frame: Option<VideoFrame>,
     error: Option<String>,
 }
@@ -162,6 +166,12 @@ impl VideoReceiver {
         })
     }
 
+    pub(super) fn set_replay(&self, replay: Option<super::recording::Replay>) { self.output.lock().unwrap().replay = replay; }
+
+    pub(super) fn set_recording(&self, input: Option<super::recording::Input>) {
+        self.output.lock().unwrap().recording = input;
+    }
+
     pub fn destination(&self) -> SocketAddrV4 {
         self.destination
     }
@@ -200,7 +210,11 @@ fn receive(
         match socket.recv_from(&mut packet) {
             Ok((size, source)) if source.ip() == peer => {
                 if let Some(frame) = assembler.push(&packet[..size]) {
-                    let wake = output.lock().unwrap().frame.replace(frame).is_none();
+                    let mut latest = output.lock().unwrap();
+                    if let Some(replay) = &latest.replay { replay.video(&assembler.packed[..frame.width * frame.height / 2]); }
+                    if let Some(input) = &latest.recording { input.video(&frame); }
+                    let wake = latest.frame.replace(frame).is_none();
+                    drop(latest);
                     if wake {
                         waker.wake();
                     }

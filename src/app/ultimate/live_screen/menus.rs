@@ -1,19 +1,6 @@
 use super::*;
 use crate::app::menubar::{bar, settings_menu, top_menu};
 
-pub(super) fn machine_controls(ui: &mut Ui, ready: bool, chosen: &mut Option<MachineAction>) {
-    for (action, icon) in [
-        (MachineAction::MenuButton, Glyph::Game), (MachineAction::Reset, Glyph::Refresh),
-        (MachineAction::Reboot, Glyph::Refresh), (MachineAction::PowerOff, Glyph::Close),
-    ] {
-        if action == MachineAction::PowerOff { menu_sep(ui); }
-        if menu_item_icon(ui, Some(icon), machine_label(action), "", ready, action == MachineAction::PowerOff).clicked() {
-            *chosen = Some(action);
-            ui.close();
-        }
-    }
-}
-
 impl LiveScreen {
     pub(super) fn menus(
         &mut self,
@@ -23,7 +10,8 @@ impl LiveScreen {
         powering_off: bool,
         native: [usize; 2],
         prefs: &mut config::LiveCapture,
-        machine_controls: impl FnOnce(&mut Ui),
+        machine_ready: bool,
+        chosen: &mut Option<PaneCommand>,
     ) -> bool {
         let running = matches!(status, VideoStatus::Waiting);
         let finished = matches!(status, VideoStatus::Stopped | VideoStatus::Failed(_));
@@ -119,6 +107,28 @@ impl LiveScreen {
                     ui.close();
                     ui.ctx().request_repaint();
                 }
+                let recording = self.recording.is_some();
+                let ready = running && available && !powering_off && self.texture.is_some()
+                    && self.session.as_ref().is_ok_and(|s| s.audio_status() == AudioStatus::Playing);
+                let label = if recording { tr!("Остановить запись", "Stop recording") } else { tr!("Начать запись…", "Start recording…") };
+                if menu_item_icon(ui, Some(Glyph::Video), label, "", recording || ready, false).clicked() {
+                    ui.close();
+                    if recording { self.finish_recording(); } else { self.start_recording(prefs, native); }
+                }
+                if live_option(ui, Glyph::Music, tr!("Сохранять стерео WAV без потерь", "Save lossless stereo WAV"), prefs.lossless_audio, available, "")
+                    .on_hover_text(tr!("Сохранять исходный 16-битный звук рядом с новыми записями и повторами", "Save original 16-bit audio beside new recordings and replays")).clicked() {
+                    prefs.lossless_audio = !prefs.lossless_audio;
+                    ui.close();
+                }
+                let armed = self.replay.buffer.is_some();
+                if live_option(ui, Glyph::Video, tr!("Буфер повтора (30 с)", "Keep last 30 seconds"), armed, ready || armed, "").clicked() {
+                    ui.close();
+                    if armed { self.disable_replay(); } else { self.enable_replay(prefs); }
+                }
+                if menu_item_icon(ui, Some(Glyph::Video), tr!("Сохранить последние 30 секунд", "Save last 30 seconds"), "Alt+F3", available && armed && self.replay.worker.is_none(), false).clicked() {
+                    ui.close();
+                    self.replay.requested = true;
+                }
                 if live_option(ui, Glyph::Folder, tr!("Снимок в папку", "Capture to folder"), prefs.enabled, available, "").clicked() {
                     Self::toggle_capture_folder(prefs);
                     ui.close();
@@ -138,12 +148,22 @@ impl LiveScreen {
                     self.keyboard().controls(ui, &self.target.client);
                 });
             });
-            ui.add_enabled_ui(available, |ui| top_menu(ui, "C64", 220.0, machine_controls));
+            ui.add_enabled_ui(available, |ui| top_menu(ui, "C64", 186.0, |ui| {
+                let command = super::super::pane_menu::command_rows(ui, self.target.client.sid_loaded(), machine_ready && !powering_off);
+                if command == Some(PaneCommand::Live) && finished && self.keyboard().idle() {
+                    restart = true;
+                } else if command.is_some() {
+                    *chosen = command;
+                }
+            }));
         });
         restart
     }
 
     pub(super) fn show_status(&self, ui: &mut Ui, status: &VideoStatus) {
+        if self.replay.worker.is_some() { ui.label(tr!("Сохранение повтора…", "Saving replay…")); }
+        else if self.replay.buffer.is_some() { ui.weak(tr!("Буфер повтора включён", "Replay buffer on")); }
+        if self.recording.is_some() { ui.colored_label(RED, tr!("● Запись", "● Recording")); }
         if let Some(message) = &self.capture_message { ui.label(message); }
         match status {
             VideoStatus::Starting => {

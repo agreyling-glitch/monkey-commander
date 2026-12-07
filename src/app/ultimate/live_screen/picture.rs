@@ -139,7 +139,7 @@ pub(super) fn capture(
     let cache = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<ShaderCache>(cache_id()).clone());
     let id = texture.id();
     let native = texture.size();
-    let source = monitor::source_rect(native, fullscreen || settings.hide_border);
+    let source = monitor::source_rect(native, settings.hide_border);
     let monitor = monitor.round();
     let fitted = if fullscreen { monitor } else { display_size(native[1], source.size(), monitor).round() };
     ui.painter().add(egui::PaintCallback {

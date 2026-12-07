@@ -202,7 +202,7 @@ impl FindDialog {
             .filter(|s| !s.is_empty())
             .map(|s| {
                 let p = PathBuf::from(s);
-                if p.is_relative() && !base.as_os_str().is_empty() {
+                if !is_remote(&p) && p.is_relative() && !base.as_os_str().is_empty() {
                     base.join(p)
                 } else {
                     p
@@ -319,6 +319,14 @@ fn load_preview(h: &Hit, needle: &str, case: bool) -> Preview {
     let mut pv = Preview { scroll: true, ..Default::default() };
     if h.is_dir {
         pv.note = Some(tr!("Папка", "Folder"));
+        return pv;
+    }
+    if is_remote(&h.path) && h.inner.is_none() {
+        if let Some(snippet) = &h.snippet {
+            pv.lines.push(snippet.clone());
+        } else {
+            pv.note = Some(tr!("Для просмотра файла нажмите F3", "Press F3 to view the server file"));
+        }
         return pv;
     }
     if h.inner.is_some() {
@@ -971,7 +979,8 @@ impl MonkeyCommanderApp {
                 let Some(h) = fd.hit() else { return true };
                 fd.stop();
                 let name = h.path.file_name().map(|n| n.to_string_lossy().into_owned());
-                let (dir, select) = match (h.path.parent(), name) {
+                let parent = monkey_commander_domain::remote::parent(&h.path).or_else(|| h.path.parent().map(Path::to_owned));
+                let (dir, select) = match (parent, name) {
                     (Some(d), Some(n)) => (d.to_path_buf(), Some(n)),
                     _ => (h.path.clone(), None),
                 };
@@ -982,7 +991,7 @@ impl MonkeyCommanderApp {
                 if let Some(n) = select {
                     self.ap().select_name(&n);
                     let found = self.ap_ref().current().is_some_and(|e| e.name.eq_ignore_ascii_case(&n));
-                    if !found {
+                    if !found && !self.ap_ref().is_loading() {
                         self.toast(trf!("«{n}» скрыт — включите показ скрытых файлов (F11)", "“{n}” is hidden — turn on showing hidden files (F11)"), false);
                     }
                 }
@@ -1002,6 +1011,9 @@ impl MonkeyCommanderApp {
                 let Some(h) = fd.hit() else { return true };
                 if h.is_dir || h.inner.is_some() {
                     self.toast(tr!("Редактировать можно только обычный файл", "Only a regular file can be edited"), true);
+                } else if is_remote(&h.path) {
+                    self.modal = load_editor(h.path);
+                    self.resume_find = matches!(self.modal, Modal::Editor { .. });
                 } else if let Err(e) = fsops::open_in_editor(&self.settings.editor, &h.path) {
                     self.toast(trf!("Не удалось открыть редактор: {e}", "Failed to open the editor: {e}"), true);
                 }
@@ -1009,7 +1021,15 @@ impl MonkeyCommanderApp {
             }
             Act::Open => {
                 let Some(h) = fd.hit() else { return true };
-                if let Err(e) = fsops::open_external(&h.path) {
+                if is_remote(&h.path) {
+                    if h.is_dir && h.inner.is_none() {
+                        if let Err(e) = self.ap().navigate(h.path) { self.toast(e, true); return true; }
+                        fd.stop();
+                        return false;
+                    }
+                    let name = monkey_commander_domain::remote::file_name(&h.path).unwrap_or_default();
+                    self.open_associated(h.path, &name);
+                } else if let Err(e) = fsops::open_external(&h.path) {
                     self.toast(trf!("Не удалось открыть: {e}", "Failed to open: {e}"), true);
                 }
                 true
