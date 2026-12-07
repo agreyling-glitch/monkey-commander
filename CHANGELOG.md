@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.1] — 2026-12-07
+
+- **Help → Check for updates** now checks the latest GitHub release inside Monkey Commander and offers to download, verify and open the Windows installer for your architecture. Monkey Commander shows when the download starts and closes once Windows Setup opens.
+
 ## [0.7.0] — 2026-12-07
 
 - The Windows installer introduces Monkey Commander and credits the original Quokka File Manager before displaying the MIT license.

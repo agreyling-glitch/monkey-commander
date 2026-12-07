@@ -1,16 +1,9 @@
 //! The short-lived setup process keeps the file manager running as the desktop user.
-use base64::prelude::{BASE64_STANDARD, Engine as _};
 use std::{
     env,
-    ffi::OsString,
     io,
     net::Ipv4Addr,
-    os::windows::{ffi::OsStringExt, process::CommandExt},
-    path::PathBuf,
     process::Command,
-};
-use windows_sys::Win32::System::{
-    SystemInformation::GetSystemDirectoryW, Threading::CREATE_NO_WINDOW,
 };
 
 pub fn open(host: &str) -> io::Result<()> {
@@ -47,30 +40,12 @@ pub fn handle_command() -> Option<i32> {
         (0, "")
     };
     let run = || -> io::Result<i32> {
-        let mut dir = [0u16; 32768];
-        let n = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), dir.len() as u32) } as usize;
-        if n == 0 || n >= dir.len() {
-            return Err(io::Error::last_os_error());
-        }
-        let powershell = PathBuf::from(OsString::from_wide(&dir[..n]))
-            .join(r"WindowsPowerShell\v1.0\powershell.exe");
-        let script = include_str!("../installer/live-firewall.ps1");
-        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let result = Command::new(powershell)
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-STA",
-                "-EncodedCommand",
-            ])
-            .arg(BASE64_STANDARD.encode(bytes))
+        let result = crate::windows_script::command(include_str!("../installer/live-firewall.ps1"))?
             .env("MC_RULE_PROGRAM", env::current_exe()?)
             .env("MC_RULE_HOST", host)
             .env("MC_RULE_INDEX", index.to_string())
             .env("MC_RULE_PROFILE", profile)
             .env("MC_RULE_APPLY", if apply { "1" } else { "0" })
-            .creation_flags(CREATE_NO_WINDOW)
             .status()?;
         Ok(result.code().unwrap_or(1))
     };

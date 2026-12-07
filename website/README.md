@@ -4,7 +4,7 @@ The static site is prepared for `https://commander.monkeytactics.com/`. It works
 
 The Changelog page is generated from the repository’s CHANGELOG.md during publishing. For a local preview, run `./website/build-changelog.ps1` with PowerShell 7 and open `website/changelog.html`. Edit the Markdown to update both the website and the in-app page.
 
-After a local x64 release build, run `./website/prepare-download.ps1` in PowerShell. It verifies and copies the versioned MSI and ZIP, writes their public SHA-256 files and generates the version manifest used by **Help → Check for updates**. The generated downloads are excluded from Git.
+After a local x64 release build, run `./website/prepare-download.ps1` in PowerShell. It verifies and copies the versioned MSI and ZIP, writes their public SHA-256 files and generates the version manifest used by the download page and older versions of Monkey Commander. The generated downloads are excluded from Git.
 
 From the repository root, use `./website/publish-cloudflare.ps1 -DryRun` to check the package and `./website/publish-cloudflare.ps1` to publish it with an authenticated Wrangler CLI. The script verifies both downloads and stages the public files. The Worker serves them at `commander.monkeytactics.com` through a Cloudflare-managed custom domain. Windows builds and site uploads run locally.
 

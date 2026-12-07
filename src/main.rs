@@ -13,6 +13,8 @@ mod tray;
 mod util;
 #[cfg(windows)]
 mod live_firewall;
+#[cfg(windows)]
+mod windows_script;
 
 // the other layers under their familiar module names
 use monkey_commander_core::{panel, queue};

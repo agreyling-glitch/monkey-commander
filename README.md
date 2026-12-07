@@ -84,7 +84,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 
 To test Monkey Commander on Windows, run `release/monkey-commander.exe` from this checkout after completing the build below.
 
-Download the Windows x64 MSI or extract the portable ZIP from the [Monkey Commander website](https://commander.monkeytactics.com/#download). Choose **Help → Check for updates** to compare your version with the published release in your browser. You choose when to download and install it.
+Download the Windows x64 MSI or extract the portable ZIP from the [Monkey Commander website](https://commander.monkeytactics.com/#download). Choose **Help → Check for updates** to check the latest GitHub release. If a newer version is available, you can download and open its verified Windows installer directly from Monkey Commander. The app closes when Setup opens. Running setup from a portable copy installs the application separately.
 
 ### Live screen firewall setup on Windows
 

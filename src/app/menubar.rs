@@ -91,8 +91,74 @@ pub(super) fn bar(ui: &mut Ui, id: &'static str, menus: impl FnOnce(&mut Ui)) {
         });
 }
 
+#[cfg(windows)]
+pub(super) enum UpdateEvent {
+    Downloading(String),
+    SetupOpened,
+    Finished,
+}
+
 impl MonkeyCommanderApp {
+    #[cfg(windows)]
+    fn check_for_update(&mut self) {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        if self.update_check.is_some() {
+            return;
+        }
+        let started = crate::windows_script::command(include_str!("../../installer/check-update.ps1"))
+            .and_then(|mut command| command
+                .env("MC_VERSION", env!("CARGO_PKG_VERSION"))
+                .env("MC_ARCH", if cfg!(target_arch = "x86_64") { "x64" } else { std::env::consts::ARCH })
+                .env("MC_PARENT_PID", std::process::id().to_string())
+                .stdout(Stdio::piped())
+                .spawn());
+        match started {
+            Ok(mut child) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.update_check = Some(rx);
+                let ctx = self.ctx.clone();
+                std::thread::spawn(move || {
+                    let output = child.stdout.take().expect("updater stdout is piped");
+                    for line in BufReader::new(output).lines().map_while(Result::ok) {
+                        let event = if let Some(version) = line.strip_prefix("downloading ") {
+                            UpdateEvent::Downloading(version.to_owned())
+                        } else if line == "setup-opened" {
+                            UpdateEvent::SetupOpened
+                        } else {
+                            continue;
+                        };
+                        if tx.send(event).is_err() { break; }
+                        ctx.request_repaint();
+                    }
+                    let _ = child.wait();
+                    let _ = tx.send(UpdateEvent::Finished);
+                    ctx.request_repaint();
+                });
+                self.toast(tr!("Проверка обновлений…", "Checking for updates…"), false);
+            }
+            Err(err) => self.toast(err.to_string(), true),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn poll_update(&mut self, ctx: &egui::Context) {
+        while let Some(event) = self.update_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            match event {
+                UpdateEvent::Downloading(version) => self.toast(
+                    trf!("Загрузка версии {version}…", "Downloading version {version}…"), false),
+                UpdateEvent::SetupOpened => self.run(Action::Quit, ctx),
+                UpdateEvent::Finished => self.update_check = None,
+            }
+        }
+    }
+
     pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        #[cfg(windows)]
+        let update_enabled = self.update_check.is_none();
+        #[cfg(not(windows))]
+        let update_enabled = true;
         let (has_cur, has_targets, marked, is_pc, can_back, can_fwd, can_up, tabs, sort, asc, sizing) = {
             let p = self.ap_ref();
             let cur = p.current().is_some_and(|e| !e.is_parent);
@@ -256,7 +322,10 @@ impl MonkeyCommanderApp {
             top_menu(ui, tr!("Справка", "Help"), 230.0, |ui| {
                 out.item(ui, Some(Glyph::Question), tr!("Горячие клавиши", "Keyboard shortcuts"), "F1", true, Action::Help);
                 menu_sep(ui);
-                if menu_item_icon(ui, Some(Glyph::Refresh), tr!("Проверить обновления…", "Check for updates…"), "", true, false).clicked() {
+                if menu_item_icon(ui, Some(Glyph::Refresh), tr!("Проверить обновления…", "Check for updates…"), "", update_enabled, false).clicked() {
+                    #[cfg(windows)]
+                    self.check_for_update();
+                    #[cfg(not(windows))]
                     ui.ctx().open_url(egui::OpenUrl::new_tab(concat!(
                         "https://commander.monkeytactics.com/?installed=", env!("CARGO_PKG_VERSION"), "#download"
                     )));
