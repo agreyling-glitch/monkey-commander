@@ -68,6 +68,7 @@ impl UltimateDialog {
             match chosen {
                 Some(PaneCommand::Machine(MachineAction::MenuButton)) => request = Some(Request::Machine(MachineAction::MenuButton)),
                 Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
+                Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),
                 Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
                 Some(PaneCommand::FreezeCrt) => {
                     screen.release_keyboard();

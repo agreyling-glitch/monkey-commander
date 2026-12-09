@@ -1029,7 +1029,7 @@ pub(super) fn shown(path: &std::path::Path) -> String {
 pub(super) fn local_only(a: &Action) -> bool {
     matches!(a,
         Action::Edit | Action::ClipboardCut | Action::ClipboardCopy | Action::ClipboardPaste |
-        Action::Zip | Action::Unzip | Action::CreateWindows |
+        Action::Pack(_) | Action::Unzip | Action::CreateWindows |
         Action::OpenInExplorer | Action::Properties | Action::FolderProperties | Action::WindowsMenu | Action::FolderWindowsMenu | Action::MultiRename | Action::ConvertImages)
 }
 

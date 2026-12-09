@@ -149,7 +149,7 @@ impl LiveScreen {
                 });
             });
             ui.add_enabled_ui(available, |ui| top_menu(ui, "C64", 186.0, |ui| {
-                let command = super::super::pane_menu::command_rows(ui, self.target.client.sid_loaded(), machine_ready && !powering_off);
+                let command = super::super::pane_menu::command_rows(ui, &self.target, machine_ready && !powering_off);
                 if command == Some(PaneCommand::Live) && finished && self.keyboard().idle() {
                     restart = true;
                 } else if command.is_some() {

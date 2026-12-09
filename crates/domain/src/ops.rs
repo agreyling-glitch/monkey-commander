@@ -5,9 +5,29 @@ use crate::format::items_text;
 use crate::imgconv::ConvertOptions;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveFormat { Zip, SevenZip, TarGz }
+
+impl ArchiveFormat {
+    pub fn extension(self) -> &'static str {
+        match self { Self::Zip => "zip", Self::SevenZip => "7z", Self::TarGz => "tar.gz" }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self { Self::Zip => "ZIP", Self::SevenZip => "7z", Self::TarGz => "tar.gz" }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum OpSpec {
     Copy { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
+    MoveArchiveMembers { archive: PathBuf, sources: Vec<PathBuf>, dest: PathBuf },
+    SaveArchiveEdit { member: PathBuf, copy: PathBuf, original: String, edited: String },
+    CreateArchiveFile { parent: PathBuf, name: String },
+    CreateArchiveFolder { parent: PathBuf, name: String },
+    RenameArchiveMember { archive: PathBuf, source: PathBuf, name: String },
+    DeleteArchiveMembers { archive: PathBuf, sources: Vec<PathBuf> },
+    UpdateArchive { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     /// Update an existing disk image. A queued import must never fall back to a plain file copy.
     ImportD64 { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     Move { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
@@ -17,7 +37,7 @@ pub enum OpSpec {
     Restore { originals: Vec<PathBuf> },
     /// Undo of a move: put each `(current, original)` item back at its original path.
     MoveBack { pairs: Vec<(PathBuf, PathBuf)> },
-    Zip { sources: Vec<PathBuf>, dest: PathBuf },
+    Pack { sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat },
     Unzip { archive: PathBuf, dest: PathBuf, overwrite: bool },
     /// Convert images (folders are searched recursively). With `dest` the results go
     /// there, keeping the folder structure below each selected folder; without it each
@@ -57,9 +77,15 @@ fn folder(p: &Path) -> String {
 impl OpSpec {
     pub fn title(&self) -> String {
         match self {
-            OpSpec::Copy { sources, dest, .. } => trf!("Копирование {} в «{}»", "Copying {} to “{}”", what(sources), folder(dest)),
+            OpSpec::Copy { sources, dest, .. } | OpSpec::UpdateArchive { sources, dest, .. } => trf!("Копирование {} в «{}»", "Copying {} to “{}”", what(sources), folder(dest)),
             OpSpec::ImportD64 { sources, dest, .. } => trf!("Копирование {} в образ «{}»", "Copying {} into disk image “{}”", what(sources), file_name(dest)),
             OpSpec::Move { sources, dest, .. } => trf!("Перемещение {} в «{}»", "Moving {} to “{}”", what(sources), folder(dest)),
+            OpSpec::MoveArchiveMembers { sources, dest, .. } => trf!("Перемещение {} в «{}»", "Moving {} into “{}”", what(sources), file_name(dest)),
+            OpSpec::SaveArchiveEdit { member, .. } => trf!("Сохранение «{}» в архиве", "Saving “{}” in archive", file_name(member)),
+            OpSpec::CreateArchiveFile { name, .. } => trf!("Создание файла «{}»", "Creating archive file “{}”", name),
+            OpSpec::CreateArchiveFolder { name, .. } => trf!("Создание папки «{}»", "Creating archive folder “{}”", name),
+            OpSpec::RenameArchiveMember { source, name, .. } => trf!("Переименование {} в «{}»", "Renaming {} to “{}”", file_name(source), name),
+            OpSpec::DeleteArchiveMembers { archive, sources } => trf!("Удаление {} из «{}»", "Deleting {} from “{}”", what(sources), file_name(archive)),
             OpSpec::Delete { sources } => trf!("Удаление {}", "Deleting {}", what(sources)),
             OpSpec::Recycle { sources } => trf!("В корзину: {}", "To Recycle Bin: {}", what(sources)),
             OpSpec::Restore { originals } => trf!("Восстановление {} из корзины", "Restoring {} from Recycle Bin", what(originals)),
@@ -67,7 +93,7 @@ impl OpSpec {
                 let originals: Vec<PathBuf> = pairs.iter().map(|(_, o)| o.clone()).collect();
                 trf!("Отмена перемещения {}", "Undoing move of {}", what(&originals))
             }
-            OpSpec::Zip { sources, dest } => trf!("Архивация {} в «{}»", "Zipping {} to “{}”", what(sources), file_name(dest)),
+            OpSpec::Pack { sources, dest, .. } => trf!("Архивация {} в «{}»", "Packing {} to “{}”", what(sources), file_name(dest)),
             OpSpec::Unzip { archive, dest, .. } => trf!("Распаковка «{}» в «{}»", "Extracting “{}” to “{}”", file_name(archive), folder(dest)),
             OpSpec::ConvertImages { sources, dest: Some(dest), options } => {
                 trf!("Конвертация {} в {} → «{}»", "Converting {} to {} → “{}”", what(sources), options.describe(), folder(dest))
@@ -80,11 +106,11 @@ impl OpSpec {
 
     pub fn kind(&self) -> OpKind {
         match self {
-            OpSpec::Copy { .. } | OpSpec::ImportD64 { .. } => OpKind::Copy,
+            OpSpec::UpdateArchive { .. } | OpSpec::Copy { .. } | OpSpec::ImportD64 { .. } => OpKind::Copy,
             OpSpec::Move { .. } => OpKind::Move,
-            OpSpec::Delete { .. } | OpSpec::Recycle { .. } => OpKind::Delete,
+            OpSpec::DeleteArchiveMembers { .. } | OpSpec::Delete { .. } | OpSpec::Recycle { .. } => OpKind::Delete,
             OpSpec::Restore { .. } | OpSpec::MoveBack { .. } => OpKind::Move,
-            OpSpec::Zip { .. } | OpSpec::Unzip { .. } => OpKind::Archive,
+            OpSpec::SaveArchiveEdit { .. } | OpSpec::CreateArchiveFile { .. } | OpSpec::MoveArchiveMembers { .. } | OpSpec::CreateArchiveFolder { .. } | OpSpec::RenameArchiveMember { .. } | OpSpec::Pack { .. } | OpSpec::Unzip { .. } => OpKind::Archive,
             OpSpec::ConvertImages { .. } => OpKind::Convert,
         }
     }
@@ -94,19 +120,24 @@ impl OpSpec {
     pub fn touched_dirs(&self) -> Vec<PathBuf> {
         let parents = |v: &[PathBuf]| v.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect::<Vec<_>>();
         let mut out = match self {
-            OpSpec::Copy { dest, .. } | OpSpec::ImportD64 { dest, .. } => vec![dest.clone()],
+            OpSpec::UpdateArchive { dest, .. } | OpSpec::Copy { dest, .. } | OpSpec::ImportD64 { dest, .. } => vec![dest.clone()],
             OpSpec::Move { sources, dest, .. } => {
                 let mut v = parents(sources);
                 v.push(dest.clone());
                 v
             }
+            OpSpec::MoveArchiveMembers { archive, sources, dest } => { let mut dirs = parents(sources); dirs.extend([archive.clone(), dest.clone()]); dirs },
+            OpSpec::SaveArchiveEdit { member, .. } => parents(std::slice::from_ref(member)),
+            OpSpec::CreateArchiveFile { parent, .. } | OpSpec::CreateArchiveFolder { parent, .. } => vec![parent.clone()],
+            OpSpec::RenameArchiveMember { archive, source, .. } => { let mut dirs = parents(std::slice::from_ref(source)); dirs.push(archive.clone()); dirs },
+            OpSpec::DeleteArchiveMembers { archive, sources } => { let mut dirs = parents(sources); dirs.push(archive.clone()); dirs },
             OpSpec::Delete { sources } | OpSpec::Recycle { sources } => parents(sources),
             OpSpec::Restore { originals } => parents(originals),
             OpSpec::MoveBack { pairs } => {
                 let all: Vec<PathBuf> = pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
                 parents(&all)
             }
-            OpSpec::Zip { dest, .. } => parents(std::slice::from_ref(dest)),
+            OpSpec::Pack { dest, .. } => parents(std::slice::from_ref(dest)),
             OpSpec::Unzip { dest, .. } | OpSpec::ConvertImages { dest: Some(dest), .. } => vec![dest.clone()],
             // results land next to the files, inside the selected folders and their subfolders
             OpSpec::ConvertImages { sources, dest: None, .. } => {
@@ -129,11 +160,16 @@ impl OpSpec {
     pub fn paths(&self) -> Vec<&Path> {
         let mut out: Vec<&Path> = Vec::new();
         match self {
-            OpSpec::Copy { sources, dest, .. } | OpSpec::ImportD64 { sources, dest, .. }
-            | OpSpec::Move { sources, dest, .. } | OpSpec::Zip { sources, dest } => {
+            OpSpec::UpdateArchive { sources, dest, .. } | OpSpec::Copy { sources, dest, .. } | OpSpec::ImportD64 { sources, dest, .. }
+            | OpSpec::Move { sources, dest, .. } | OpSpec::Pack { sources, dest, .. } => {
                 out.extend(sources.iter().map(PathBuf::as_path));
                 out.push(dest);
             }
+            OpSpec::MoveArchiveMembers { archive, sources, dest } => { out.extend([archive.as_path(), dest.as_path()]); out.extend(sources.iter().map(PathBuf::as_path)); },
+            OpSpec::SaveArchiveEdit { member, copy, .. } => out.extend([member.as_path(), copy.as_path()]),
+            OpSpec::CreateArchiveFile { parent, .. } | OpSpec::CreateArchiveFolder { parent, .. } => out.push(parent),
+            OpSpec::RenameArchiveMember { archive, source, .. } => out.extend([archive.as_path(), source.as_path()]),
+            OpSpec::DeleteArchiveMembers { archive, sources } => { out.push(archive); out.extend(sources.iter().map(PathBuf::as_path)); }
             OpSpec::Delete { sources } | OpSpec::Recycle { sources } => out.extend(sources.iter().map(PathBuf::as_path)),
             OpSpec::Restore { originals } => out.extend(originals.iter().map(PathBuf::as_path)),
             OpSpec::MoveBack { pairs } => out.extend(pairs.iter().flat_map(|(a, b)| [a.as_path(), b.as_path()])),

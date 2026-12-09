@@ -111,6 +111,10 @@ fn mark_download(staging: &Path, file: &fs::File) -> io::Result<()> {
 }
 
 pub fn open_downloaded(source: &Path, copy: &Path) -> io::Result<()> {
+    open_downloaded_with(source, copy, crate::fsops::open_external)
+}
+
+pub fn open_downloaded_with(source: &Path, copy: &Path, open: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     check_target(copy)?;
     if !fs::symlink_metadata(copy)?.is_file() {
         return Err(io::Error::other(tr!("Загружен не обычный файл", "Downloaded item is not a regular file")));
@@ -127,7 +131,7 @@ pub fn open_downloaded(source: &Path, copy: &Path) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     let _ = source;
-    crate::fsops::open_external(copy)
+    open(copy)
 }
 
 fn err_msg(e: io::Error, p: &Path) -> String {
@@ -530,6 +534,14 @@ pub fn create_file(p: &Path) -> io::Result<()> {
         Loc::Local(p) => fs::OpenOptions::new().write(true).create_new(true).open(p).map(|_| ()),
         Loc::Remote(r) => r.create_new(),
     }
+}
+
+/// Calculate a checksum without staging a copy or applying a preview size limit.
+pub fn sha256(path: &Path, cancel: &AtomicBool) -> io::Result<String> {
+    if let Some((archive, member)) = crate::archive::location(path).filter(|(_, m)| !m.as_os_str().is_empty()) {
+        return crate::archive::member_sha256(&archive, &member, cancel);
+    }
+    crate::duplicates::hash_stream(&mut loc(path)?.reader()?, cancel)
 }
 
 /// Read a whole remote file (up to `limit` bytes) — for the viewer.

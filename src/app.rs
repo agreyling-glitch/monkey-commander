@@ -34,6 +34,9 @@ mod find;
 mod menubar;
 mod rename;
 mod preview;
+mod checksum;
+mod archive_edits;
+use monkey_commander_domain::ops::ArchiveFormat;
 mod columns;
 mod remote;
 mod ultimate;
@@ -117,6 +120,7 @@ fn row_double_clicked(resp: &Response, target: Id) -> bool {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    CalculateSha256(PathBuf),
     Help,
     About,
     Changelog,
@@ -132,7 +136,7 @@ pub enum Action {
     MkDir,
     Delete,
     DeletePermanent,
-    Zip,
+    Pack(ArchiveFormat),
     Unzip,
     ToggleQueue,
     AddFavorite,
@@ -239,13 +243,19 @@ fn fkey_color(i: usize) -> Color32 {
 
 enum InputKind {
     Selection(bool),
-    Zip(Vec<PathBuf>),
+    Pack(Vec<PathBuf>, ArchiveFormat),
     Rename(PathBuf),
+    RenameArchive(PathBuf, PathBuf),
+    MkDirArchive(PathBuf),
+    NewArchiveFile(PathBuf),
+    MoveInArchive(PathBuf, Vec<PathBuf>),
     MkDir,
     NewFile,
 }
 
 enum Modal {
+    SaveArchiveEdit { copy: PathBuf, member: PathBuf, edited: String, original: String },
+    Checksum(checksum::Calculator),
     None,
     Help,
     About,
@@ -256,9 +266,10 @@ enum Modal {
     Columns(columns::ColumnsDialog),
     Input { kind: InputKind, title: String, label: String, text: String, first: bool, error: Option<String> },
     Transfer { mv: bool, sources: Vec<PathBuf>, dest: String, disk_image: Option<PathBuf>, overwrite: bool, first: bool },
-    ConfirmDelete { sources: Vec<PathBuf>, permanent: bool },
+    ConfirmDelete { sources: Vec<PathBuf>, permanent: bool, archive: Option<PathBuf> },
     Preview(Box<preview::Preview>),
-    Editor { path: PathBuf, text: String, original: String, confirm_close: bool },
+    Editor { path: PathBuf, text: String, original: String, confirm_close: bool, archived: bool },
+    SavingArchiveText { job: monkey_commander_core::job::Job, path: PathBuf, text: String, original: String, close: bool },
     Message { title: String, text: String },
     Unzip { archives: Vec<PathBuf>, dest: String, subfolder: bool, overwrite: bool, first: bool },
     ConfirmQuit,
@@ -517,7 +528,8 @@ pub struct MonkeyCommanderApp {
     /// The last action Ctrl+Z / «Отменить» can take back.
     undo: Option<Undo>,
     /// Downloaded copies of server files to open once their copy job finishes.
-    open_after: Vec<PathBuf>,
+    open_after: Vec<(PathBuf, Option<String>)>,
+    archive_edits: Vec<archive_edits::Watch>,
     /// Servers whose last tab was closed; their connection is closed once the
     /// queue no longer uses them (see `release_idle_sites`).
     idle_sites: Vec<monkey_commander_domain::remote::Site>,
@@ -764,6 +776,7 @@ impl MonkeyCommanderApp {
             toast: None,
             undo: None,
             open_after: Vec::new(),
+            archive_edits: Vec::new(),
             drive_watch: Some(monkey_commander_infra::drives::DriveWatch::start(std::time::Duration::from_millis(700), {
                 let waker = services.waker.clone();
                 move || waker.wake()
@@ -1254,7 +1267,7 @@ impl MonkeyCommanderApp {
     // ───────────────────────────── actions ─────────────────────────────
 
     fn run(&mut self, a: Action, ctx: &egui::Context) {
-        if self.ap_ref().lists_roots() && matches!(a, Action::Zip | Action::ConvertImages) {
+        if self.ap_ref().lists_roots() && matches!(a, Action::Pack(_) | Action::ConvertImages) {
             self.toast(tr!("Сначала откройте папку", "Open a folder first"), true);
             return;
         }
@@ -1284,10 +1297,12 @@ impl MonkeyCommanderApp {
                 return;
             }
         }
-        if monkey_commander_infra::archive::location(&self.ap_ref().path).is_some() && matches!(a,
+        let archive_target = matches!(a, Action::Edit | Action::EditBuiltin | Action::NewFile | Action::Move | Action::MkDir | Action::Rename | Action::Delete | Action::DeletePermanent)
+            .then(|| monkey_commander_infra::archive::update_target(&self.ap_ref().path)).flatten().map(|(archive, _, _)| archive);
+        if archive_target.is_none() && monkey_commander_infra::archive::location(&self.ap_ref().path).is_some() && matches!(a,
             Action::Rename | Action::MultiRename | Action::Move | Action::Delete | Action::DeletePermanent |
             Action::Edit | Action::EditBuiltin | Action::MkDir | Action::NewFile | Action::CreateWindows |
-            Action::ClipboardCut | Action::ClipboardCopy | Action::ClipboardPaste | Action::Zip | Action::Unzip | Action::FindFiles | Action::ConvertImages |
+            Action::ClipboardCut | Action::ClipboardCopy | Action::ClipboardPaste | Action::Pack(_) | Action::Unzip | Action::FindFiles | Action::ConvertImages |
             Action::WindowsMenu | Action::FolderWindowsMenu) {
             let path = &self.ap_ref().path;
             let ultimate_disk = monkey_commander_domain::remote::is_d64_view(path)
@@ -1563,14 +1578,14 @@ impl MonkeyCommanderApp {
                 p.editing_path = Some(remote::shown(&p.path));
                 p.focus_path_edit = true;
             }
-            Action::Rename if self.ap_ref().marked.len() > 1 => self.open_multi_rename(),
+            Action::Rename if archive_target.is_none() && self.ap_ref().marked.len() > 1 => self.open_multi_rename(),
             Action::Rename => {
                 let Some(e) = self.ap_ref().current().cloned() else { return };
                 if e.is_parent || e.is_drive {
                     return;
                 }
                 self.modal = Modal::Input {
-                    kind: InputKind::Rename(e.path.clone()),
+                    kind: if let Some(archive) = archive_target { InputKind::RenameArchive(archive, e.path.clone()) } else { InputKind::Rename(e.path.clone()) },
                     title: tr!("Переименование", "Rename").into(),
                     label: trf!("Новое имя для «{}»", "New name for “{}”", e.name),
                     text: e.name.clone(),
@@ -1591,7 +1606,7 @@ impl MonkeyCommanderApp {
                     self.place_op(PlaceOp::AddPath(path), false);
                 }
             }
-            Action::Zip => {
+            Action::Pack(format) => {
                 let sources = self.ap_ref().targets();
                 if sources.is_empty() {
                     self.toast(tr!("Ничего не выбрано", "Nothing selected"), true);
@@ -1608,7 +1623,7 @@ impl MonkeyCommanderApp {
                     self.ap_ref().title()
                 };
                 let base = if base.is_empty() { tr!("Архив", "Archive").to_string() } else { base };
-                let name = format!("{base}.zip");
+                let name = format!("{base}.{}", format.extension());
                 // this panel or, like F5, the other one — whichever was chosen last time
                 let dir = match self.output_dirs().1 {
                     Some(other) if !ctx.data(|d| d.get_temp::<bool>(zip_here_id())).unwrap_or(false) => other,
@@ -1617,8 +1632,8 @@ impl MonkeyCommanderApp {
                 let text = if dir.as_os_str().is_empty() { name } else { dir.join(name).display().to_string() };
                 let label = trf!("Будет упаковано: {}", "Will be packed: {}", items_text(sources.len() as u64));
                 self.modal = Modal::Input {
-                    kind: InputKind::Zip(sources),
-                    title: tr!("Создать ZIP-архив", "Create ZIP archive").into(),
+                    kind: InputKind::Pack(sources, format),
+                    title: trf!("Создать архив {}", "Create {} archive", format.label()),
                     label,
                     text,
                     first: true,
@@ -1626,9 +1641,9 @@ impl MonkeyCommanderApp {
                 };
             }
             Action::Unzip => {
-                let archives: Vec<PathBuf> = self.ap_ref().targets().into_iter().filter(|p| is_zip(p)).collect();
+                let archives: Vec<PathBuf> = self.ap_ref().targets().into_iter().filter(|p| extractable_archive(p) && p.is_file()).collect();
                 if archives.is_empty() {
-                    self.toast(tr!("Выберите ZIP-архив", "Select a ZIP archive"), true);
+                    self.toast(tr!("Выберите архив ZIP, 7z, RAR или tar.gz", "Select a ZIP, 7z, RAR, or tar.gz archive"), true);
                     return;
                 }
                 // like F5: unpack into the other panel
@@ -1665,7 +1680,7 @@ impl MonkeyCommanderApp {
                 }
                 let dir = a == Action::MkDir;
                 self.modal = Modal::Input {
-                    kind: if dir { InputKind::MkDir } else { InputKind::NewFile },
+                    kind: if archive_target.is_some() && !dir { InputKind::NewArchiveFile(self.ap_ref().path.clone()) } else if archive_target.is_some() { InputKind::MkDirArchive(self.ap_ref().path.clone()) } else if dir { InputKind::MkDir } else { InputKind::NewFile },
                     title: if dir { tr!("Новая папка", "New folder") } else { tr!("Новый файл", "New file") }.into(),
                     label: trf!("Создать в {}", "Create in {}", remote::shown(&self.ap_ref().path)),
                     text: if dir { tr!("Новая папка", "New folder") } else { tr!("Новый файл.txt", "New file.txt") }.into(),
@@ -1673,6 +1688,7 @@ impl MonkeyCommanderApp {
                     error: None,
                 };
             }
+            Action::CalculateSha256(path) => self.modal = Modal::Checksum(checksum::Calculator::new(path, ctx.clone())),
             Action::View => {
                 let Some(e) = self.ap_ref().current().cloned() else { return };
                 if e.is_dir {
@@ -1687,6 +1703,8 @@ impl MonkeyCommanderApp {
                     self.toast(tr!("Папку нельзя редактировать", "A folder cannot be edited"), true);
                 } else if a == Action::EditBuiltin {
                     self.modal = load_editor(e.path);
+                } else if archive_target.is_some() {
+                    self.open_working_copy(e.path, &e.name, Some(self.settings.editor.clone()));
                 } else if let Err(err) = fsops::open_in_editor(&self.settings.editor, &e.path) {
                     self.toast(trf!("Не удалось запустить редактор: {err}. Встроенный — Shift+F4", "Failed to start the editor: {err}. Built-in one — Shift+F4"), true);
                 }
@@ -1698,8 +1716,19 @@ impl MonkeyCommanderApp {
                     return;
                 }
                 let mut other = self.other_path();
+                if let Some(archive) = archive_target {
+                    let text = other.strip_prefix(&archive).ok()
+                        .filter(|_| other != self.ap_ref().path)
+                        .map(|p| format!("/{}", p.to_string_lossy().replace('\\', "/"))).unwrap_or_default();
+                    self.modal = Modal::Input {
+                        title: trf!("Переместить в архиве «{}»", "Move within “{}”", archive.file_name().unwrap_or_default().to_string_lossy()),
+                        label: tr!("Папка от корня архива (например /Docs или / для корня)", "Destination from archive root (for example /Docs or / for the root)").into(),
+                        kind: InputKind::MoveInArchive(archive, sources), text, first: true, error: None,
+                    };
+                    return;
+                }
                 let disk_image = (a == Action::Copy && d64_import_target(&other, true)).then(|| other.clone());
-                if disk_image.is_none() && monkey_commander_infra::archive::location(&other).is_some() { other.clear(); }
+                if disk_image.is_none() && !(a == Action::Copy && monkey_commander_infra::archive::update_target(&other).is_some()) && monkey_commander_infra::archive::location(&other).is_some() { other.clear(); }
                 let dest = remote::shown(&other);
                 self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, disk_image, overwrite: false, first: true };
             }
@@ -1748,8 +1777,8 @@ impl MonkeyCommanderApp {
                     return;
                 }
                 // a server has no Recycle Bin
-                let permanent = a == Action::DeletePermanent || !fsops::HAS_RECYCLE_BIN || sources.iter().any(|s| is_remote(s));
-                self.modal = Modal::ConfirmDelete { sources, permanent };
+                let permanent = archive_target.is_some() || a == Action::DeletePermanent || !fsops::HAS_RECYCLE_BIN || sources.iter().any(|s| is_remote(s));
+                self.modal = Modal::ConfirmDelete { sources, permanent, archive: archive_target };
             }
         }
     }
@@ -1759,7 +1788,9 @@ impl MonkeyCommanderApp {
         if let Some(folder) = browsable_path(&e) {
             let r = self.ap().navigate(folder);
             self.report(r);
-        } else if monkey_commander_infra::archive::is_member(&e.path) {
+        } else if monkey_commander_domain::remote::is_d64_view(&e.path)
+            || monkey_commander_infra::archive::is_d64_member(&e.path)
+            || (!cfg!(windows) && monkey_commander_infra::archive::is_member(&e.path)) {
             self.modal = load_viewer(e.path);
         } else {
             self.open_associated(e.path, &e.name);
@@ -1778,19 +1809,23 @@ impl MonkeyCommanderApp {
 
     fn open_associated(&mut self, path: PathBuf, name: &str) {
         if is_remote(&path) || monkey_commander_infra::archive::is_member(&path) {
-            match xfer::prepare_open_copy(&std::env::temp_dir(), name) {
-                Ok(dest) => {
-                    self.open_after.push(dest.clone());
-                    self.enqueue(OpSpec::Copy { sources: vec![path], dest, overwrite: true });
-                }
-                Err(err) => self.toast(err.to_string(), true),
-            }
+            self.open_working_copy(path, name, None);
         } else if let Err(err) = fsops::open_external(&path) {
             self.toast(trf!("Не удалось открыть «{}»: {}", "Failed to open “{}”: {}", name, err), true);
         } else {
             let feedback = OpenFeedback { path, started: self.ctx.input(|i| i.time) };
             self.ctx.data_mut(|d| d.insert_temp(open_feedback_id(), feedback));
             self.ctx.request_repaint();
+        }
+    }
+
+    fn open_working_copy(&mut self, path: PathBuf, name: &str, editor: Option<String>) {
+        match xfer::prepare_open_copy(&std::env::temp_dir(), name) {
+            Ok(dest) => {
+                self.open_after.push((dest.clone(), editor));
+                self.enqueue(OpSpec::Copy { sources: vec![path], dest, overwrite: true });
+            }
+            Err(err) => self.toast(err.to_string(), true),
         }
     }
 
@@ -1803,14 +1838,15 @@ impl MonkeyCommanderApp {
         let select;
         match kind {
             InputKind::Selection(select) => return self.ap().mark_mask(name, *select),
-            InputKind::Zip(sources) => {
+            InputKind::Pack(sources, format) => {
                 let mut target = PathBuf::from(name);
                 if target.is_relative() {
                     target = dir.join(target);
                 }
-                if target.extension().map_or(true, |e| !e.eq_ignore_ascii_case("zip")) {
+                let suffix = format!(".{}", format.extension());
+                if !name.to_ascii_lowercase().ends_with(&suffix) {
                     let mut s = target.into_os_string();
-                    s.push(".zip");
+                    s.push(&suffix);
                     target = PathBuf::from(s);
                 }
                 if target.exists() {
@@ -1819,7 +1855,13 @@ impl MonkeyCommanderApp {
                 if target.parent().is_some_and(|p| !p.is_dir()) {
                     return Err(tr!("Папка назначения не существует", "Destination folder does not exist").into());
                 }
-                self.enqueue(OpSpec::Zip { sources: sources.clone(), dest: target });
+                self.enqueue(OpSpec::Pack { format: *format, sources: sources.clone(), dest: target });
+                return Ok(());
+            }
+            InputKind::RenameArchive(archive, source) => {
+                if monkey_commander_domain::rename::validate_name(name).is_some() { return Err(tr!("Недопустимое имя", "Invalid archive member name").into()); }
+                if source.file_name().is_some_and(|s| s == name) { return Ok(()); }
+                self.enqueue(OpSpec::RenameArchiveMember { archive: archive.clone(), source: source.clone(), name: name.to_owned() });
                 return Ok(());
             }
             InputKind::Rename(old) => {
@@ -1844,6 +1886,28 @@ impl MonkeyCommanderApp {
                 }
                 fs::rename(old, &new).map_err(|e| e.to_string())?;
                 select = name.to_string();
+            }
+            InputKind::MoveInArchive(archive, sources) => {
+                let folder = name.replace('\\', "/");
+                let mut dest = archive.clone();
+                for part in folder.split('/').filter(|s| !s.is_empty()) {
+                    if monkey_commander_domain::rename::validate_name(part).is_some() {
+                        return Err(tr!("Недопустимый путь в архиве", "Invalid folder path within the archive").into());
+                    }
+                    dest.push(part);
+                }
+                self.enqueue(OpSpec::MoveArchiveMembers { archive: archive.clone(), sources: sources.clone(), dest });
+                return Ok(());
+            }
+            InputKind::NewArchiveFile(parent) => {
+                if monkey_commander_domain::rename::validate_name(name).is_some() { return Err(tr!("Недопустимое имя файла", "Invalid file name").into()); }
+                self.enqueue(OpSpec::CreateArchiveFile { parent: parent.clone(), name: name.to_owned() });
+                return Ok(());
+            }
+            InputKind::MkDirArchive(parent) => {
+                if monkey_commander_domain::rename::validate_name(name).is_some() { return Err(tr!("Недопустимое имя папки", "Invalid folder name").into()); }
+                self.enqueue(OpSpec::CreateArchiveFolder { parent: parent.clone(), name: name.to_owned() });
+                return Ok(());
             }
             InputKind::MkDir if is_remote(&dir) => {
                 let mut p = dir.clone();
@@ -1921,18 +1985,28 @@ impl MonkeyCommanderApp {
         }
         for f in &finished {
             let OpSpec::Copy { sources, dest, .. } = &f.spec else { continue };
-            let Some(i) = self.open_after.iter().position(|p| p == dest) else { continue };
-            self.open_after.remove(i);
+            let Some(i) = self.open_after.iter().position(|(path, _)| path == dest) else { continue };
+            let (_, editor) = self.open_after.remove(i);
             if f.result.is_err() {
                 if let Some(empty_dir) = dest.parent() { let _ = fs::remove_dir(empty_dir); }
                 continue;
             }
-            if let [source] = sources.as_slice()
-                && let Err(err) = xfer::open_downloaded(source, dest) {
-                self.toast(err.to_string(), true);
+            if let [source] = sources.as_slice() {
+                let watchable = monkey_commander_infra::archive::update_target(source).is_some_and(|(_, path, _)| !path.as_os_str().is_empty());
+                if watchable {
+                    self.archive_edits.push(archive_edits::Watch::open(source.clone(), dest.clone(), ctx.clone(), editor));
+                } else if editor.is_some() {
+                    self.toast(tr!("Архив недоступен", "Archive is no longer available for editing"), true);
+                } else if let Err(err) = xfer::open_downloaded(source, dest) { self.toast(err.to_string(), true); }
             }
         }
         for f in finished {
+            if let OpSpec::SaveArchiveEdit { copy, edited, .. } = &f.spec {
+                if let Some(watch) = self.archive_edits.iter_mut().find(|watch| &watch.copy == copy) {
+                    watch.saving = false;
+                    if f.result.is_ok() { watch.original = edited.clone(); }
+                }
+            }
             let error = f.result.is_err() && !f.cancelled;
             let text = if f.cancelled { tr!("Операция отменена", "Operation cancelled").to_string() } else { f.result.unwrap_or_else(|e| e) };
             // even a failed or cancelled recycle may have moved some items already
@@ -2946,10 +3020,11 @@ impl MonkeyCommanderApp {
                 let mut cancel = esc;
                 let (glyph, color) = match kind {
                     InputKind::Selection(_) => (Glyph::Check, BLUE()),
-                    InputKind::Zip(_) => (Glyph::Archive, ORANGE),
-                    InputKind::Rename(_) => (Glyph::Pencil, BLUE()),
-                    InputKind::MkDir => (Glyph::FolderPlus, GREEN),
-                    InputKind::NewFile => (Glyph::Plus, BLUE()),
+                    InputKind::Pack(..) => (Glyph::Archive, ORANGE),
+                    InputKind::Rename(_) | InputKind::RenameArchive(..) => (Glyph::Pencil, BLUE()),
+                    InputKind::MkDir | InputKind::MkDirArchive(_) => (Glyph::FolderPlus, GREEN),
+                    InputKind::MoveInArchive(..) => (Glyph::ArrowRight, GREEN),
+                    InputKind::NewFile | InputKind::NewArchiveFile(_) => (Glyph::Plus, BLUE()),
                 };
                 dialog(ctx, "input", 440.0, |ui| {
                     dialog_header(ui, glyph, color, title, Some(label));
@@ -2964,10 +3039,14 @@ impl MonkeyCommanderApp {
                         let n = text.chars().count();
                         // a ZIP path may start with the destination folder: select just the file name
                         let start = match kind {
-                            InputKind::Zip(_) => text.rfind(['\\', '/']).map_or(0, |i| text[..=i].chars().count()),
+                            InputKind::Pack(..) => text.rfind(['\\', '/']).map_or(0, |i| text[..=i].chars().count()),
                             _ => 0,
                         };
-                        let end = match (matches!(kind, InputKind::Rename(_) | InputKind::Zip(_)), text.rfind('.')) {
+                        let suffix_at = match kind {
+                            InputKind::Pack(_, format) => text.len().checked_sub(format.extension().len() + 1),
+                            _ => text.rfind('.'),
+                        };
+                        let end = match (matches!(kind, InputKind::Rename(_) | InputKind::RenameArchive(..) | InputKind::Pack(..)), suffix_at) {
                             (true, Some(dot)) if dot > 0 && text[..dot].chars().count() > start => text[..dot].chars().count(),
                             _ => n,
                         };
@@ -2980,7 +3059,7 @@ impl MonkeyCommanderApp {
                     if out.response.lost_focus() && enter {
                         submit = true;
                     }
-                    if matches!(kind, InputKind::Zip(_)) {
+                    if matches!(kind, InputKind::Pack(..)) {
                         let (here, other) = self.output_dirs();
                         ui.add_space(10.0);
                         if let Some(dir) = panel_choice(ui, text, &here, other.as_deref()) {
@@ -3073,6 +3152,9 @@ impl MonkeyCommanderApp {
                     } else if importing_files && monkey_commander_domain::remote::d64_view(&d).is_some() && d != self.other_path() {
                         self.toast(tr!("Откройте образ или папку D64 в другой панели и нажмите F5.", "Open the D64 image or folder in the opposite pane, then press F5."), true);
                         true
+                    } else if !*mv && !import && monkey_commander_infra::archive::update_target(&d).is_some() {
+                        self.enqueue(OpSpec::UpdateArchive { sources: std::mem::take(sources), dest: d, overwrite: *overwrite });
+                        false
                     } else if !import && (monkey_commander_domain::remote::is_d64_view(&d) || monkey_commander_infra::archive::location(&d).is_some()) {
                         self.toast(tr!("Выберите папку назначения вне образа диска или архива", "Choose a destination outside the disk image or archive."), true);
                         true
@@ -3092,13 +3174,32 @@ impl MonkeyCommanderApp {
                     !cancel
                 }
             }
-            Modal::ConfirmDelete { sources, permanent } => {
+            Modal::SaveArchiveEdit { member, copy, edited, original } => {
+                let mut save = false;
+                let mut skip = esc;
+                dialog(ctx, "save-archive-edit", 500.0, |ui| {
+                    dialog_header(ui, Glyph::Archive, BLUE(), tr!("Сохранить изменения в архиве?", "Save changes back to the archive?"), None);
+                    ui.label(member.display().to_string());
+                    buttons_row(ui, |ui| {
+                        save = btn(ui, tr!("Сохранить в архив", "Save to archive"), BLUE(), Color32::WHITE).clicked();
+                        skip |= btn(ui, tr!("Пропустить", "Skip this edit"), INPUT_BG(), TEXT()).clicked();
+                    });
+                });
+                if save {
+                    if let Some(w) = self.archive_edits.iter_mut().find(|w| w.copy == *copy) { w.saving = true; }
+                    self.enqueue(OpSpec::SaveArchiveEdit { member: member.clone(), copy: copy.clone(), edited: edited.clone(), original: original.clone() });
+                }
+                !save && !skip
+            }
+            Modal::ConfirmDelete { sources, permanent, archive } => {
                 let mut submit = enter;
                 let mut cancel = esc;
                 let permanent = *permanent;
                 dialog(ctx, "delete", 440.0, |ui| {
                     let n = items_text(sources.len() as u64);
-                    let (title, sub) = if permanent {
+                    let (title, sub) = if let Some(path) = archive.as_ref() {
+                        (tr!("Удалить из архива", "Delete from archive"), trf!("Удалить {n} из «{}»?", "Permanently delete {n} from “{}”?", path.file_name().unwrap_or_default().to_string_lossy()))
+                    } else if permanent {
                         (tr!("Удалить навсегда", "Delete permanently"), trf!("{n} будет удалено без возможности восстановления", "{n} will be deleted permanently"))
                     } else {
                         (tr!("Удалить в корзину", "Move to Recycle Bin"), trf!("{n} будет перемещено в корзину Windows", "{n} will be moved to the Windows Recycle Bin"))
@@ -3112,7 +3213,9 @@ impl MonkeyCommanderApp {
                         ui.label(RichText::new(trf!("…и ещё {}", "…and {} more", sources.len() - 6)).color(MUTED()));
                     }
                     ui.add_space(6.0);
-                    let note = if permanent {
+                    let note = if archive.is_some() {
+                        tr!("Папки будут удалены со всем содержимым.", "Selected folders and all their contents will be deleted.")
+                    } else if permanent {
                         tr!("Это действие нельзя отменить.", "This action cannot be undone.")
                     } else {
                         tr!("Файлы можно будет восстановить из корзины. Shift+Del — удалить навсегда.", "Files can be restored from the Recycle Bin. Shift+Del — delete permanently.")
@@ -3131,14 +3234,36 @@ impl MonkeyCommanderApp {
                 if submit && !cancel {
                     let sources = std::mem::take(sources);
                     self.undo = None;
-                    self.enqueue(if permanent { OpSpec::Delete { sources } } else { OpSpec::Recycle { sources } });
+                    self.enqueue(if let Some(archive) = archive.take() { OpSpec::DeleteArchiveMembers { archive, sources } } else if permanent { OpSpec::Delete { sources } } else { OpSpec::Recycle { sources } });
                     false
                 } else {
                     !cancel
                 }
             }
+            Modal::Checksum(calculator) => calculator.show(ctx, esc),
             Modal::Preview(viewer) => viewer.show(ctx, esc),
-            Modal::Editor { path, text, original, confirm_close } => {
+            Modal::SavingArchiveText { job, path, text, original, close } => {
+                job.poll();
+                if let Some(result) = job.finished.take() {
+                    let saved = result.is_ok();
+                    match result {
+                        Ok(message) => { self.toast(message, false); self.reload_all(); }
+                        Err(message) => self.toast(message, true),
+                    }
+                    if !saved || !*close {
+                        self.modal = Modal::Editor { path: path.clone(), original: if saved { text.clone() } else { std::mem::take(original) },
+                            text: std::mem::take(text), confirm_close: false, archived: true };
+                    }
+                    false
+                } else {
+                    dialog(ctx, "archive-text-save", 440.0, |ui| {
+                        ui.spinner();
+                        ui.label(tr!("Сохранение в архив…", "Saving to archive…"));
+                    });
+                    true
+                }
+            }
+            Modal::Editor { path, text, original, confirm_close, archived } => {
                 let dirty = text != original;
                 let mut save = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S) || i.consume_key(Modifiers::NONE, Key::F2));
                 let mut close = esc || ctx.input(|i| i.key_pressed(Key::F10));
@@ -3186,7 +3311,17 @@ impl MonkeyCommanderApp {
                     });
                 });
                 let mut keep = true;
-                if save {
+                if save && *archived && text != original {
+                    let member = path.clone();
+                    let before = original.clone();
+                    let after = text.clone();
+                    let job = monkey_commander_core::job::Job::spawn(name.clone(), true, waker(ctx), move |rep| {
+                        monkey_commander_infra::archive::save_text(&member, &before, &after, rep).map_err(|e| e.to_string())
+                    });
+                    self.modal = Modal::SavingArchiveText { job, path: path.clone(), original: std::mem::take(original),
+                        text: std::mem::take(text), close: discard || close };
+                    keep = false;
+                } else if save && !*archived {
                     match monkey_commander_infra::xfer::write_all(&*path, text.as_bytes()) {
                         Ok(()) => {
                             *original = text.clone();
@@ -3504,6 +3639,7 @@ impl eframe::App for MonkeyCommanderApp {
         #[cfg(windows)]
         self.poll_update(ctx);
         self.poll_queue(ctx);
+        self.poll_archive_edits();
         self.poll_drives();
         let opening = ctx.data(|d| d.get_temp::<OpenFeedback>(open_feedback_id()));
         if let Some(opening) = opening {
@@ -4592,7 +4728,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                         let cell = Rect::from_min_size(pos2(x, strip.top()), vec2(panel.grid_cell_width, row_height));
                         let rect = if grid { cell.shrink(3.0) } else { cell };
                         let resp = ui.interact(rect, Id::unique(("file-cell", idx, i)), Sense::click_and_drag());
-                        if e.is_dir && !is_smb_server(&e.path) {
+                        if (e.is_dir && !is_smb_server(&e.path)) || (!e.is_dir && drag::archive_row(&e.path, &panel.path)) {
                             out.zone.rows.push((rect.intersect(rows_r).intersect(ui.clip_rect()), e.path.clone()));
                         }
                         let pr = ui.painter();
@@ -4786,7 +4922,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                                 (tr!("Вставить\tCtrl+V", "Paste\tCtrl+V"), Glyph::Clipboard, Action::ClipboardPaste),
                                 (tr!("Копировать в другую панель\tF5", "Copy to other pane\tF5"), Glyph::Copy, Action::Copy),
                                 (tr!("Переместить в другую панель\tF6", "Move to other pane\tF6"), Glyph::ArrowRight, Action::Move),
-                                (tr!("Добавить в ZIP-архив…\tAlt+F5", "Add to ZIP archive…\tAlt+F5"), Glyph::Archive, Action::Zip),
+                                (tr!("Добавить в ZIP-архив…\tAlt+F5", "Add to ZIP archive…\tAlt+F5"), Glyph::Archive, Action::Pack(ArchiveFormat::Zip)),
                                 (tr!("Конвертировать изображения…\tCtrl+Shift+E", "Convert images…\tCtrl+Shift+E"), Glyph::Image, Action::ConvertImages),
                                 (fav, Glyph::Star, Action::AddFavorite),
                                 (tr!("Удалить в корзину\tDel", "Move to Recycle Bin\tDel"), Glyph::Trash, Action::Delete),
@@ -4796,12 +4932,15 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                                 (tr!("Отметить / снять\tSpace", "Mark / unmark\tSpace"), Glyph::Check, Action::Mark),
                                 (tr!("Отметить всё\tCtrl+A", "Mark all\tCtrl+A"), Glyph::Check, Action::MarkAll),
                             ];
+                            if !e.is_dir && !e.is_parent && !e.is_drive {
+                                items.insert(2, (tr!("Рассчитать хеш SHA-256", "Calculate SHA-256 HASH"), Glyph::Code, Action::CalculateSha256(e.path.clone())));
+                            }
                             // the listing already knows the type: no disk access while the menu is open
                             if cfg!(windows) && !panel.is_pc() {
                                 let index = items.iter().position(|(_, _, a)| *a == Action::NewFile).unwrap() + 1;
                                 items.insert(index, (tr!("Создать\t›", "New\t›"), Glyph::Plus, Action::CreateWindows));
                             }
-                            if !e.is_dir && e.ext == "zip" {
+                            if !e.is_dir && extractable_archive(&e.path) {
                                 items.insert(10, (tr!("Распаковать…\tAlt+F6", "Extract…\tAlt+F6"), Glyph::Unpack, Action::Unzip));
                             }
                             if e.is_dir && !e.is_parent && !e.is_drive {
@@ -4824,9 +4963,24 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                             // a long menu in a small window scrolls instead of being cut off
                             menu_scroll(ui, |ui| for (label, g, a) in items {
                                 let after_open = a == Action::Open && !browsing_shares;
-                                if matches!(a, Action::Zip | Action::Delete | Action::MkDir | Action::Mark | Action::WindowsMenu)
+                                if matches!(a, Action::Pack(_) | Action::Delete | Action::MkDir | Action::Mark | Action::WindowsMenu)
                                     || (a == Action::Properties && !cfg!(windows)) {
                                     menu_sep(ui);
+                                }
+                                if matches!(a, Action::Pack(_)) {
+                                    let row = ui.menu_button(tr!("Создать архив", "Create archive"), |ui| {
+                                        menu_style(ui, 170.0);
+                                        ui.set_width(170.0);
+                                        for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZip, ArchiveFormat::TarGz] {
+                                            if menu_item_icon(ui, Some(Glyph::Archive), format.label(), "", true, false).clicked() {
+                                                out.actions.push(Action::Pack(format));
+                                                ui.close_kind(egui::UiKind::Menu);
+                                            }
+                                        }
+                                    }).response;
+                                    let center = pos2(row.rect.left() + MENU_ICON_X + 8.0, row.rect.center().y);
+                                    icons::glyph(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), Glyph::Archive, ui.style().interact(&row).fg_stroke.color);
+                                    continue;
                                 }
                                 let (name, key) = label.split_once('\t').unwrap_or((label, ""));
                                 let key = hotkeys::menu_key(&a, key);
@@ -5471,8 +5625,8 @@ enum QueueOp {
     Down(u64),
 }
 
-fn is_zip(p: &std::path::Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) && p.is_file()
+fn extractable_archive(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) || monkey_commander_infra::archive::is_extended_archive(p)
 }
 
 /// The entry type distinguishes a real FTP folder named `games.d64` from an image.
@@ -5483,7 +5637,8 @@ fn browsable_path(entry: &monkey_commander_domain::Entry) -> Option<PathBuf> {
     match entry.ext.as_str() {
         "d64" if is_remote(&entry.path) => monkey_commander_domain::remote::d64_view(&entry.path),
         "d64" => Some(entry.path.clone()),
-        "zip" if is_zip(&entry.path) => Some(entry.path.clone()),
+
+        _ if extractable_archive(&entry.path) && entry.path.is_file() => Some(entry.path.clone()),
         _ => None,
     }
 }
@@ -5587,7 +5742,12 @@ fn a_missing_d64_keeps_import_intent_but_a_directory_remains_a_copy_target() {
 }
 
 fn file_stem_of(p: &std::path::Path) -> String {
-    p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| tr!("Архив", "Archive").into())
+    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+    let name = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gz")) {
+        stem.get(..stem.len().saturating_sub(4)).unwrap_or("")
+    } else { &stem };
+    if monkey_commander_domain::rename::validate_name(name).is_none() { name.to_owned() }
+    else { tr!("Архив", "Archive").into() }
 }
 
 fn kind_look(k: OpKind) -> (Glyph, Color32) {
@@ -5909,7 +6069,14 @@ fn load_viewer(path: PathBuf) -> Modal {
 fn load_editor(path: PathBuf) -> Modal {
     const LIMIT: u64 = 4 * 1024 * 1024;
     let too_big = || Modal::Message { title: tr!("Файл слишком большой", "File is too large").into(), text: tr!("Встроенный редактор открывает файлы до 4 МБ.", "The built-in editor opens files up to 4 MB.").into() };
-    let read = if is_remote(&path) {
+    let archived = monkey_commander_infra::archive::update_target(&path).is_some_and(|(_, member, _)| !member.as_os_str().is_empty());
+    let read = if archived {
+        match monkey_commander_infra::archive::read(&path, LIMIT as usize + 1, true, &Default::default()) {
+            Ok((data, total)) if total <= LIMIT && data.len() as u64 == total => Ok(data),
+            Ok(_) => return too_big(),
+            Err(err) => Err(err),
+        }
+    } else if is_remote(&path) {
         match monkey_commander_infra::xfer::read_limited(&path, LIMIT as usize + 1) {
             Ok((_, total)) if total > LIMIT => return too_big(),
             r => r.map(|(data, _)| data),
@@ -5926,7 +6093,7 @@ fn load_editor(path: PathBuf) -> Modal {
                 return Modal::Message { title: tr!("Двоичный файл", "Binary file").into(), text: tr!("Это не текстовый файл — откройте его на просмотр (F3).", "This is not a text file — open it for viewing (F3).").into() };
             }
             match String::from_utf8(bytes) {
-                Ok(text) => Modal::Editor { path, original: text.clone(), text, confirm_close: false },
+                Ok(text) => Modal::Editor { path, original: text.clone(), text, confirm_close: false, archived },
                 Err(_) => Modal::Message {
                     title: tr!("Неподдерживаемая кодировка", "Unsupported encoding").into(),
                     text: tr!("Редактировать можно только текст в UTF-8; для просмотра нажмите F3.", "Only UTF-8 text can be edited; press F3 to view.").into(),

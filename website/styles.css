@@ -356,6 +356,10 @@ h2 span {
   background: linear-gradient(90deg,transparent 44%,currentColor 45% 55%,transparent 56%);
 }
 
+.archive-icon {
+  background: repeating-linear-gradient(to bottom, currentColor 0 2px, transparent 2px 4px) center / 3px 100% no-repeat;
+}
+
 .disk-icon {
   height: 20px;
   width: 20px;

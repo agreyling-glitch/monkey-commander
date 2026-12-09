@@ -35,6 +35,18 @@ pub(super) struct Target {
     ok: bool,
 }
 
+pub(super) fn archive_row(path: &Path, pane: &Path) -> bool {
+    let ext = path.extension().unwrap_or_default();
+    (ext.eq_ignore_ascii_case("zip") || ext.eq_ignore_ascii_case("7z") || ext.eq_ignore_ascii_case("gz") || ext.eq_ignore_ascii_case("tgz"))
+        && !is_remote(pane) && monkey_commander_infra::archive::update_target(path).is_some_and(|(_, member, _)| member.as_os_str().is_empty())
+}
+
+fn accepts(sources: &[PathBuf], dest: &Path) -> bool {
+    dnd::can_drop(sources, dest) && (monkey_commander_infra::archive::location(dest).is_none() ||
+        (monkey_commander_infra::archive::update_target(dest).is_some() &&
+         sources.iter().all(|p| !is_remote(p) && !monkey_commander_infra::archive::is_member(p))))
+}
+
 fn name_of(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
 }
@@ -60,16 +72,20 @@ impl MonkeyCommanderApp {
             }
             // a folder row — except one of the dragged folders, which falls through to the pane
             if let Some((r, p)) = z.rows.iter().find(|(r, p)| r.contains(pos) && !sources.contains(p)) {
-                return Some(Target { side, dest: p.clone(), highlight: *r, ok: monkey_commander_infra::archive::location(p).is_none() && dnd::can_drop(sources, p) });
+                return Some(Target { side, dest: p.clone(), highlight: *r, ok: accepts(sources, p) });
             }
             let dest = z.folder.clone().unwrap_or_default();
-            let ok = monkey_commander_infra::archive::location(&dest).is_none() && dnd::can_drop(sources, &dest);
+            let ok = accepts(sources, &dest);
             return Some(Target { side, dest, highlight: z.area, ok });
         }
         None
     }
 
     fn drop_files(&mut self, sources: Vec<PathBuf>, dest: PathBuf, ctrl: bool, shift: bool) {
+        if monkey_commander_infra::archive::update_target(&dest).is_some() {
+            self.enqueue(OpSpec::UpdateArchive { sources, dest, overwrite: false });
+            return;
+        }
         let mv = !sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)) && dnd::is_move(ctrl, shift);
         let overwrite = false;
         self.enqueue(if mv { OpSpec::Move { sources, dest, overwrite } } else { OpSpec::Copy { sources, dest, overwrite } });
@@ -106,7 +122,7 @@ impl MonkeyCommanderApp {
             }
             if let Some(pos) = pos {
                 let t = self.drop_target(pos, &d.sources);
-                let mv = t.as_ref().map(|_| !d.sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)) && dnd::is_move(mods.command, mods.shift));
+                let mv = t.as_ref().map(|t| monkey_commander_infra::archive::update_target(&t.dest).is_none() && !d.sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)) && dnd::is_move(mods.command, mods.shift));
                 ctx.set_cursor_icon(match (&t, mv) {
                     (Some(t), Some(true)) if t.ok => CursorIcon::Move,
                     (Some(t), Some(false)) if t.ok => CursorIcon::Copy,
@@ -159,7 +175,7 @@ impl MonkeyCommanderApp {
             }
         } else if self.idle() {
             let t = self.drop_target(pos, &hovered);
-            let mv = t.as_ref().map(|_| dnd::is_move(ctrl, shift));
+            let mv = t.as_ref().map(|t| monkey_commander_infra::archive::update_target(&t.dest).is_none() && dnd::is_move(ctrl, shift));
             paint(ctx, pos, &hovered, t.as_ref(), mv);
             // keys and cursor are polled: keep the hint up to date
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
@@ -204,4 +220,23 @@ fn paint(ctx: &egui::Context, pos: Pos2, sources: &[PathBuf], target: Option<&Ta
     let y2 = r.top() + 8.0 + g1.size().y + 4.0;
     p.galley(r.min + vec2(12.0, 8.0), g1, TEXT());
     p.galley(pos2(r.left() + 12.0, y2), g2, MUTED());
+}
+
+#[cfg(test)]
+mod archive_drop_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_local_drops_on_archive_rows_and_open_subfolders() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/infra/tests/fixtures/archive");
+        let files = [fixtures.join("one.txt"), fixtures.join("two.txt")];
+        for name in ["sample.7z", "sample.tar.gz"] {
+            let archive = fixtures.join(name);
+            assert!(archive_row(&archive, &fixtures));
+            assert!(accepts(&files, &archive));
+            assert!(accepts(&files, &archive.join("docs")));
+            assert!(!accepts(std::slice::from_ref(&archive), &archive));
+        }
+        assert!(!accepts(&files, &fixtures.join("sample.rar")));
+    }
 }

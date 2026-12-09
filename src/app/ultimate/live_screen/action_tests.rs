@@ -443,7 +443,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) => unreachable!(),
+                PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) | PaneCommand::Joystick(_) => unreachable!(),
             }
         }
     }

@@ -196,6 +196,12 @@ pub struct UltimateClient {
     sid_loaded: AtomicBool,
 }
 
+#[derive(Deserialize)]
+pub struct JoystickSetting {
+    pub current: String,
+    pub values: Vec<String>,
+}
+
 impl UltimateClient {
     pub fn new(host: &str, http_port: u16, password: &str) -> Result<Self, String> {
         if http_port == 0 {
@@ -279,6 +285,23 @@ impl UltimateClient {
             .and_then(serde_json::Value::as_str)
             .ok_or("The Ultimate did not report the configured cartridge setting.")?;
         Ok((!current.is_empty()).then(|| current.to_owned()))
+    }
+
+    const JOYSTICK_SETTING: &'static str = "configs/U64%20Specific%20Settings/Joystick%20Swapper";
+
+    pub const JOYSTICK_MODES: [&'static str; 4] = ["Normal", "Swapped", "WASD Port 1", "WASD Port 2"];
+
+    pub fn joystick_mode(&self) -> Result<JoystickSetting, String> {
+        let config: serde_json::Value = self.get(Self::JOYSTICK_SETTING)?;
+        let setting: JoystickSetting = serde_json::from_value(config["U64 Specific Settings"]["Joystick Swapper"].clone())
+            .map_err(|_| "Joystick port settings are unavailable.".to_owned())?;
+        Ok(setting)
+    }
+
+    pub fn set_joystick_mode(&self, mode: &str) -> Result<(), String> {
+        if !Self::JOYSTICK_MODES.contains(&mode) { return Err("Unknown joystick mode.".into()); }
+        let value = mode.replace(' ', "%20");
+        self.put_machine_or_drive_command(&format!("{}?value={value}", Self::JOYSTICK_SETTING), false).map(|_| ())
     }
 
     pub fn drives(&self) -> Result<Vec<DriveStatus>, String> {

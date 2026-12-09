@@ -136,6 +136,7 @@ pub enum Glyph {
     Book,
     Archive,
     Game,
+    Joystick,
     Scissors,
     Clipboard,
     Check,
@@ -488,6 +489,12 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
             p.rect_stroke(Rect::from_min_max(at(0.1, 0.16), at(0.9, 0.36)), 2.0, s, eframe::egui::StrokeKind::Middle);
             p.add(Shape::line(vec![at(0.16, 0.36), at(0.16, 0.86), at(0.84, 0.86), at(0.84, 0.36)], s));
             p.line_segment([at(0.4, 0.52), at(0.6, 0.52)], s);
+        }
+        Glyph::Joystick => {
+            p.circle_filled(at(0.62, 0.22), w * 0.14, c);
+            p.line_segment([at(0.58, 0.32), at(0.46, 0.67)], s);
+            p.rect_stroke(Rect::from_min_max(at(0.09, 0.67), at(0.91, 0.88)), 2.0, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([at(0.18, 0.59), at(0.30, 0.59)], s);
         }
         Glyph::Game => {
             p.rect_stroke(Rect::from_min_max(at(0.08, 0.28), at(0.92, 0.74)), w * 0.2, s, eframe::egui::StrokeKind::Middle);

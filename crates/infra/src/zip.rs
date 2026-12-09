@@ -41,7 +41,11 @@ fn dos_time(t: Option<SystemTime>) -> (u16, u16) {
 
 impl ZipWriter {
     pub fn create(path: &std::path::Path) -> io::Result<Self> {
-        Ok(ZipWriter { out: BufWriter::new(File::create(path)?), entries: Vec::new() })
+        Ok(Self::from_file(File::create(path)?))
+    }
+
+    pub(crate) fn from_file(file: File) -> Self {
+        Self { out: BufWriter::new(file), entries: Vec::new() }
     }
 
     fn pos(&mut self) -> io::Result<u64> {
@@ -217,24 +221,28 @@ pub struct ReadEntry {
     date: u16,
 }
 
+pub(crate) fn safe_member_path(name: &str) -> Option<std::path::PathBuf> {
+    if name.starts_with(['/', '\\']) { return None; }
+    let mut out = std::path::PathBuf::new();
+    for part in name.split(['/', '\\']) {
+        match part {
+            "" | "." => continue,
+            p if monkey_commander_domain::rename::validate_name(p).is_some() => return None,
+            p => out.push(p),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
 impl ReadEntry {
     /// Relative path to extract to, or `None` when the name is unsafe
     /// (absolute, a drive prefix or `..` that would escape the destination).
     pub fn safe_path(&self) -> Option<std::path::PathBuf> {
-        if self.name.starts_with(['/', '\\']) { return None; }
-        let mut out = std::path::PathBuf::new();
-        for part in self.name.split(['/', '\\']) {
-            match part {
-                "" | "." => continue,
-                p if monkey_commander_domain::rename::validate_name(p).is_some() => return None,
-                p => out.push(p),
-            }
-        }
-        if out.as_os_str().is_empty() {
-            None
-        } else {
-            Some(out)
-        }
+        safe_member_path(&self.name)
     }
 
     pub fn modified(&self) -> Option<SystemTime> {

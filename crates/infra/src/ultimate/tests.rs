@@ -554,6 +554,18 @@ fn peripherals_read_retail_and_legacy_reports_without_losing_floppy_drives() {
 }
 
 #[test]
+fn joystick_mode_and_explicit_assignments() {
+    let (client, server) = mock("200 OK", r#"{"U64 Specific Settings":{"Joystick Swapper":{"current":"WASD Port 2","values":["Normal","Swapped","WASD Port 2","WASD Port 1"]}},"errors":[]}"#);
+    assert_eq!(client.joystick_mode().unwrap().current, "WASD Port 2");
+    assert_eq!(server.join().unwrap().line, "GET /v1/configs/U64%20Specific%20Settings/Joystick%20Swapper HTTP/1.1");
+    for (mode, value) in [("Normal","Normal"), ("Swapped","Swapped"), ("WASD Port 1","WASD%20Port%201"), ("WASD Port 2","WASD%20Port%202")] {
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        client.set_joystick_mode(mode).unwrap();
+        assert_eq!(server.join().unwrap().line, format!("PUT /v1/configs/U64%20Specific%20Settings/Joystick%20Swapper?value={value} HTTP/1.1"));
+    }
+}
+
+#[test]
 fn configured_cartridge_distinguishes_a_named_cartridge_an_empty_setting_and_an_error() {
     for (body, expected) in [
         (

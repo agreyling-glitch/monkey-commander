@@ -6,6 +6,50 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-09
+
+- The homepage feature tour now covers working inside archives and swapping C64 joystick ports. Quick start explains how to view and customize shortcuts.
+
+- F4 opens a temporary copy of a ZIP, 7z, or tar.gz member in the configured external editor and prompts to save edits back. Shift+F4 opens UTF-8 text in the built-in editor, where Ctrl+S saves to the archive.
+
+- F9 creates empty files inside ZIP, 7z, and tar.gz archives. When an externally opened copy is edited, Monkey Commander asks before saving the changed file back into its archive.
+
+- On Windows, Enter or double-click on a file inside ZIP, 7z, RAR, or tar.gz opens a temporary copy in its associated application.
+
+- F6 moves selected files and entire folders to another existing folder in the same ZIP, 7z, or tar.gz archive.
+
+- Press F7 in a ZIP, 7z, or tar.gz archive to create an empty folder at the current location. Drop local files onto the new folder to copy them into it.
+
+- F2 renames files and folders inside ZIP, 7z, and tar.gz archives. Drag local files or folders onto a supported archive or into its open pane to copy them.
+
+- Press F8 inside ZIP, 7z, or tar.gz to permanently delete selected files and whole folders after confirmation.
+
+- F5 can now merge whole local folders into existing ZIP, 7z, and tar.gz archives, preserving subfolders and empty directories.
+
+- F5 copies selected local files into the ZIP, 7z, or tar.gz archive folder open in the opposite pane. The Create archive submenu now has an archive icon.
+
+- Right-click selected files or folders and choose Create archive to pack them into ZIP, 7z, or tar.gz format.
+
+- Right-click a 7z, RAR, or tar.gz archive and choose Extract to unpack it without opening it. Alt+F6 also supports these formats.
+
+- Browse 7z, RAR, and gzip-compressed tar archives as folders and use F5 to extract selected files and subfolders.
+
+- Right-click a file and choose Calculate SHA-256 HASH to copy its digest or compare it with a pasted published checksum. The verification dialog separates the file name and folder, displays the digest in larger monospace text, and marks the result with an icon and message.
+
+- The C64 menu in the connected pane and Live View includes a joystick icon on the Swap joystick ports submenu showing the current assignment and showing full-width choices for Normal, Swapped, WASD Port 1, and WASD Port 2 on compatible devices.
+
+- The hex viewer can switch between uppercase/graphics and lowercase/uppercase PETSCII for display, text search, and copying.
+
+- Drag across hex or PETSCII rows to select bytes. Copy selections and search matches as hex or PETSCII, and inspect their offset, size, and PRG payload address. Go to, Find, and Font size share one toolbar.
+
+- Ctrl+F in the hex viewer finds hex bytes or PETSCII text, highlights the current match, and cycles through matches in either direction. A slider adjusts the viewer font size.
+
+- The hex viewer color-codes file offsets, hex bytes, and PETSCII. Ctrl+G jumps to a hexadecimal file offset or PRG memory address and highlights the byte in both columns.
+
+- F3 detects readable text in otherwise unrecognized D64 members and opens binary members in the PETSCII hex viewer.
+
+- F3 opens C64 PRG and USR files in a read-only hex viewer with 16 bytes per row, file offsets, and PETSCII characters. PRG previews also show the load address.
+
 ## [0.7.1] — 2026-12-07
 
 - **Help → Check for updates** now checks the latest GitHub release inside Monkey Commander and offers to download, verify and open the Windows installer for your architecture. Monkey Commander shows when the download starts and closes once Windows Setup opens.

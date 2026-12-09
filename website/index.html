@@ -61,6 +61,7 @@
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
+            <a href="#archives" class="tour-choice"><span class="feature-icon archive-icon" aria-hidden="true"></span>Archive files</a>
             <a href="#disk-images" class="tour-choice"><span class="feature-icon disk-icon" aria-hidden="true"></span>Commodore disk images</a>
             <a href="#c64-ultimate" class="tour-choice"><span class="feature-icon crt-icon" aria-hidden="true"></span>C64 Ultimate live view</a>
           </div>
@@ -75,6 +76,14 @@
             <h3>Work across two locations</h3>
             <p>Keep a local folder, SMB share, or FTP server in either pane. Press <kbd>F5</kbd> to copy selected files across while you keep browsing.</p>
           </article>
+          <article class="preview" id="archives">
+            <div class="demo" aria-label="Example archive open in a file pane">
+              <div class="demo-title">C64 collection.7z</div>
+              <div class="listing"><code>▸ Games</code><code>Manual.pdf</code><code>Notes.txt</code></div>
+            </div>
+            <h3>Work inside archives</h3>
+            <p>Open ZIP, 7z, and tar.gz archives like folders. Drag files in, double-click a PDF to read it, or press <kbd>F4</kbd> to edit a file in your preferred editor. When you save, Monkey Commander asks whether to update the archive. You can also browse and extract RAR files.</p>
+          </article>
           <article class="preview" id="disk-images">
             <div class="demo disk-demo" aria-label="Example directory of a blank D64 disk">
               <div class="demo-title">D64 directory</div><div class="listing"><code>0 &nbsp;"WORK DISK&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;" MC 2A</code><code>664 BLOCKS FREE.</code></div>
@@ -88,6 +97,7 @@
             </div>
             <h3>Watch and record your C64</h3>
             <p>Stream picture and stereo sound from your Ultimate over Ethernet. Use your PC keyboard or click PETSCII keys in the viewer. Your file panes stay available during playback.</p>
+            <p>While controlling your C64, open <strong>Swap joystick ports</strong> in the C64 menu and choose <strong>Swapped</strong> to switch ports 1 and 2. Choose <strong>Normal</strong> to switch them back.</p>
             <p>Choose <strong>Capture → Start recording…</strong> to record an MP4 with stereo sound. Choose <strong>Stop recording</strong> to finish. For a separate copy of the original 16-bit audio, enable <strong>Save lossless stereo WAV</strong> before recording.</p>
             <p>To catch a moment after it happens, turn on <strong>Capture → Keep last 30 seconds</strong>. Press <kbd>Alt+F3</kbd> to save the replay and a matching PNG screenshot in your capture folder.</p>
             <p>Press <kbd>Alt+F2</kbd> to copy the C64 picture to the clipboard with your current border, filter, and CRT shader settings. Turn on <strong>Capture → Capture to folder</strong> to also save each screenshot as a PNG.</p>
@@ -98,7 +108,7 @@
     <section id="quick-start" class="guide"><div class="wrap guide-inner">
       <div><p class="eyebrow"><span class="bars" aria-hidden="true"></span> Quick start</p><h2>Get up<br> and running<span>.</span></h2></div>
       <div class="guide-steps">
-        <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes or <kbd>F1</kbd> for the shortcut list.</p></details>
+        <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p></details>
         <details><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>Tools → C64 Ultimate → Live screen</strong> for video and sound. To allow the two streams through Windows Firewall, select the optional firewall step in the installer or choose <strong>Stream → Configure firewall</strong> in the viewer.</p></details>
         <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Choose <strong>Tools → Create disk set</strong>, order the images, and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> when the game prompts you.</p></details>
       </div>

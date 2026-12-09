@@ -20,3 +20,27 @@ pub fn petscii_char(byte: u8) -> Option<char> {
         _ => return None,
     })
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum CharacterSet {
+    #[default]
+    UpperGraphics,
+    LowerUpper,
+}
+
+impl CharacterSet {
+    pub fn decode(self, byte: u8) -> Option<char> {
+        if self == Self::LowerUpper {
+            match byte {
+                0x41..=0x5a => return Some(char::from(byte.to_ascii_lowercase())),
+                0x61..=0x7a | 0xc1..=0xda => return Some(char::from(b'A' + (byte & 31) - 1)),
+                0x7e | 0xde | 0xff => return Some('🮖'),
+                0x7f | 0xdf => return Some('🮘'),
+                0xa9 | 0xe9 => return Some('🮙'),
+                0xba | 0xfa => return Some('✓'),
+                _ => {}
+            }
+        }
+        petscii_char(byte)
+    }
+}

@@ -68,6 +68,7 @@ fn target_label(target: &UltimateTarget) -> String {
 }
 
 enum Request {
+    SetJoystickMode(&'static str),
     Refresh,
     FreezeCrt(PathBuf),
     Sid(SidControl),
@@ -235,6 +236,11 @@ enum DiskChange {
 fn perform_request(client: &UltimateClient, request: Request) -> Result<Option<Notice>, String> {
     let notice = match request {
         Request::Refresh => None,
+        Request::SetJoystickMode(mode) => {
+            client.set_joystick_mode(mode)?;
+            let mode = client.joystick_mode()?.current;
+            Some(trf!("Порты джойстиков: {}", "Joystick ports: {}", mode))
+        }
         Request::FreezeCrt(path) => {
             client.freeze_to_crt(&path)?;
             Some(trf!("Снимок CRT сохранён в {}", "Freeze cartridge saved to {}", path.display()))
@@ -987,7 +993,7 @@ mod tests {
         dialog.apply(Update {
             command: Err("Disk is busy".into()),
             status: Some(Status {
-                peripherals: Ok(PeripheralStatus { drives: vec![drive.clone()], iec: None, printer: None }),
+            peripherals: Ok(PeripheralStatus { drives: vec![drive.clone()], iec: None, printer: None }),
                 cartridge: Ok(None), info: Err("Unavailable".into()), api_version: Err("Unavailable".into()),
             }),
         });

@@ -172,7 +172,7 @@ mod tests {
         let ops = FakeOps { started: Default::default() };
         let mut q = Queue::default();
         let zip = PathBuf::from("/d/a.zip");
-        q.push(OpSpec::Zip { sources: vec![PathBuf::from("/d/src")], dest: zip.clone() });
+        q.push(OpSpec::Pack { format: monkey_commander_domain::ops::ArchiveFormat::Zip, sources: vec![PathBuf::from("/d/src")], dest: zip.clone() });
         q.push(OpSpec::Unzip { archive: zip.clone(), dest: PathBuf::from("/d/out"), overwrite: false });
         q.push(OpSpec::Delete { sources: vec![] });
         let done = wait(&mut q, &ops);

@@ -1,5 +1,6 @@
 //! Background viewer for text, photos, and Commodore cartridges, including ZIP members.
 mod crt;
+mod hex;
 mod sid;
 pub(super) mod disk;
 use monkey_commander_infra::d64::DiskFormat;
@@ -47,6 +48,7 @@ impl CaptureInfo {
 // Quick View and thumbnails share Content. F3 also has a structured cartridge view.
 enum Document {
     File(Content),
+    Hex(Vec<u8>),
     Cartridge(crt::Cartridge),
 }
 
@@ -55,7 +57,12 @@ fn load_document(
     cancel: &AtomicBool,
     duplicate: bool,
 ) -> Result<(Document, String), Box<dyn std::error::Error>> {
-    if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("sid")) {
+    let ext = path.extension().unwrap_or_default();
+    if ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("usr") {
+        let (bytes, info) = hex::load(path, cancel, ext.eq_ignore_ascii_case("prg"))?;
+        return Ok((Document::Hex(bytes), info));
+    }
+    if ext.eq_ignore_ascii_case("sid") {
         let (text, info) = sid::load(path, cancel)?;
         return Ok((Document::File(Content::Text(text)), info));
     }
@@ -66,6 +73,11 @@ fn load_document(
     }
     let (content, info) = if let Some(format) = DiskFormat::for_path(path) {
         disk::load(format, path, cancel)?
+    } else if !is_photo_extension(&ext.to_string_lossy().to_ascii_lowercase())
+        && monkey_commander_infra::archive::is_d64_member(path)
+    {
+        let (bytes, total) = monkey_commander_infra::archive::read(path, hex::LIMIT, true, cancel)?;
+        return Ok(disk_member_preview(bytes, total));
     } else if duplicate {
         let (content, info, _) = load_with_capture(path, cancel, 4096)?;
         (content, info)
@@ -75,10 +87,24 @@ fn load_document(
     Ok((Document::File(content), info))
 }
 
+fn disk_member_preview(bytes: Vec<u8>, total: u64) -> (Document, String) {
+    let truncated = total > bytes.len() as u64;
+    let mut info = format_size(total);
+    if truncated {
+        info.push_str(tr!(" · показано начало", " · showing the beginning"));
+    }
+    match preview_text(&bytes, truncated) {
+        Ok(text) => (Document::File(Content::Text(text.to_owned())), info),
+        Err(_) => (Document::Hex(bytes), info),
+    }
+}
+
 pub(super) struct Preview {
     path: PathBuf,
     rx: Receiver<Result<(Document, String), String>>,
     cartridge: Option<crt::Cartridge>,
+    hex: Option<Vec<u8>>,
+    hex_navigation: hex::Navigation,
     cancel: Arc<AtomicBool>,
     text: Option<String>,
     texture: Option<egui::TextureHandle>,
@@ -125,6 +151,8 @@ impl Preview {
             cancel,
             text: None,
             cartridge: None,
+            hex: None,
+            hex_navigation: hex::Navigation::default(),
             texture: None,
             info: String::new(),
             loading,
@@ -140,6 +168,7 @@ impl Preview {
                 Ok(Ok((content, info))) => {
                     self.info = info;
                     match content {
+                        Document::Hex(bytes) => self.hex = Some(bytes),
                         Document::Cartridge(cart) => self.cartridge = Some(cart),
                         Document::File(Content::Text(text)) => self.text = Some(text),
                         Document::File(Content::Photo { pixels, dimensions }) => {
@@ -179,6 +208,9 @@ impl Preview {
                 ui.add_space(80.0);
             } else if let Some(error) = &self.error {
                 ui.colored_label(RED, error);
+            } else if let Some(bytes) = &self.hex {
+                let prg = self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prg"));
+                hex::show(ui, bytes, prg, &mut self.hex_navigation, screen.height() * 0.62);
             } else if let Some(cart) = &self.cartridge {
                 cart.show(ui, screen.height());
             } else if let Some(texture) = &self.texture {
@@ -608,6 +640,14 @@ mod tests {
             assert_eq!(pixels[(0, 0)].to_array(), [15, 75, 155, 255]);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn disk_members_use_text_or_hex_based_on_contents() {
+        assert!(matches!(disk_member_preview(b"README".to_vec(), 6).0,
+            Document::File(Content::Text(text)) if text == "README"));
+        assert!(matches!(disk_member_preview(vec![0, 65], 2).0,
+            Document::Hex(bytes) if bytes == [0, 65]));
     }
 
     #[test]

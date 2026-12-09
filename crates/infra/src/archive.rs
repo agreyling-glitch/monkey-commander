@@ -1,6 +1,27 @@
-//! Virtual ZIP and D64 folders, including D64 files stored inside a ZIP.
+//! Virtual archive and D64 folders, including D64 files stored inside a ZIP.
 //! F5 imports into native and Ultimate D64 files are handled by the disk import worker.
 pub(crate) mod disk;
+mod native;
+pub(crate) mod update;
+pub use update::save_text;
+pub fn update_target(path: &Path) -> Option<(PathBuf, PathBuf, monkey_commander_domain::ops::ArchiveFormat)> {
+    use monkey_commander_domain::ops::ArchiveFormat::*;
+    let (archive, folder) = location(path)?;
+    let name = archive.file_name()?.to_str()?.to_ascii_lowercase();
+    let format = if name.ends_with(".zip") { Zip } else if name.ends_with(".7z") { SevenZip }
+        else if name.ends_with(".tar.gz") || name.ends_with(".tgz") { TarGz } else { return None };
+    if disk_location(&archive, &folder).ok()?.is_some() { return None; }
+    Some((archive, folder, format))
+}
+pub(crate) mod writer;
+mod reader;
+pub(crate) use reader::Reader;
+pub fn is_extended_archive(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        let lower = n.to_ascii_lowercase();
+        [".7z", ".rar", ".tar.gz", ".tgz"].iter().any(|suffix| lower.ends_with(suffix))
+    })
+}
 #[cfg(test)]
 #[path = "../tests/support/blank_d64.rs"]
 pub(crate) mod blank;
@@ -24,8 +45,8 @@ pub fn location(path: &Path) -> Option<(PathBuf, PathBuf)> {
     }
     path.ancestors()
         .find(|p| {
-            p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("d64"))
+            (is_extended_archive(p) || p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("d64")))
                 && p.is_file()
         })
         .map(|archive| {
@@ -55,6 +76,7 @@ fn disk_location(archive: &Path, member: &Path) -> io::Result<Option<(PathBuf, P
     if d64_extension(archive) {
         return Ok(Some((archive.to_owned(), member.to_owned())));
     }
+    if is_extended_archive(archive) { return Ok(None); }
     let mut candidates = member.ancestors().filter(|p| d64_extension(p)).peekable();
     if candidates.peek().is_none() {
         return Ok(None);
@@ -112,7 +134,7 @@ pub fn read_dir(path: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
         }
         return disk::list(&image, path, cancel);
     }
-    let reader = ZipReader::open(&archive)?;
+    let reader = Reader::open(&archive, cancel)?;
     let mut children: BTreeMap<PathBuf, Entry> = BTreeMap::new();
     let mut found = prefix.as_os_str().is_empty();
     for e in &reader.entries {
@@ -178,7 +200,7 @@ pub fn stat(path: &Path) -> Option<Meta> {
     {
         return disk::stat(&image, &entry).ok();
     }
-    let reader = ZipReader::open(&archive).ok()?;
+    let reader = Reader::open(&archive, &AtomicBool::new(false)).ok()?;
     for e in &reader.entries {
         let Some(p) = e.safe_path() else { continue };
         if p == member || p.starts_with(&member) {
@@ -219,7 +241,7 @@ pub fn read(
             data.truncate(limit);
             return Ok((data, size as u64));
         }
-        let mut reader = ZipReader::open(&archive)?;
+        let mut reader = Reader::open(&archive, cancel)?;
         let index = reader
             .entries
             .iter()
@@ -283,6 +305,32 @@ impl Write for Bounded {
     }
 }
 
+pub(super) fn member_sha256(archive: &Path, member: &Path, cancel: &AtomicBool) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    if let Some((image, entry)) = disk_location(archive, member)?.filter(|(_, e)| !e.as_os_str().is_empty()) {
+        let bytes = disk::extract(&image, &entry, cancel)?;
+        return crate::duplicates::hash_stream(&mut bytes.as_slice(), cancel);
+    }
+    struct Sink(Sha256);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    let mut zip = Reader::open(archive, cancel)?;
+    let index = zip.entries.iter().position(|e| !e.dir && e.safe_path().as_deref() == Some(member)).ok_or_else(missing)?;
+    let mut sink = Sink(Sha256::new());
+    zip.extract(index, &mut sink, |_| {
+        if cancel.load(Ordering::Relaxed) { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
+    })?;
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in sink.0.finalize() { write!(hex, "{byte:02X}").unwrap(); }
+    Ok(hex)
+}
+
 pub fn size(path: &Path) -> io::Result<u64> {
     let (archive, member) = location(path).ok_or_else(missing)?;
     if d64_extension(&archive) && member.as_os_str().is_empty() {
@@ -296,7 +344,7 @@ pub fn size(path: &Path) -> io::Result<u64> {
     {
         return disk::stat(&image, &entry).map(|meta| meta.size);
     }
-    let reader = ZipReader::open(&archive)?;
+    let reader = Reader::open(&archive, &AtomicBool::new(false))?;
     Ok(reader
         .entries
         .iter()
@@ -311,7 +359,7 @@ pub fn size(path: &Path) -> io::Result<u64> {
 
 /// Returns true when a file was written. Directories and skipped conflicts count separately.
 pub(crate) fn extract_entry(
-    reader: &mut ZipReader,
+    reader: &mut Reader,
     index: usize,
     target: &Path,
     overwrite: bool,
@@ -359,7 +407,7 @@ pub fn extract_to(
     {
         return disk::extract_to(&image, &entry, dest, overwrite, rep);
     }
-    let mut reader = ZipReader::open(&archive)?;
+    let mut reader = Reader::open(&archive, &rep.cancel)?;
     let mut found = false;
     for i in 0..reader.entries.len() {
         rep.check()?;
@@ -446,6 +494,318 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn archived_pdf_extracts_to_an_isolated_open_copy() {
+        use monkey_commander_domain::ops::ArchiveFormat::SevenZip;
+        let f = Fixture::new("open-pdf");
+        let docs = f.root.join("docs");
+        fs::create_dir(&docs).unwrap();
+        let bytes = b"%PDF-1.4\n%%EOF\n";
+        fs::write(docs.join("Manual.pdf"), bytes).unwrap();
+        let archive = f.root.join("manual.7z");
+        f.run(OpSpec::Pack { sources: vec![docs], dest: archive.clone(), format: SevenZip }).unwrap();
+        let copy = crate::xfer::prepare_open_copy(&f.root, "Manual.pdf").unwrap();
+        f.copy(vec![archive.join("docs/Manual.pdf")], copy.clone(), true).unwrap();
+        assert_eq!(copy.file_name().unwrap(), "Manual.pdf");
+        assert_eq!(fs::read(copy).unwrap(), bytes);
+    }
+
+    #[test]
+    fn create_selected_archives_and_extract_them() {
+        use monkey_commander_domain::ops::ArchiveFormat;
+        let f = Fixture::new("pack-formats");
+        let folder = f.root.join("source");
+        fs::create_dir_all(folder.join("empty")).unwrap();
+        fs::write(folder.join("notes.txt"), b"one").unwrap();
+        let extra = f.root.join("extra.bin");
+        fs::write(&extra, [0, 254, 1]).unwrap();
+        for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZip, ArchiveFormat::TarGz] {
+            let archive = folder.join(format!("test.{}", format.extension()));
+            let pack = || f.run(OpSpec::Pack { sources: vec![folder.clone(), extra.clone()], dest: archive.clone(), format });
+            pack().unwrap();
+            let original = fs::read(&archive).unwrap();
+            assert!(pack().is_err());
+            assert_eq!(fs::read(&archive).unwrap(), original);
+            let dest = f.root.join(format.extension());
+            f.run(OpSpec::Unzip { archive: archive.clone(), dest: dest.clone(), overwrite: false }).unwrap();
+            assert!(dest.join("source/empty").is_dir());
+            assert_eq!(fs::read(dest.join("source/notes.txt")).unwrap(), b"one");
+            assert_eq!(fs::read(dest.join("extra.bin")).unwrap(), [0, 254, 1]);
+            assert_eq!(fs::read_dir(dest.join("source")).unwrap().count(), 2);
+            fs::remove_file(archive).unwrap();
+        }
+    }
+
+    #[test]
+    fn update_archive_preserves_members_and_honors_overwrite() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("update-formats");
+        let folder = f.root.join("docs");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("existing"), b"original").unwrap();
+        let old = f.root.join("existing");
+        let new = f.root.join("added.lnk");
+        fs::write(&old, b"changed").unwrap();
+        fs::write(&new, b"shortcut bytes").unwrap();
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("updated.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![folder.clone()], dest: archive.clone(), format }).unwrap();
+            let update = |dest, sources, overwrite| f.run(OpSpec::UpdateArchive { sources, dest, overwrite });
+            update(archive.clone(), vec![new.clone()], false).unwrap();
+            for overwrite in [false, true] {
+                update(archive.join("docs"), vec![old.clone(), new.clone()], overwrite).unwrap();
+                let dest = f.root.join(format!("out-{}-{overwrite}", format.extension()));
+                f.run(OpSpec::Unzip { archive: archive.clone(), dest: dest.clone(), overwrite: false }).unwrap();
+                assert_eq!(fs::read(dest.join("docs/existing")).unwrap(), if overwrite { b"changed".as_slice() } else { b"original" });
+                for name in ["added.lnk", "docs/added.lnk"] { assert_eq!(fs::read(dest.join(name)).unwrap(), b"shortcut bytes"); }
+            }
+            let before = fs::read(&archive).unwrap();
+            assert!(update(archive.join("missing"), vec![new.clone()], true).is_err());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn copy_folder_trees_into_archives() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("update-trees");
+        let source = f.root.join("tree");
+        fs::create_dir_all(source.join("nested/empty")).unwrap();
+        fs::write(source.join("nested/data"), b"first").unwrap();
+        let folder = f.root.join("destination");
+        fs::create_dir(&folder).unwrap();
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("tree.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![folder.clone()], dest: archive.clone(), format }).unwrap();
+            let copy = |overwrite| f.run(OpSpec::UpdateArchive { sources: vec![source.clone()], dest: archive.join("destination"), overwrite });
+            fs::write(source.join("nested/data"), b"first").unwrap();
+            fs::write(source.join("keep"), b"keep").unwrap();
+            copy(false).unwrap();
+            fs::remove_file(source.join("keep")).unwrap();
+            fs::write(source.join("nested/data"), b"second").unwrap();
+            for overwrite in [false, true] {
+                copy(overwrite).unwrap();
+                let out = f.root.join(format!("out-{}-{overwrite}", format.extension()));
+                f.run(OpSpec::Unzip { archive: archive.clone(), dest: out.clone(), overwrite: false }).unwrap();
+                let tree = out.join("destination/tree");
+                assert!(tree.join("nested/empty").is_dir());
+                assert_eq!(fs::read(tree.join("keep")).unwrap(), b"keep");
+                assert_eq!(fs::read(tree.join("nested/data")).unwrap(), if overwrite { b"second".as_slice() } else { b"first" });
+            }
+        }
+    }
+
+    #[test]
+    fn delete_archive_selection_recursively() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("delete-members");
+        let docs = f.root.join("docs");
+        fs::create_dir_all(docs.join("sub/nested")).unwrap();
+        for name in ["sub/nested/file", "submarine", "other"] { fs::write(docs.join(name), name).unwrap(); }
+        let flag = AtomicBool::new(false);
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("delete.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            let delete = |names: &[&str]| f.run(OpSpec::DeleteArchiveMembers {
+                archive: archive.clone(), sources: names.iter().map(|n| archive.join(n)).collect()
+            });
+            let before = fs::read(&archive).unwrap();
+            assert!(delete(&["docs/sub", "missing"]).is_err());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            delete(&["docs/sub", "docs/other"]).unwrap();
+            let entries = read_dir(&archive.join("docs"), &flag).unwrap();
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "submarine");
+            delete(&["docs"]).unwrap();
+            assert!(read_dir(&archive, &flag).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn move_archive_selection_between_folders() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("archive-move");
+        let src = f.root.join("source");
+        fs::create_dir_all(src.join("folder/deep/empty")).unwrap();
+        fs::write(src.join("folder/deep/item"), b"tree").unwrap();
+        fs::write(src.join("notes"), b"note").unwrap();
+        let dest = f.root.join("dest");
+        fs::create_dir_all(dest.join("occupied")).unwrap();
+        fs::create_dir_all(src.join("occupied")).unwrap();
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("moving.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![src.clone(), dest.clone()], dest: archive.clone(), format }).unwrap();
+            let mv = |names: &[&str], target: &str| f.run(OpSpec::MoveArchiveMembers {
+                archive: archive.clone(), sources: names.iter().map(|p| archive.join(p)).collect(), dest: if target.is_empty() { archive.clone() } else { archive.join(target) }
+            });
+            let before = fs::read(&archive).unwrap();
+            for (items, target) in [(vec!["source/notes", "source/occupied"], "dest"), (vec!["source/folder"], "source/folder/deep"), (vec!["source/notes"], "missing")] {
+                assert!(mv(&items, target).is_err());
+                assert_eq!(fs::read(&archive).unwrap(), before);
+            }
+            mv(&["source/folder", "source/notes"], "dest").unwrap();
+            mv(&["dest/notes"], "").unwrap();
+            let out = f.root.join(format.extension());
+            f.run(OpSpec::Unzip { archive, dest: out.clone(), overwrite: false }).unwrap();
+            assert_eq!(fs::read(out.join("dest/folder/deep/item")).unwrap(), b"tree");
+            assert!(out.join("dest/folder/deep/empty").is_dir());
+            assert_eq!(fs::read(out.join("notes")).unwrap(), b"note");
+            for path in ["source/folder", "source/notes", "dest/notes"] { assert!(!out.join(path).exists()); }
+        }
+    }
+
+    #[test]
+    fn built_in_editor_saves_and_rejects_stale_text() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("text-edits");
+        let docs = f.root.join("docs");
+        fs::create_dir(&docs).unwrap();
+        fs::write(docs.join("notes.txt"), b"one").unwrap();
+        fs::write(docs.join("keep.txt"), b"keep").unwrap();
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("edit.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            let member = archive.join("docs/notes.txt");
+            let save = |old: &'static str, new: &'static str| {
+                let path = member.clone();
+                let mut job = monkey_commander_core::job::Job::spawn("Save".into(), true, Waker::noop(), move |rep| save_text(&path, old, new, rep).map_err(|e| e.to_string()));
+                for _ in 0..500 {
+                    job.poll();
+                    if let Some(result) = job.finished.take() { return result; }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                panic!("save timed out")
+            };
+            save("one", "café\r\n").unwrap();
+            assert!(save("one", "stale").is_err());
+            assert_eq!(read(&member, 100, false, &Default::default()).unwrap().0, "café\r\n".as_bytes());
+            save("café\r\n", "").unwrap();
+            assert_eq!(read(&archive.join("docs/keep.txt"), 100, false, &Default::default()).unwrap().0, b"keep");
+        }
+    }
+
+    #[test]
+    fn create_file_and_save_external_edits() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("external-edits");
+        let docs = f.root.join("docs");
+        fs::create_dir(&docs).unwrap();
+        let copy = f.root.join("external.txt");
+        let cancel = AtomicBool::new(false);
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("edits.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            let parent = archive.join("docs");
+            let create = || f.run(OpSpec::CreateArchiveFile { parent: parent.clone(), name: "test.txt".into() });
+            create().unwrap();
+            assert!(create().is_err());
+            let member = parent.join("test.txt");
+            f.copy(vec![member.clone()], copy.clone(), true).unwrap();
+            assert_eq!(fs::read(&copy).unwrap(), b"");
+            let original = crate::xfer::sha256(&copy, &cancel).unwrap();
+            fs::write(&copy, b"edited text").unwrap();
+            let edited = crate::xfer::sha256(&copy, &cancel).unwrap();
+            let save = || f.run(OpSpec::SaveArchiveEdit { member: member.clone(), copy: copy.clone(), original: original.clone(), edited: edited.clone() });
+            save().unwrap();
+            assert_eq!(crate::xfer::sha256(&member, &cancel).unwrap(), edited);
+            let before = fs::read(&archive).unwrap();
+            assert!(save().is_err());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn create_archive_folder_and_drop_files_into_it() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("create-folder");
+        let source = f.root.join("notes.txt");
+        fs::write(&source, b"notes").unwrap();
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("folders.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![source.clone()], dest: archive.clone(), format }).unwrap();
+            let create = |parent: &Path, name: &str| f.run(OpSpec::CreateArchiveFolder { parent: parent.to_owned(), name: name.into() });
+            create(&archive, "Docs").unwrap();
+            let docs = archive.join("Docs");
+            create(&docs, "Café").unwrap();
+            let flag = AtomicBool::new(false);
+            let entries = read_dir(&docs, &flag).unwrap();
+            assert!(entries.iter().any(|e| e.is_dir && e.name == "Café"));
+            let folder = docs.join("Café");
+            assert!(read_dir(&folder, &flag).unwrap().is_empty());
+            let before = fs::read(&archive).unwrap();
+            assert!(create(&docs, "Café").is_err());
+            assert!(create(&archive, "notes.txt").is_err());
+            assert!(create(&archive.join("missing"), "sub").is_err());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            f.run(OpSpec::UpdateArchive { sources: vec![source.clone()], dest: folder, overwrite: false }).unwrap();
+            let out = f.root.join(format.extension());
+            f.run(OpSpec::Unzip { archive, dest: out.clone(), overwrite: false }).unwrap();
+            assert_eq!(fs::read(out.join("Docs/Café/notes.txt")).unwrap(), b"notes");
+            assert_eq!(fs::read(out.join("notes.txt")).unwrap(), b"notes");
+        }
+    }
+
+    #[test]
+    fn rename_archive_files_and_folders() {
+        use monkey_commander_domain::ops::ArchiveFormat::*;
+        let f = Fixture::new("rename-archive");
+        let docs = f.root.join("docs");
+        fs::create_dir_all(docs.join("sub/empty")).unwrap();
+        fs::write(docs.join("sub/file"), b"rename me").unwrap();
+        fs::write(docs.join("sub/keep"), b"keep").unwrap();
+        for format in [Zip, SevenZip, TarGz] {
+            let archive = f.root.join(format!("rename.{}", format.extension()));
+            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            let rename = |old: &str, name: &str| f.run(OpSpec::RenameArchiveMember { archive: archive.clone(), source: archive.join(old), name: name.into() });
+            let before = fs::read(&archive).unwrap();
+            assert!(rename("docs/sub/file", "keep").is_err());
+            assert_eq!(fs::read(&archive).unwrap(), before);
+            rename("docs/sub/file", "naïve.txt").unwrap();
+            rename("docs/sub", "SUB").unwrap();
+            let out = f.root.join(format.extension());
+            f.run(OpSpec::Unzip { archive: archive.clone(), dest: out.clone(), overwrite: false }).unwrap();
+            assert!(out.join("docs/SUB/naïve.txt").exists(), "{format:?}: {:?}", fs::read_dir(out.join("docs/SUB")).unwrap().map(|r|r.unwrap().file_name()).collect::<Vec<_>>());
+            assert_eq!(fs::read(out.join("docs/SUB/naïve.txt")).unwrap(), b"rename me");
+            assert_eq!(fs::read(out.join("docs/SUB/keep")).unwrap(), b"keep");
+            assert!(out.join("docs/SUB/empty").is_dir());
+            assert!(!out.join("docs/SUB/file").exists());
+        }
+    }
+
+    #[test]
+    fn browse_and_copy_selected_members_in_extended_formats() {
+        for (name, data) in [
+            ("sample.7z", include_bytes!("../tests/fixtures/archive/sample.7z").as_slice()),
+            ("sample.rar", include_bytes!("../tests/fixtures/archive/sample.rar").as_slice()),
+            ("sample.tar.gz", include_bytes!("../tests/fixtures/archive/sample.tar.gz").as_slice()),
+        ] {
+            let f = Fixture::new(name);
+            let path = f.root.join(name);
+            fs::write(&path, data).unwrap();
+            let flag = AtomicBool::new(false);
+            let whole = f.root.join("whole");
+            f.run(OpSpec::Unzip { archive: path.clone(), dest: whole.clone(), overwrite: false }).unwrap();
+            assert_eq!(fs::read(whole.join("docs/nested/two.bin")).unwrap(), (0..16).collect::<Vec<u8>>());
+            assert_eq!(fs::read(whole.join("other.txt")).unwrap(), b"not selected");
+            let listing = read_dir(&path, &flag).unwrap();
+            assert!(listing.iter().any(|e| e.name == "docs" && e.is_dir), "{name}");
+            let docs = path.join("docs");
+            assert_eq!(read_dir(&docs, &flag).unwrap().len(), 2, "{name}");
+            let dest = f.root.join("out");
+            fs::create_dir(&dest).unwrap();
+            f.copy(vec![docs.clone()], dest.clone(), false).unwrap();
+            assert_eq!(fs::read(dest.join("docs/nested/two.bin")).unwrap(), (0..16).collect::<Vec<u8>>());
+            assert!(!dest.join("other.txt").exists());
+            fs::write(dest.join("docs/one.txt"), b"keep").unwrap();
+            f.copy(vec![docs.clone()], dest.clone(), false).unwrap();
+            assert_eq!(fs::read(dest.join("docs/one.txt")).unwrap(), b"keep");
+            f.copy(vec![docs], dest.clone(), true).unwrap();
+            assert_eq!(fs::read(dest.join("docs/one.txt")).unwrap(), b"first file\n");
+            f.copy(vec![path.join("other.txt"), path.join("docs/one.txt")], dest.clone(), false).unwrap();
+            assert_eq!(fs::read(dest.join("other.txt")).unwrap(), b"not selected");
         }
     }
 

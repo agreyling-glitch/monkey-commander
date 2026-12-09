@@ -8,6 +8,7 @@ pub(in crate::app) fn button_fill(highlighted: bool) -> Color32 {
 pub enum PaneCommand {
     Live,
     FreezeCrt,
+    Joystick(&'static str),
     Machine(MachineAction),
     Sid(SidControl),
     Information,
@@ -66,12 +67,12 @@ pub(in crate::app) fn pane_menu(
     let mut selected = None;
     egui::Popup::menu(&response).show(|ui| {
         menu_style(ui, 186.0);
-        selected = command_rows(ui, target.client.sid_loaded(), true);
+        selected = command_rows(ui, target, true);
     });
     selected
 }
 
-pub(super) fn command_rows(ui: &mut Ui, sid_loaded: bool, ready: bool) -> Option<PaneCommand> {
+pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<PaneCommand> {
     let mut selected = None;
     use MachineAction::*;
     use PaneCommand::*;
@@ -93,10 +94,22 @@ pub(super) fn command_rows(ui: &mut Ui, sid_loaded: bool, ready: bool) -> Option
         (Sid(SidControl::Stop), tr!("Остановить SID (сброс C64)", "Stop SID (reset C64)"), Glyph::StopPlayback),
         (Information, tr!("Информация", "Information"), Glyph::Info),
     ] {
+        if cmd == Machine(Reset) {
+            ui.add_enabled_ui(ready, |ui| {
+                let row = ui.menu_button(tr!("Порты джойстиков", "Swap joystick ports"), |ui| {
+                    if let Some(mode) = joystick_choices(ui, target) {
+                        selected = Some(Joystick(mode));
+                        ui.close_kind(egui::UiKind::Menu);
+                    }
+                }).response;
+                let center = pos2(row.rect.left() + MENU_ICON_X + 8.0, row.rect.center().y);
+                icons::glyph(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), Glyph::Joystick, ui.style().interact(&row).fg_stroke.color);
+            });
+        }
         if matches!(cmd, Sid(SidControl::Previous) | Information) {
             menu_sep(ui);
         }
-        let enabled = ready && (!matches!(cmd, Sid(_)) || sid_loaded);
+        let enabled = ready && (!matches!(cmd, Sid(_)) || target.client.sid_loaded());
         let row = menu_item_icon(ui, Some(glyph), label, "", enabled, cmd == Machine(PowerOff));
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         if enabled && row.clicked() {
@@ -105,6 +118,49 @@ pub(super) fn command_rows(ui: &mut Ui, sid_loaded: bool, ready: bool) -> Option
         }
     }
     selected
+}
+
+// Refresh on opening so changes made on the Ultimate are reflected here.
+fn joystick_choices(ui: &mut Ui, target: &UltimateTarget) -> Option<&'static str> {
+    menu_style(ui, 186.0);
+    ui.set_width(186.0);
+    type Mode = std::sync::Arc<std::sync::OnceLock<Result<monkey_commander_infra::ultimate::JoystickSetting, String>>>;
+    let id = ui.make_persistent_id(("joystick-mode", &target.site, target.http_port));
+    let frame = ui.ctx().cumulative_frame_nr();
+    let previous = ui.data(|d| d.get_temp::<(u64, Mode)>(id));
+    let mode = match previous {
+        Some((last, mode)) if frame.saturating_sub(last) <= 1 => mode,
+        _ => {
+            let mode = Mode::default();
+            let result = mode.clone();
+            let client = target.client.clone();
+            let ctx = ui.ctx().clone();
+            if let Err(error) = std::thread::Builder::new().name("ultimate-joystick-mode".into()).spawn(move || {
+                let _ = result.set(client.joystick_mode());
+                ctx.request_repaint();
+            }) {
+                let _ = mode.set(Err(error.to_string()));
+            }
+            mode
+        }
+    };
+    ui.data_mut(|d| d.insert_temp(id, (frame, mode.clone())));
+    match mode.get() {
+        None => { ui.spinner(); }
+        Some(Err(error)) => { ui.weak(tr!("Недоступно", "Unavailable")).on_hover_text(error); }
+        Some(Ok(setting)) => {
+            if !UltimateClient::JOYSTICK_MODES.contains(&setting.current.as_str()) { ui.label(&setting.current); }
+            for label in UltimateClient::JOYSTICK_MODES {
+                let supported = setting.values.iter().any(|v| v == label);
+                let current = setting.current == label;
+                if live_option(ui, Glyph::Game, label, current, supported, "").clicked() && supported && !current {
+                    ui.data_mut(|d| d.remove::<(u64, Mode)>(id));
+                    return Some(label);
+                }
+            }
+        }
+    }
+    None
 }
 
 impl MonkeyCommanderApp {
@@ -171,6 +227,10 @@ impl MonkeyCommanderApp {
                         d.release_keyboard();
                         ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
                     }
+                }
+                PaneCommand::Joystick(mode) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::SetJoystickMode(mode));
                 }
                 PaneCommand::Sid(control) => {
                     d.command_only = !d.has_live_screen();

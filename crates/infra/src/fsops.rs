@@ -4,7 +4,7 @@ use monkey_commander_domain::{tr, trf};
 use monkey_commander_core::job::{Job, Reporter};
 use monkey_commander_core::ports::FileOps;
 use monkey_commander_core::Waker;
-use monkey_commander_domain::OpSpec;
+use monkey_commander_domain::{OpSpec, ops::ArchiveFormat};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ fn unique_copy_name(p: &Path) -> PathBuf {
 fn tree_size(p: &Path) -> (u64, u64) {
     if crate::archive::is_member(p) { return (crate::archive::size(p).unwrap_or(0), 1); }
     match fs::symlink_metadata(p) {
-        Ok(m) if m.is_dir() => {
+        Ok(m) if m.is_dir() && !crate::stdfs::is_link(&m) => {
             let mut acc = (0, 1);
             if let Ok(rd) = fs::read_dir(p) {
                 for e in rd.flatten() {
@@ -297,12 +297,14 @@ pub fn start_delete(sources: Vec<PathBuf>, waker: Waker) -> Job {
     })
 }
 
-fn zip_rec(z: &mut crate::zip::ZipWriter, src: &Path, name: &str, out: &Path, rep: &mut Reporter) -> io::Result<()> {
+fn pack_rec(z: &mut crate::archive::writer::Writer, src: &Path, name: &str, out: &Path, rep: &mut Reporter) -> io::Result<()> {
     rep.check()?;
-    let m = fs::metadata(src)?;
+    let m = fs::symlink_metadata(src)?;
+    if crate::stdfs::is_link(&m) { return Err(io::Error::other(format!("Cannot archive a link: {}", src.display()))); }
+    if !m.is_file() && !m.is_dir() { return Err(io::Error::other("Expected a regular file or directory")); }
     if m.is_dir() {
         z.add_dir(name, m.modified().ok())?;
-        let mut children: Vec<_> = fs::read_dir(src)?.flatten().collect();
+        let mut children: Vec<_> = fs::read_dir(src)?.collect::<io::Result<_>>()?;
         children.sort_by_key(|e| e.file_name());
         for e in children {
             let child = e.path();
@@ -310,7 +312,7 @@ fn zip_rec(z: &mut crate::zip::ZipWriter, src: &Path, name: &str, out: &Path, re
                 continue; // never pack the archive into itself
             }
             let cname = format!("{}/{}", name, e.file_name().to_string_lossy());
-            zip_rec(z, &child, &cname, out, rep)?;
+            pack_rec(z, &child, &cname, out, rep)?;
         }
         Ok(())
     } else {
@@ -330,23 +332,25 @@ fn zip_rec(z: &mut crate::zip::ZipWriter, src: &Path, name: &str, out: &Path, re
     }
 }
 
-/// Pack `sources` into a new ZIP file at `dest`.
-pub fn start_zip(sources: Vec<PathBuf>, dest: PathBuf, waker: Waker) -> Job {
-    let title = trf!("Архивация: {}", "Zipping: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
+/// Publish a new archive only after all inputs and the archive footer have been written.
+pub fn start_pack(sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat, waker: Waker) -> Job {
+    let title = trf!("Архивация: {}", "Packing: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, true, waker, move |rep| {
         rep.total = sources.iter().map(|s| tree_size(s).0).sum();
         rep.tick(true);
-        let result = (|| -> io::Result<()> {
-            let mut z = crate::zip::ZipWriter::create(&dest)?;
-            for s in &sources {
-                zip_rec(&mut z, s, &name_of(s), &dest, rep)?;
+        crate::safe_write::create_staged(&dest, |output, stage| {
+            let mut writer = crate::archive::writer::Writer::new(output.try_clone()?, format)?;
+            let stage = fs::canonicalize(stage)?;
+            for source in &sources {
+                let name = name_of(source);
+                if crate::stdfs::is_link(&fs::symlink_metadata(source)?) {
+                    return Err(io::Error::other(format!("Cannot archive a link: {}", source.display())));
+                }
+                pack_rec(&mut writer, &fs::canonicalize(source)?, &name, &stage, rep)?;
             }
-            z.finish()
-        })();
-        if let Err(e) = result {
-            let _ = fs::remove_file(&dest);
-            return Err(if e.kind() == io::ErrorKind::Interrupted { tr!("Отменено", "Cancelled").into() } else { format!("{}: {}", name_of(&dest), e) });
-        }
+            writer.finish()?;
+            rep.check()
+        }).map_err(|e| err_msg(e, &dest))?;
         let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
         Ok(trf!("Создан архив «{}» ({})", "Archive “{}” created ({})", name_of(&dest), monkey_commander_domain::format::format_size(size)))
     })
@@ -357,7 +361,7 @@ pub fn start_unzip(archive: PathBuf, dest: PathBuf, overwrite: bool, waker: Wake
     let title = trf!("Распаковка: {}", "Extracting: {}", name_of(&archive));
     Job::spawn(title, true, waker, move |rep| {
         let fail = |e: io::Error| format!("{}: {}", name_of(&archive), e);
-        let mut z = crate::zip::ZipReader::open(&archive).map_err(fail)?;
+        let mut z = crate::archive::Reader::open(&archive, &rep.cancel).map_err(fail)?;
         rep.total = z.entries.iter().map(|e| e.size).sum();
         rep.tick(true);
         crate::safe_write::check_target(&dest).map_err(|e| err_msg(e, &dest))?;
@@ -699,6 +703,17 @@ impl FileOps for StdFileOps {
         }
         match spec.clone() {
             OpSpec::Copy { sources, dest, overwrite } => start_copy(sources, dest, overwrite, waker),
+            OpSpec::MoveArchiveMembers { archive, sources, dest } => Job::spawn(spec.title(), true, waker, move |rep| crate::archive::update::move_members(&archive, &sources, &dest, rep).map_err(|e| err_msg(e, &archive))),
+            OpSpec::SaveArchiveEdit { member, copy, original, edited } => Job::spawn(spec.title(), true, waker, move |rep| crate::archive::update::save_edit(&member, &copy, &original, &edited, rep).map_err(|e| err_msg(e, &member))),
+            OpSpec::CreateArchiveFile { parent, name } => Job::spawn(spec.title(), true, waker, move |rep| crate::archive::update::create_entry(&parent, &name, false, rep).map_err(|e| err_msg(e, &parent))),
+            OpSpec::CreateArchiveFolder { parent, name } => Job::spawn(spec.title(), true, waker, move |rep| crate::archive::update::create_entry(&parent, &name, true, rep).map_err(|e| err_msg(e, &parent))),
+            OpSpec::RenameArchiveMember { archive, source, name } => Job::spawn(spec.title(), true, waker, move |rep| crate::archive::update::rename(&archive, &source, &name, rep).map_err(|e| err_msg(e, &archive))),
+            OpSpec::DeleteArchiveMembers { archive, sources } => Job::spawn(spec.title(), true, waker, move |rep| {
+                crate::archive::update::delete(&archive, &sources, rep).map_err(|e| err_msg(e, &archive))
+            }),
+            OpSpec::UpdateArchive { sources, dest, overwrite } => Job::spawn(spec.title(), true, waker, move |rep| {
+                crate::archive::update::run(&sources, &dest, overwrite, rep).map_err(|e| err_msg(e, &dest))
+            }),
             OpSpec::ImportD64 { sources, dest, overwrite } => Job::spawn(spec.title(), false, waker, move |rep| {
                 crate::disk_import::run(&sources, &dest, overwrite, rep)
             }),
@@ -707,7 +722,7 @@ impl FileOps for StdFileOps {
             OpSpec::Recycle { sources } => start_recycle(sources, waker),
             OpSpec::Restore { originals } => start_unrecycle(originals, waker),
             OpSpec::MoveBack { pairs } => start_move_back(pairs, waker),
-            OpSpec::Zip { sources, dest } => start_zip(sources, dest, waker),
+            OpSpec::Pack { sources, dest, format } => start_pack(sources, dest, format, waker),
             OpSpec::Unzip { archive, dest, overwrite } => start_unzip(archive, dest, overwrite, waker),
             OpSpec::ConvertImages { sources, dest, options } => crate::imgconv::start_convert(sources, dest, options, waker),
         }
@@ -788,7 +803,7 @@ mod queue_tests {
 
         let mut q = Queue::default();
         let zip = dir.join("a.zip");
-        q.push(OpSpec::Zip { sources: vec![dir.join("src")], dest: zip.clone() });
+        q.push(OpSpec::Pack { format: ArchiveFormat::Zip, sources: vec![dir.join("src")], dest: zip.clone() });
         q.push(OpSpec::Unzip { archive: zip.clone(), dest: dir.join("out"), overwrite: false });
         q.push(OpSpec::Delete { sources: vec![zip.clone()] });
         let done = wait(&mut q);
@@ -882,13 +897,34 @@ pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
         }
     }
     let (sources, dest, allow_members): (&[PathBuf], Option<&Path>, bool) = match spec {
+        OpSpec::MoveArchiveMembers { archive, sources, dest } => {
+            if !crate::archive::update_target(dest).is_some_and(|(path, _, _)| &path == archive) { return Err("Choose a folder in the same archive".into()); }
+            return crate::archive::update::selection(archive, sources).map(|_| ()).map_err(|e| e.to_string());
+        }
+        OpSpec::SaveArchiveEdit { member, .. } => return if crate::archive::update_target(member).is_some_and(|(_, p, _)| !p.as_os_str().is_empty()) { Ok(()) } else { readonly() },
+        OpSpec::CreateArchiveFile { parent, name } | OpSpec::CreateArchiveFolder { parent, name } => {
+            if crate::archive::update_target(parent).is_none() || monkey_commander_domain::rename::validate_name(name).is_some() {
+                return Err("Choose an archive folder and a valid folder name".into());
+            }
+            return Ok(());
+        }
+        OpSpec::RenameArchiveMember { archive, source, .. } => return crate::archive::update::selection(archive, std::slice::from_ref(source)).map(|_| ()).map_err(|e| e.to_string()),
+        OpSpec::DeleteArchiveMembers { archive, sources } => {
+            return crate::archive::update::selection(archive, sources).map(|_| ()).map_err(|e| e.to_string());
+        }
+        OpSpec::UpdateArchive { sources, dest, .. } => {
+            if crate::archive::update_target(dest).is_none() || crate::xfer::involves_remote(sources, None) {
+                return Err("Select local files and an existing ZIP, 7z, or tar.gz archive.".into());
+            }
+            return Ok(());
+        }
         OpSpec::ImportD64 { sources, dest, .. } => {
             #[cfg(windows)]
             for source in sources { validate_smb_item(source)?; }
             return crate::disk_import::validate(sources, dest);
         }
         OpSpec::Copy { sources, dest, .. } => (sources, Some(dest), true),
-        OpSpec::Move { sources, dest, .. } | OpSpec::Zip { sources, dest } | OpSpec::ConvertImages { sources, dest: Some(dest), .. } => (sources, Some(dest), false),
+        OpSpec::Move { sources, dest, .. } | OpSpec::Pack { sources, dest, .. } | OpSpec::ConvertImages { sources, dest: Some(dest), .. } => (sources, Some(dest), false),
         OpSpec::ConvertImages { sources, dest: None, .. } => (sources, None, false),
         OpSpec::Delete { sources } | OpSpec::Recycle { sources } => (sources, None, false),
         OpSpec::Unzip { archive, dest, .. } => (std::slice::from_ref(archive), Some(dest), false),
@@ -906,7 +942,7 @@ pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
             return Err(tr!("В качестве места назначения выберите общую папку сервера.", "Select a share on the server as the destination.").into());
         }
     }
-    if matches!(spec, OpSpec::Zip { .. } | OpSpec::Unzip { .. }) && crate::xfer::involves_remote(sources, dest) {
+    if matches!(spec, OpSpec::Pack { .. } | OpSpec::Unzip { .. }) && crate::xfer::involves_remote(sources, dest) {
         return Err(tr!("Архивы на сервере не поддерживаются — сначала скопируйте файлы на диск.", "Archives on a server are not supported — copy the files to a local disk first.").into());
     }
     if dest.is_some_and(|d| crate::archive::location(d).is_some()) { return readonly(); }
