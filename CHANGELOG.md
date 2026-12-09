@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- The homepage compares archive operations for ZIP, 7z, tar.gz, and RAR.
+- The homepage explains how to start CRT cartridges from a PC folder or the C64 Ultimate’s storage using Run Cart.
+
 ## [0.8.0] — 2026-12-09
 
 - Archive reading and writing use the native Windows calling convention on x86 as well as x64.

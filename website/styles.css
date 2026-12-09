@@ -496,6 +496,40 @@ h2 span {
   max-width: 46rem;
 }
 
+#disk-images p + p,
+#c64-ultimate p + p {
+  margin-top: .75rem;
+}
+
+.archive-support {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: .95rem;
+}
+
+.archive-support caption {
+  margin: 1rem 0 .45rem;
+  text-align: left;
+  font-weight: 700;
+}
+
+.archive-support th,.archive-support td {
+  padding: .45rem .35rem;
+  border-bottom: 1px solid #c9c4b8;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+
+.archive-support th:first-child {
+  width: 56%;
+  text-align: left;
+}
+
+.archive-support tbody th {
+  font-weight: 400;
+}
+
 .preview p kbd,.guide kbd {
   border-color: #aaa39a;
 }
