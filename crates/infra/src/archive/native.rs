@@ -14,35 +14,41 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+// The system archive DLL uses stdcall on 32-bit Windows.
+#[cfg(windows)]
+pub(super) type EntryMode = u16;
+#[cfg(not(windows))]
+pub(super) type EntryMode = u32;
+
 type Handle = *mut c_void;
 struct Api {
     _library: Library,
-    new: unsafe extern "C" fn() -> Handle,
-    free: unsafe extern "C" fn(Handle) -> c_int,
-    encrypted: unsafe extern "C" fn(Handle) -> c_int,
-    set_name: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
-    utf8: unsafe extern "C" fn(Handle) -> *const c_char,
-    zip: unsafe extern "C" fn(Handle) -> c_int,
-    seven_zip: unsafe extern "C" fn(Handle) -> c_int,
-    rar: unsafe extern "C" fn(Handle) -> c_int,
-    rar5: unsafe extern "C" fn(Handle) -> c_int,
-    tar: unsafe extern "C" fn(Handle) -> c_int,
-    gzip: unsafe extern "C" fn(Handle) -> c_int,
+    new: unsafe extern "system" fn() -> Handle,
+    free: unsafe extern "system" fn(Handle) -> c_int,
+    encrypted: unsafe extern "system" fn(Handle) -> c_int,
+    set_name: unsafe extern "system" fn(Handle, *const c_char) -> c_int,
+    utf8: unsafe extern "system" fn(Handle) -> *const c_char,
+    zip: unsafe extern "system" fn(Handle) -> c_int,
+    seven_zip: unsafe extern "system" fn(Handle) -> c_int,
+    rar: unsafe extern "system" fn(Handle) -> c_int,
+    rar5: unsafe extern "system" fn(Handle) -> c_int,
+    tar: unsafe extern "system" fn(Handle) -> c_int,
+    gzip: unsafe extern "system" fn(Handle) -> c_int,
     #[cfg(windows)]
-    open: unsafe extern "C" fn(Handle, *const u16, usize) -> c_int,
+    open: unsafe extern "system" fn(Handle, *const u16, usize) -> c_int,
     #[cfg(not(windows))]
-    open: unsafe extern "C" fn(Handle, *const c_char, usize) -> c_int,
-    next: unsafe extern "C" fn(Handle, *mut Handle) -> c_int,
-    data: unsafe extern "C" fn(Handle, *mut c_void, usize) -> isize,
-    error: unsafe extern "C" fn(Handle) -> *const c_char,
+    open: unsafe extern "system" fn(Handle, *const c_char, usize) -> c_int,
+    next: unsafe extern "system" fn(Handle, *mut Handle) -> c_int,
+    data: unsafe extern "system" fn(Handle, *mut c_void, usize) -> isize,
+    error: unsafe extern "system" fn(Handle) -> *const c_char,
     #[cfg(windows)]
-    name: unsafe extern "C" fn(Handle) -> *const u16,
+    name: unsafe extern "system" fn(Handle) -> *const u16,
     #[cfg(not(windows))]
-    name: unsafe extern "C" fn(Handle) -> *const c_char,
-    kind: unsafe extern "C" fn(Handle) -> u32,
-    hardlink: unsafe extern "C" fn(Handle) -> *const c_void,
-    size: unsafe extern "C" fn(Handle) -> i64,
-    mtime: unsafe extern "C" fn(Handle) -> i64,
+    name: unsafe extern "system" fn(Handle) -> *const c_char,
+    kind: unsafe extern "system" fn(Handle) -> EntryMode,
+    hardlink: unsafe extern "system" fn(Handle) -> *const c_void,
+    size: unsafe extern "system" fn(Handle) -> i64,
+    mtime: unsafe extern "system" fn(Handle) -> i64,
 }
 
 pub(super) fn system_library() -> Result<Library, libloading::Error> {

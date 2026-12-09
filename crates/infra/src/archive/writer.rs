@@ -1,4 +1,4 @@
-use super::native::system_library;
+use super::native::{system_library, EntryMode};
 use crate::zip::ZipWriter;
 use libloading::Library;
 use monkey_commander_domain::ops::ArchiveFormat;
@@ -10,46 +10,47 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+// The system archive DLL uses stdcall on 32-bit Windows.
 type Handle = *mut c_void;
-type Configure = unsafe extern "C" fn(Handle) -> c_int;
-type WriteCallback = unsafe extern "C" fn(Handle, Handle, *const c_void, usize) -> isize;
+type Configure = unsafe extern "system" fn(Handle) -> c_int;
+type WriteCallback = unsafe extern "system" fn(Handle, Handle, *const c_void, usize) -> isize;
 
 struct Api {
     _lib: Library,
-    new: unsafe extern "C" fn() -> Handle,
+    new: unsafe extern "system" fn() -> Handle,
     free: Configure,
     close: Configure,
     seven_zip: Configure,
     zip: Configure,
-    options: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
+    options: unsafe extern "system" fn(Handle, *const c_char) -> c_int,
     tar: Configure,
     gzip: Configure,
-    open: unsafe extern "C" fn(
+    open: unsafe extern "system" fn(
         Handle,
         Handle,
         Option<ConfigureCallback>,
         WriteCallback,
         Option<ConfigureCallback>,
     ) -> c_int,
-    entry_new: unsafe extern "C" fn() -> Handle,
-    entry_free: unsafe extern "C" fn(Handle),
+    entry_new: unsafe extern "system" fn() -> Handle,
+    entry_free: unsafe extern "system" fn(Handle),
     #[cfg(windows)]
-    entry_path: unsafe extern "C" fn(Handle, *const u16),
+    entry_path: unsafe extern "system" fn(Handle, *const u16),
     #[cfg(not(windows))]
-    entry_path: unsafe extern "C" fn(Handle, *const c_char),
-    entry_type: unsafe extern "C" fn(Handle, u32),
+    entry_path: unsafe extern "system" fn(Handle, *const c_char),
+    entry_type: unsafe extern "system" fn(Handle, EntryMode),
     #[cfg(windows)]
-    entry_perm: unsafe extern "C" fn(Handle, u16),
+    entry_perm: unsafe extern "system" fn(Handle, u16),
     #[cfg(not(windows))]
-    entry_perm: unsafe extern "C" fn(Handle, u32),
-    size: unsafe extern "C" fn(Handle, i64),
-    time: unsafe extern "C" fn(Handle, i64, c_long),
-    header: unsafe extern "C" fn(Handle, Handle) -> c_int,
-    data: unsafe extern "C" fn(Handle, *const c_void, usize) -> isize,
-    error: unsafe extern "C" fn(Handle) -> *const c_char,
+    entry_perm: unsafe extern "system" fn(Handle, u32),
+    size: unsafe extern "system" fn(Handle, i64),
+    time: unsafe extern "system" fn(Handle, i64, c_long),
+    header: unsafe extern "system" fn(Handle, Handle) -> c_int,
+    data: unsafe extern "system" fn(Handle, *const c_void, usize) -> isize,
+    error: unsafe extern "system" fn(Handle) -> *const c_char,
 }
 
-type ConfigureCallback = unsafe extern "C" fn(Handle, Handle) -> c_int;
+type ConfigureCallback = unsafe extern "system" fn(Handle, Handle) -> c_int;
 
 impl Api {
     fn load() -> Result<Self, libloading::Error> {
@@ -90,7 +91,7 @@ struct Output {
     file: File,
     error: Option<io::Error>,
 }
-unsafe extern "C" fn write_block(
+unsafe extern "system" fn write_block(
     _: Handle,
     opaque: Handle,
     bytes: *const c_void,

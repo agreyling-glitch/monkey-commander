@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [0.8.0] — 2026-12-09
 
+- Archive reading and writing use the native Windows calling convention on x86 as well as x64.
+
 - The homepage feature tour now covers working inside archives and swapping C64 joystick ports. Quick start explains how to view and customize shortcuts.
 
 - F4 opens a temporary copy of a ZIP, 7z, or tar.gz member in the configured external editor and prompts to save edits back. Shift+F4 opens UTF-8 text in the built-in editor, where Ctrl+S saves to the archive.
