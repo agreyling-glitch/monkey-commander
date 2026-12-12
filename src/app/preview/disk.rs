@@ -41,6 +41,38 @@ pub(in crate::app) fn load(
     Ok((Content::Text(directory_listing(&directory)), info))
 }
 
+pub(super) fn load_tapecart(path: &Path) -> std::io::Result<(Content, String)> {
+    let volume = monkey_commander_infra::tapecart::Volume::open(path)?;
+    let count = volume.games.len();
+    let info = trf!("TCRT · программ: {count}", "TCRT · programs: {count}");
+    let mut listing = String::new();
+    if volume.games.is_empty() {
+        listing.push_str(tr!("Том пуст", "No programs on this volume"));
+    } else {
+        let name = tr!("Имя", "Name");
+        let bytes = tr!("Байты", "Bytes");
+        let load = tr!("Адрес", "Load address");
+        let width = volume
+            .games
+            .iter()
+            .map(|g| g.filename().chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(name.chars().count());
+        let _ = writeln!(listing, "{name:<width$}  {bytes:>6}  {load}");
+        for game in &volume.games {
+            let _ = writeln!(
+                listing,
+                "{:<width$}  {:>6}  ${:04X}",
+                game.filename(),
+                game.prg_size(),
+                game.load_address()
+            );
+        }
+    }
+    Ok((Content::Text(listing), info))
+}
+
 fn directory_listing(directory: &Directory) -> String {
     let title = if directory.title.is_empty() {
         tr!("Без названия", "Untitled")
@@ -97,6 +129,21 @@ fn directory_listing(directory: &Directory) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires OneLoad64 v5 volume 1"]
+    fn f3_oneload_directory() {
+        let path = PathBuf::from(std::env::var_os("MONKEY_TCRT_VOL1").unwrap());
+        let (doc, _) = load_document(&path, &AtomicBool::new(false), false).unwrap();
+        let Document::File(Content::Text(listing)) = doc else {
+            panic!("expected Tapecart directory text");
+        };
+        let row = listing
+            .lines()
+            .find(|line| line.contains("10th Frame.prg"))
+            .unwrap();
+        assert!(row.contains("29260") && row.contains("$0801"), "{row}");
+    }
 
     #[test]
     fn disk_font_displays_petscii_graphics_without_system_fonts() {

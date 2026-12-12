@@ -40,7 +40,21 @@ fn source_name(path: &Path) -> Result<(String, d64::ImportType), String> {
     ))
 }
 
+pub fn tapecart_destination(path: &Path) -> bool {
+    use monkey_commander_domain::paths::{is_tapecart, tapecart_parts};
+    if let Some((raw, member)) = tapecart_parts(path) {
+        return member.as_os_str().is_empty() && remote::split(&raw).is_some_and(|(site, _)| crate::ftp::is_ultimate(&site));
+    }
+    is_tapecart(path) && !remote::is_remote(path) && fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !crate::stdfs::is_link(&m))
+}
+
 pub(super) fn validate(sources: &[PathBuf], dest: &Path) -> Result<(), String> {
+    if tapecart_destination(dest) {
+        if sources.is_empty() || sources.iter().any(|p| !p.extension().is_some_and(|s| s.eq_ignore_ascii_case("prg"))) {
+            return Err("Select one or more PRG files for the Tapecart volume.".into());
+        }
+        return Ok(());
+    }
     if remote::is_d64_view(dest) {
         ultimate_ftp::destination(dest)?;
     } else if !archive::is_d64_destination(dest) {
@@ -65,20 +79,20 @@ fn writable_file(file: &File) -> io::Result<()> {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             tr!(
-                "Образ D64 недоступен для записи.",
-                "The D64 image is read-only."
+                "Образ недоступен для записи.",
+                "The image is read-only."
             ),
         ));
     }
     Ok(())
 }
 
-fn read_image(file: &mut File) -> io::Result<Vec<u8>> {
+fn read_image(file: &mut File, limit: usize) -> io::Result<Vec<u8>> {
     file.rewind()?;
     let mut data = Vec::new();
-    file.take((d64::MAX_IMAGE_BYTES + 1) as u64)
+    file.take((limit + 1) as u64)
         .read_to_end(&mut data)?;
-    if data.len() > d64::MAX_IMAGE_BYTES {
+    if data.len() > limit {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     Ok(data)
@@ -103,7 +117,8 @@ impl Snapshot {
         }
         let mut file = options.open(dest)?;
         writable_file(&file)?;
-        let data = read_image(&mut file)?;
+        let limit = if monkey_commander_domain::paths::is_tapecart(dest) { crate::tapecart::MAX_IMAGE_BYTES } else { d64::MAX_IMAGE_BYTES };
+        let data = read_image(&mut file, limit)?;
         Ok(Self {
             original: Handle::from_file(file)?,
             data,
@@ -129,12 +144,12 @@ impl Snapshot {
                 check_cancel()?;
                 fs2::FileExt::try_lock_exclusive(self.original.as_file())?;
                 writable_file(self.original.as_file())?;
-                if read_image(self.original.as_file_mut())? != self.data
+                if read_image(self.original.as_file_mut(), self.data.len())? != self.data
                     || Handle::from_path(dest)? != self.original
                 {
                     return Err(io::Error::other(tr!(
                         "Образ D64 изменился во время копирования. Повторите операцию.",
-                        "The D64 image changed during the import. Retry the operation."
+                        "The image changed during the import. Retry the operation."
                     )));
                 }
                 Ok(())
@@ -173,7 +188,7 @@ fn read_source(path: &Path, remaining: usize, rep: &Reporter) -> io::Result<Vec<
     if data.len() > remaining || reported > remaining as u64 {
         return Err(io::Error::other(tr!(
             "Файлы не помещаются на диск D64.",
-            "The selected files exceed the capacity of a D64."
+            "The selected files exceed the available import capacity."
         )));
     }
     // Some FTP servers omit the size, in which case the bounded stream supplies it.
@@ -191,16 +206,31 @@ pub(super) fn run(
 ) -> Result<String, String> {
     let io = |e: io::Error| e.to_string();
     rep.check().map_err(io)?;
-    let result = if remote::is_d64_view(dest) {
+    let tapecart = monkey_commander_domain::paths::is_tapecart(dest);
+    let prepare_image = |original: &[u8], rep: &mut Reporter| {
+        if tapecart {
+            let mut files = Vec::new();
+            if sources.len() > 126 { return Err("Select at most 126 PRGs.".into()); }
+            for path in sources {
+                rep.check().map_err(io)?;
+                let (name, kind) = source_name(path)?;
+                if kind != d64::ImportType::Prg { return Err("Tapecart imports require PRG files.".into()); }
+                let data = read_source(path, 65538, rep).map_err(|e| format!("{}: {e}", path.display()))?;
+                files.push((name, data));
+            }
+            crate::tapecart::import(original, &files, overwrite)
+        } else { prepare(sources, original, overwrite, rep) }
+    };
+    let result = if remote::is_d64_view(dest) || monkey_commander_domain::paths::tapecart_parts(dest).is_some() {
         let snapshot = ultimate_ftp::Snapshot::open(dest)?;
-        let result = prepare(sources, &snapshot.data, overwrite, rep)?;
+        let result = prepare_image(&snapshot.data, rep)?;
         if result.inserted + result.replaced > 0 {
             snapshot.commit(&result.image, rep)?;
         }
         result
     } else {
         let mut snapshot = Snapshot::open(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-        let result = prepare(sources, &snapshot.data, overwrite, rep)?;
+        let result = prepare_image(&snapshot.data, rep)?;
         if result.inserted + result.replaced > 0 {
             snapshot
                 .commit(dest, &result.image, || rep.check())
@@ -210,8 +240,9 @@ pub(super) fn run(
     };
     rep.tick(true);
     Ok(trf!(
-        "D64: добавлено {}, заменено {}, пропущено {}",
-        "D64: added {}, replaced {}, skipped {}",
+        "{}: добавлено {}, заменено {}, пропущено {}",
+        "{}: added {}, replaced {}, skipped {}",
+        if tapecart { "TCRT" } else { "D64" },
         result.inserted,
         result.replaced,
         result.skipped
@@ -252,7 +283,7 @@ fn prepare(
             if size > remaining as u64 {
                 return Err(tr!(
                     "Файлы не помещаются на диск D64.",
-                    "The selected files exceed the capacity of a D64."
+                    "The selected files exceed the available import capacity."
                 )
                 .into());
             }

@@ -52,10 +52,32 @@ pub fn root_label(p: &Path) -> String {
     }
 }
 
+pub fn is_tapecart(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tcrt"))
+}
+
+// Remote and nested volumes need a distinct view path: their backing files
+// must remain readable through their original filesystem or archive.
+pub fn tapecart_view(source: &Path) -> PathBuf {
+    let mut view = std::ffi::OsString::from("tcrt:");
+    view.push(source);
+    PathBuf::from(view)
+}
+
+pub fn tapecart_parts(view: &Path) -> Option<(PathBuf, PathBuf)> {
+    let raw = Path::new(view.to_str()?.strip_prefix("tcrt:")?);
+    if is_tapecart(raw) { return Some((raw.to_owned(), PathBuf::new())); }
+    let volume = raw.parent()?;
+    is_tapecart(volume).then(|| (volume.to_owned(), PathBuf::from(raw.file_name().unwrap_or_default())))
+}
+
 /// Parent of a path; the parent of a drive root is "This PC" (empty path) on Windows.
 pub fn parent_of(path: &Path) -> Option<PathBuf> {
     if path.as_os_str().is_empty() {
         return None;
+    }
+    if let Some((volume, member)) = tapecart_parts(path) {
+        return if member.as_os_str().is_empty() { parent_of(&volume) } else { Some(tapecart_view(&volume)) };
     }
     if is_smb_server(path) {
         return Some(PathBuf::new());

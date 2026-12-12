@@ -957,3 +957,62 @@ fn endpoint_validation_accepts_hostnames_and_ipv6() {
     assert!(UltimateClient::new("host", 80, "bad\r\nheader").is_err());
     assert_eq!(MediaAction::for_path(Path::new("document.txt")), None);
 }
+
+#[test]
+fn tapecart_game_posts_selected_prg_bytes() {
+    let media = vec![1, 8, 11, 22, 33];
+    let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+    let dir = tempfile::tempdir().unwrap();
+    let volume = dir.path().join("collection.tcrt");
+    std::fs::write(&volume, crate::tapecart::tests::fixture()).unwrap();
+    client.perform(MediaAction::RunPrg, &MediaSource::TapecartGame(volume.join("Game.prg"))).unwrap();
+    let request = server.join().unwrap();
+    assert_eq!(request.line, "POST /v1/runners:run_prg HTTP/1.1");
+    assert_eq!(request.body, media);
+    assert_eq!(request.headers["content-type"], "application/octet-stream");
+}
+
+#[test]
+#[ignore = "requires matching OneLoad64 v5 Hucky and Magic Desk BINs"]
+fn hucky_upload_matches_reference_rom() {
+    assert_bin_upload("MONKEY_HUCKY_BIN");
+}
+
+#[test]
+#[ignore = "requires a OneLoad64 v5 Magic Desk BIN"]
+fn magic_desk_upload_matches_reference_rom() {
+    assert_bin_upload("MONKEY_MAGIC_DESK_BIN");
+}
+
+fn assert_bin_upload(variable: &str) {
+    let path = PathBuf::from(std::env::var_os(variable).unwrap());
+    verify_bin_upload(MediaSource::Local(path));
+}
+
+#[test]
+#[ignore = "requires an FTP server serving the OneLoad64 BINs folder"]
+fn ftp_1942_upload_matches_reference_rom() {
+    use monkey_commander_domain::remote::Site;
+    let site = Site::parse_url(&std::env::var("MONKEY_BIN_FTP").unwrap()).unwrap();
+    crate::net::connect(&site, Default::default(), None).unwrap();
+    for folder in ["Hucky", "MagicDesk/64kb"] {
+        verify_bin_upload(MediaSource::FtpBin(site.path(&format!("/{folder}/1942 (Music v1).bin"))));
+    }
+    crate::net::disconnect(&site);
+}
+
+fn verify_bin_upload(source: MediaSource) {
+    let reference = std::fs::read(std::env::var_os("MONKEY_MAGIC_DESK_BIN").unwrap()).unwrap();
+    let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+    client.perform(MediaAction::RunCrt, &source).unwrap();
+    let request = server.join().unwrap();
+    assert_eq!(request.line, "POST /v1/runners:run_crt HTTP/1.1");
+    assert!(request.headers["content-disposition"].ends_with(".crt\""));
+    assert_eq!(&request.body[..16], b"C64 CARTRIDGE   ");
+    assert_eq!(&request.body[22..26], &[0,19,0,1]);
+    assert_eq!(request.body.len(), 64 + reference.len() / 8192 * 8208);
+    for (bank, chip) in request.body[64..].chunks_exact(8208).enumerate() {
+        assert_eq!(&chip[..16], &[67,72,73,80,0,0,32,16,0,0,0,bank as u8,128,0,32,0]);
+        assert_eq!(&chip[16..], &reference[bank*8192..(bank+1)*8192]);
+    }
+}

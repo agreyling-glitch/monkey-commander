@@ -1,7 +1,8 @@
 use super::native::{system_library, EntryMode};
 use crate::zip::ZipWriter;
 use libloading::Library;
-use monkey_commander_domain::ops::ArchiveFormat;
+use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat};
+use super::encrypted::EncryptedWriter;
 use std::{
     ffi::{CStr, c_char, c_int, c_long, c_void},
     fs::File,
@@ -225,11 +226,15 @@ impl NativeWriter {
 }
 
 pub(crate) enum Writer {
+    Encrypted(Box<EncryptedWriter>),
     Zip(ZipWriter),
     Native(NativeWriter),
 }
 impl Writer {
-    pub fn new(file: File, format: ArchiveFormat) -> io::Result<Self> {
+    pub fn for_pack(file: File, format: ArchiveFormat, encryption: Option<ArchiveEncryption>) -> io::Result<Self> {
+        if let Some(options) = encryption {
+            return Ok(Self::Encrypted(Box::new(EncryptedWriter::new(file, format, options)?)));
+        }
         match format {
             ArchiveFormat::Zip => Ok(Self::Zip(ZipWriter::from_file(file))),
             other => NativeWriter::new(file, other).map(Self::Native),
@@ -237,6 +242,7 @@ impl Writer {
     }
     pub fn add_dir(&mut self, name: &str, time: Option<SystemTime>) -> io::Result<()> {
         match self {
+            Self::Encrypted(writer) => writer.add_dir(name, time),
             Self::Zip(z) => z.add_dir(name, time),
             Self::Native(n) => n.header(name, None, time),
         }
@@ -249,6 +255,7 @@ impl Writer {
         mut progress: impl FnMut(u64) -> io::Result<()>,
     ) -> io::Result<()> {
         let n = match self {
+            Self::Encrypted(writer) => return writer.add_file(name, file, time, progress),
             Self::Zip(zip) => return zip.add_file(name, file, time, progress),
             Self::Native(native) => native,
         };
@@ -276,6 +283,7 @@ impl Writer {
 
     pub fn finish(self) -> io::Result<()> {
         match self {
+            Self::Encrypted(writer) => writer.finish(),
             Self::Zip(z) => z.finish(),
             Self::Native(mut n) => n.check(unsafe { (n.api.close)(n.handle) }),
         }

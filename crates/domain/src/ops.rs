@@ -18,6 +18,30 @@ impl ArchiveFormat {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum ZipAes { Aes128, Aes192, #[default] Aes256 }
+
+#[derive(Clone)]
+pub struct ArchivePassword(std::sync::Arc<zeroize::Zeroizing<String>>);
+
+impl ArchivePassword {
+    pub fn new(value: &str) -> Self {
+        Self(std::sync::Arc::new(zeroize::Zeroizing::new(value.to_owned())))
+    }
+
+    pub fn expose(&self) -> &str { &self.0 }
+}
+
+impl std::fmt::Debug for ArchivePassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("[redacted]") }
+}
+
+#[derive(Clone, Debug)]
+pub enum ArchiveEncryption {
+    Zip { password: ArchivePassword, strength: ZipAes },
+    SevenZip { password: ArchivePassword, encrypt_names: bool },
+}
+
 #[derive(Clone, Debug)]
 pub enum OpSpec {
     Copy { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
@@ -29,7 +53,7 @@ pub enum OpSpec {
     DeleteArchiveMembers { archive: PathBuf, sources: Vec<PathBuf> },
     UpdateArchive { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     /// Update an existing disk image. A queued import must never fall back to a plain file copy.
-    ImportD64 { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
+    ImportDiskImage { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     Move { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     Delete { sources: Vec<PathBuf> },
     Recycle { sources: Vec<PathBuf> },
@@ -37,7 +61,7 @@ pub enum OpSpec {
     Restore { originals: Vec<PathBuf> },
     /// Undo of a move: put each `(current, original)` item back at its original path.
     MoveBack { pairs: Vec<(PathBuf, PathBuf)> },
-    Pack { sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat },
+    Pack { sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat, encryption: Option<ArchiveEncryption> },
     Unzip { archive: PathBuf, dest: PathBuf, overwrite: bool },
     /// Convert images (folders are searched recursively). With `dest` the results go
     /// there, keeping the folder structure below each selected folder; without it each
@@ -78,7 +102,7 @@ impl OpSpec {
     pub fn title(&self) -> String {
         match self {
             OpSpec::Copy { sources, dest, .. } | OpSpec::UpdateArchive { sources, dest, .. } => trf!("Копирование {} в «{}»", "Copying {} to “{}”", what(sources), folder(dest)),
-            OpSpec::ImportD64 { sources, dest, .. } => trf!("Копирование {} в образ «{}»", "Copying {} into disk image “{}”", what(sources), file_name(dest)),
+            OpSpec::ImportDiskImage { sources, dest, .. } => trf!("Копирование {} в образ «{}»", "Copying {} into disk image “{}”", what(sources), file_name(dest)),
             OpSpec::Move { sources, dest, .. } => trf!("Перемещение {} в «{}»", "Moving {} to “{}”", what(sources), folder(dest)),
             OpSpec::MoveArchiveMembers { sources, dest, .. } => trf!("Перемещение {} в «{}»", "Moving {} into “{}”", what(sources), file_name(dest)),
             OpSpec::SaveArchiveEdit { member, .. } => trf!("Сохранение «{}» в архиве", "Saving “{}” in archive", file_name(member)),
@@ -106,7 +130,7 @@ impl OpSpec {
 
     pub fn kind(&self) -> OpKind {
         match self {
-            OpSpec::UpdateArchive { .. } | OpSpec::Copy { .. } | OpSpec::ImportD64 { .. } => OpKind::Copy,
+            OpSpec::UpdateArchive { .. } | OpSpec::Copy { .. } | OpSpec::ImportDiskImage { .. } => OpKind::Copy,
             OpSpec::Move { .. } => OpKind::Move,
             OpSpec::DeleteArchiveMembers { .. } | OpSpec::Delete { .. } | OpSpec::Recycle { .. } => OpKind::Delete,
             OpSpec::Restore { .. } | OpSpec::MoveBack { .. } => OpKind::Move,
@@ -120,7 +144,7 @@ impl OpSpec {
     pub fn touched_dirs(&self) -> Vec<PathBuf> {
         let parents = |v: &[PathBuf]| v.iter().filter_map(|p| p.parent().map(Path::to_path_buf)).collect::<Vec<_>>();
         let mut out = match self {
-            OpSpec::UpdateArchive { dest, .. } | OpSpec::Copy { dest, .. } | OpSpec::ImportD64 { dest, .. } => vec![dest.clone()],
+            OpSpec::UpdateArchive { dest, .. } | OpSpec::Copy { dest, .. } | OpSpec::ImportDiskImage { dest, .. } => vec![dest.clone()],
             OpSpec::Move { sources, dest, .. } => {
                 let mut v = parents(sources);
                 v.push(dest.clone());
@@ -160,7 +184,7 @@ impl OpSpec {
     pub fn paths(&self) -> Vec<&Path> {
         let mut out: Vec<&Path> = Vec::new();
         match self {
-            OpSpec::UpdateArchive { sources, dest, .. } | OpSpec::Copy { sources, dest, .. } | OpSpec::ImportD64 { sources, dest, .. }
+            OpSpec::UpdateArchive { sources, dest, .. } | OpSpec::Copy { sources, dest, .. } | OpSpec::ImportDiskImage { sources, dest, .. }
             | OpSpec::Move { sources, dest, .. } | OpSpec::Pack { sources, dest, .. } => {
                 out.extend(sources.iter().map(PathBuf::as_path));
                 out.push(dest);
@@ -196,7 +220,7 @@ mod tests {
     #[test]
     fn importing_into_an_ftp_disk_refreshes_the_disk_and_its_ftp_folder() {
         let view = PathBuf::from("d64+ftp://user@host/SD/spare.d64");
-        let spec = OpSpec::ImportD64 { sources: Vec::new(), dest: view.clone(), overwrite: false };
+        let spec = OpSpec::ImportDiskImage { sources: Vec::new(), dest: view.clone(), overwrite: false };
         let dirs = spec.touched_dirs();
         assert!(dirs.contains(&view));
         assert!(dirs.contains(&PathBuf::from("ftp://user@host/SD")));

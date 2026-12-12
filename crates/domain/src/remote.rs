@@ -251,6 +251,10 @@ pub fn normalize(path: &Path) -> Option<PathBuf> {
 
 /// What the address bar shows for a remote path.
 pub fn display(path: &Path) -> Option<String> {
+    if let Some((volume, member)) = crate::paths::tapecart_parts(path) {
+        let name = volume.to_string_lossy();
+        return Some(if member.as_os_str().is_empty() { name.into_owned() } else { format!("{name}/{}", member.display()) });
+    }
     if let Some((image, member)) = d64_parts(path) {
         let image = image.to_str()?;
         return Some(if member.as_os_str().is_empty() { image.to_string() }

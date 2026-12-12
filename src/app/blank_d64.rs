@@ -23,6 +23,7 @@ pub(super) struct BlankDialog {
     filename: String,
     label: String,
     id: String,
+    tapecart: bool,
     first: bool,
     error: Option<String>,
     pending: Option<Receiver<Result<PathBuf, String>>>,
@@ -32,7 +33,7 @@ impl BlankDialog {
     fn new(folder: PathBuf, pane: usize, tab: usize) -> Self {
         Self {
             folder, pane, tab,
-            filename: "New disk.d64".into(), label: "NEW DISK".into(), id: "01".into(),
+            filename: "New disk.d64".into(), label: "NEW DISK".into(), id: "01".into(), tapecart: false,
             first: true, error: None, pending: None,
         }
     }
@@ -41,17 +42,18 @@ impl BlankDialog {
 
     fn start(&mut self, ctx: &egui::Context) {
         if self.busy() { return; }
-        if let Err(e) = d64::validate_blank_fields(&self.filename, &self.label, &self.id) {
+        if !self.tapecart && let Err(e) = d64::validate_blank_fields(&self.filename, &self.label, &self.id) {
             self.error = Some(e);
             return;
         }
+        let tapecart = self.tapecart;
         let folder = self.folder.clone();
         let (filename, label, id) = (self.filename.clone(), self.label.clone(), self.id.clone());
         let (tx, rx) = mpsc::channel();
         let wake = waker(ctx);
         self.error = None;
-        match std::thread::Builder::new().name("create-blank-d64".into()).spawn(move || {
-            let _ = tx.send(d64::create_blank(&folder, &filename, &label, &id));
+        match std::thread::Builder::new().name("create-blank-image".into()).spawn(move || {
+            let _ = tx.send(if tapecart { monkey_commander_infra::tapecart::create_blank(&folder, &filename, &label) } else { d64::create_blank(&folder, &filename, &label, &id) });
             wake.wake();
         }) {
             Ok(_) => self.pending = Some(rx),
@@ -63,7 +65,7 @@ impl BlankDialog {
         let result = match self.pending.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(tr!("Создание D64 было прервано.", "D64 creation was interrupted.").into()),
+            Err(TryRecvError::Disconnected) => Err(tr!("Создание образа было прервано.", "Image creation was interrupted.").into()),
         };
         self.pending = None;
         match result {
@@ -76,12 +78,18 @@ impl BlankDialog {
 impl MonkeyCommanderApp {
     pub(super) fn can_create_blank_d64(&self) -> bool { available(self.ap_ref()) }
 
-    pub(super) fn open_blank_d64(&mut self) {
+    pub(super) fn open_blank_image(&mut self, tapecart: bool) {
         if !self.can_create_blank_d64() {
             self.toast(tr!("Откройте обычную папку или папку на Ultimate через Ctrl+K → Ultimate.", "Open a local folder or connect to an Ultimate folder via Ctrl+K → Ultimate."), true);
             return;
         }
-        self.modal = Modal::CreateBlankD64(Box::new(BlankDialog::new(self.ap_ref().path.clone(), self.active, self.sides[self.active].cur)));
+        let mut dialog = BlankDialog::new(self.ap_ref().path.clone(), self.active, self.sides[self.active].cur);
+        if tapecart {
+            dialog.tapecart = true;
+            dialog.filename = "New volume.tcrt".into();
+            dialog.label = "TAPECART".into();
+        }
+        self.modal = Modal::CreateBlankD64(Box::new(dialog));
     }
 
     pub(super) fn blank_d64_ui(&mut self, ctx: &egui::Context, d: &mut BlankDialog, esc: bool, enter: bool) -> bool {
@@ -99,13 +107,13 @@ impl MonkeyCommanderApp {
         let mut submit = false;
         let mut cancel = esc && !busy;
         dialog(ctx, "create-blank-d64", 440.0_f32.min(ctx.content_rect().width() - 36.0), |ui| {
-            dialog_header(ui, Glyph::Drive, BLUE(), tr!("Создать пустой D64", "Create blank D64"), Some(&remote::shown(&d.folder)));
+            dialog_header(ui, Glyph::Drive, BLUE(), if d.tapecart { tr!("Создать том Tapecart", "Create Tapecart volume") } else { tr!("Создать пустой D64", "Create blank D64") }, Some(&remote::shown(&d.folder)));
             ui.add_enabled_ui(!busy, |ui| {
                 for (index, (caption, text)) in [
                     (tr!("Имя файла", "Filename"), &mut d.filename),
-                    (tr!("Метка диска", "Disk label"), &mut d.label),
+                    (if d.tapecart { tr!("Имя тома", "Volume label") } else { tr!("Метка диска", "Disk label") }, &mut d.label),
                     (tr!("ID диска", "Disk ID"), &mut d.id),
-                ].into_iter().enumerate() {
+                ].into_iter().take(if d.tapecart { 2 } else { 3 }).enumerate() {
                     let label = ui.label(caption);
                     let mut edit = egui::TextEdit::singleline(text).desired_width(f32::INFINITY).show(ui);
                     let response = edit.response.response.labelled_by(label.id);

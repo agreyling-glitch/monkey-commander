@@ -13,6 +13,9 @@ pub fn update_target(path: &Path) -> Option<(PathBuf, PathBuf, monkey_commander_
     if disk_location(&archive, &folder).ok()?.is_some() { return None; }
     Some((archive, folder, format))
 }
+mod encrypted;
+mod protected;
+pub mod passwords;
 pub(crate) mod writer;
 mod reader;
 pub(crate) use reader::Reader;
@@ -37,6 +40,7 @@ use std::{
 };
 
 pub fn location(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    if let Some(parts) = monkey_commander_domain::paths::tapecart_parts(path) { return Some(parts); }
     if monkey_commander_domain::remote::is_d64_view(path) {
         return monkey_commander_domain::remote::d64_parts(path);
     }
@@ -45,7 +49,7 @@ pub fn location(path: &Path) -> Option<(PathBuf, PathBuf)> {
     }
     path.ancestors()
         .find(|p| {
-            (is_extended_archive(p) || p.extension()
+            (is_extended_archive(p) || monkey_commander_domain::paths::is_tapecart(p) || p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("d64")))
                 && p.is_file()
         })
@@ -506,7 +510,7 @@ mod tests {
         let bytes = b"%PDF-1.4\n%%EOF\n";
         fs::write(docs.join("Manual.pdf"), bytes).unwrap();
         let archive = f.root.join("manual.7z");
-        f.run(OpSpec::Pack { sources: vec![docs], dest: archive.clone(), format: SevenZip }).unwrap();
+        f.run(OpSpec::Pack { encryption: None, sources: vec![docs], dest: archive.clone(), format: SevenZip }).unwrap();
         let copy = crate::xfer::prepare_open_copy(&f.root, "Manual.pdf").unwrap();
         f.copy(vec![archive.join("docs/Manual.pdf")], copy.clone(), true).unwrap();
         assert_eq!(copy.file_name().unwrap(), "Manual.pdf");
@@ -524,7 +528,7 @@ mod tests {
         fs::write(&extra, [0, 254, 1]).unwrap();
         for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZip, ArchiveFormat::TarGz] {
             let archive = folder.join(format!("test.{}", format.extension()));
-            let pack = || f.run(OpSpec::Pack { sources: vec![folder.clone(), extra.clone()], dest: archive.clone(), format });
+            let pack = || f.run(OpSpec::Pack { encryption: None, sources: vec![folder.clone(), extra.clone()], dest: archive.clone(), format });
             pack().unwrap();
             let original = fs::read(&archive).unwrap();
             assert!(pack().is_err());
@@ -552,7 +556,7 @@ mod tests {
         fs::write(&new, b"shortcut bytes").unwrap();
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("updated.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![folder.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![folder.clone()], dest: archive.clone(), format }).unwrap();
             let update = |dest, sources, overwrite| f.run(OpSpec::UpdateArchive { sources, dest, overwrite });
             update(archive.clone(), vec![new.clone()], false).unwrap();
             for overwrite in [false, true] {
@@ -579,7 +583,7 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("tree.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![folder.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![folder.clone()], dest: archive.clone(), format }).unwrap();
             let copy = |overwrite| f.run(OpSpec::UpdateArchive { sources: vec![source.clone()], dest: archive.join("destination"), overwrite });
             fs::write(source.join("nested/data"), b"first").unwrap();
             fs::write(source.join("keep"), b"keep").unwrap();
@@ -608,7 +612,7 @@ mod tests {
         let flag = AtomicBool::new(false);
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("delete.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
             let delete = |names: &[&str]| f.run(OpSpec::DeleteArchiveMembers {
                 archive: archive.clone(), sources: names.iter().map(|n| archive.join(n)).collect()
             });
@@ -637,7 +641,7 @@ mod tests {
         fs::create_dir_all(src.join("occupied")).unwrap();
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("moving.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![src.clone(), dest.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![src.clone(), dest.clone()], dest: archive.clone(), format }).unwrap();
             let mv = |names: &[&str], target: &str| f.run(OpSpec::MoveArchiveMembers {
                 archive: archive.clone(), sources: names.iter().map(|p| archive.join(p)).collect(), dest: if target.is_empty() { archive.clone() } else { archive.join(target) }
             });
@@ -667,7 +671,7 @@ mod tests {
         fs::write(docs.join("keep.txt"), b"keep").unwrap();
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("edit.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
             let member = archive.join("docs/notes.txt");
             let save = |old: &'static str, new: &'static str| {
                 let path = member.clone();
@@ -697,7 +701,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("edits.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
             let parent = archive.join("docs");
             let create = || f.run(OpSpec::CreateArchiveFile { parent: parent.clone(), name: "test.txt".into() });
             create().unwrap();
@@ -725,7 +729,7 @@ mod tests {
         fs::write(&source, b"notes").unwrap();
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("folders.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![source.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![source.clone()], dest: archive.clone(), format }).unwrap();
             let create = |parent: &Path, name: &str| f.run(OpSpec::CreateArchiveFolder { parent: parent.to_owned(), name: name.into() });
             create(&archive, "Docs").unwrap();
             let docs = archive.join("Docs");
@@ -758,7 +762,7 @@ mod tests {
         fs::write(docs.join("sub/keep"), b"keep").unwrap();
         for format in [Zip, SevenZip, TarGz] {
             let archive = f.root.join(format!("rename.{}", format.extension()));
-            f.run(OpSpec::Pack { sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
+            f.run(OpSpec::Pack { encryption: None, sources: vec![docs.clone()], dest: archive.clone(), format }).unwrap();
             let rename = |old: &str, name: &str| f.run(OpSpec::RenameArchiveMember { archive: archive.clone(), source: archive.join(old), name: name.into() });
             let before = fs::read(&archive).unwrap();
             assert!(rename("docs/sub/file", "keep").is_err());
@@ -825,7 +829,7 @@ mod tests {
         fs::write(&other, d64_fixture()).unwrap();
         let (served, site) = crate::ftp_test_server::served("d64-import-source");
         fs::write(served.join("home/relay.seq"), [0, 13, 255]).unwrap();
-        let import = |sources, overwrite| f.run(OpSpec::ImportD64 { sources, dest: target.clone(), overwrite });
+        let import = |sources, overwrite| f.run(OpSpec::ImportDiskImage { sources, dest: target.clone(), overwrite });
         import(vec![host.clone(), archive.join("docs/notes.seq"), other.join("SAME.prg"), site.path("/home/relay.seq")], false).unwrap();
         let flag = AtomicBool::new(false);
         let payload = |name: &str| read(&target.join(name), 500, false, &flag).unwrap().0;
@@ -847,7 +851,7 @@ mod tests {
         assert_eq!(payload("GAME.prg"), [1, 8, 32]);
         let nested = archive.join("nested.d64");
         assert!(!is_d64_destination(&nested));
-        assert!(f.run(OpSpec::ImportD64 { sources: vec![host], dest: nested, overwrite: true }).is_err());
+        assert!(f.run(OpSpec::ImportDiskImage { sources: vec![host], dest: nested, overwrite: true }).is_err());
         crate::net::disconnect(&site);
         fs::remove_dir_all(served).unwrap();
     }
@@ -862,7 +866,7 @@ mod tests {
         fs::write(&source, [1, 8, 0]).unwrap();
         let folder = f.root.join("folder.seq");
         fs::create_dir(&folder).unwrap();
-        let import = |sources, dest: &Path| f.run(OpSpec::ImportD64 { sources, dest: dest.to_owned(), overwrite: true });
+        let import = |sources, dest: &Path| f.run(OpSpec::ImportDiskImage { sources, dest: dest.to_owned(), overwrite: true });
         for invalid in [&folder, &f.root.join("missing.seq"), &f.zip] {
             assert!(import(vec![source.clone(), invalid.clone()], &target).is_err());
             assert_eq!(fs::read(&target).unwrap(), original);
@@ -1066,7 +1070,7 @@ mod tests {
         assert_eq!(fs::read(storage.join("home/extracted.prg")).unwrap(), [1, 8, 1]);
         let target = f.root.join("copies.d64");
         fs::write(&target, blank::blank_d64()).unwrap();
-        f.run(OpSpec::ImportD64 { sources: vec![member.clone()], dest: target.clone(), overwrite: false }).unwrap();
+        f.run(OpSpec::ImportDiskImage { sources: vec![member.clone()], dest: target.clone(), overwrite: false }).unwrap();
         assert_eq!(read(&target.join("SAME (2).prg"), 32, false, &flag).unwrap().0, [1, 8, 1]);
         f.copy(vec![raw.clone()], out.clone(), false).unwrap();
         assert_eq!(fs::read(out.join("game.D64")).unwrap(), original);

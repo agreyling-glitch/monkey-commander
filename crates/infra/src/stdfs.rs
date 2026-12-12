@@ -89,6 +89,9 @@ impl FileSystem for StdFs {
         if remote::is_remote(dir) {
             return crate::net::read_panel_dir(dir, cancel, refresh);
         }
+        if let Some((archive, _)) = crate::archive::location(dir) {
+            crate::archive::passwords::unlock(&archive, cancel)?;
+        }
         self.read_dir(dir, cancel)
     }
 
@@ -110,7 +113,9 @@ impl FileSystem for StdFs {
         // bare server with std::fs would reject it before its shares could load.
         if is_smb_server(dir) { return Ok(()); }
         if remote::is_remote(dir) { return crate::net::check_dir(dir); }
-        if crate::archive::location(dir).is_some() {
+        if let Some((archive, _)) = crate::archive::location(dir) {
+            // The panel listing worker prompts for locked archives after navigation.
+            if crate::archive::passwords::locked(&archive).map_err(|e| e.to_string())? { return Ok(()); }
             return crate::archive::read_dir(dir, &AtomicBool::new(false)).map(|_| ()).map_err(|e| e.to_string());
         }
         fs::read_dir(dir).map(|_| ()).map_err(|e| format!("{}: {}", dir.display(), e))

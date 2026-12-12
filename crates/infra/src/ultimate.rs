@@ -3,7 +3,10 @@
 
 pub mod audio;
 mod disk_set;
+mod discovery;
+pub use discovery::discover;
 mod freeze;
+mod hucky;
 pub mod keyboard;
 pub mod live;
 mod mounted;
@@ -136,6 +139,8 @@ pub enum MountMode {
 pub enum MediaSource {
     Local(PathBuf),
     Device(String),
+    FtpBin(PathBuf),
+    TapecartGame(PathBuf),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,7 +180,7 @@ impl MediaAction {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "prg" => Some(Self::RunPrg),
-            "crt" => Some(Self::RunCrt),
+            "crt" | "bin" => Some(Self::RunCrt),
             "sid" => Some(Self::PlaySid),
             "d64" | "d71" | "d81" | "g64" | "g71" => Some(Self::Mount {
                 drive: Drive::A,
@@ -435,7 +440,8 @@ impl UltimateClient {
 
     fn perform_media(&self, action: MediaAction, source: &MediaSource) -> Result<(), String> {
         let path = match source {
-            MediaSource::Local(path) => path.as_path(),
+            MediaSource::TapecartGame(_) => Path::new("tapecart.prg"),
+            MediaSource::Local(path) | MediaSource::FtpBin(path) => path.as_path(),
             MediaSource::Device(path) => Path::new(path),
         };
         let extension = path
@@ -470,6 +476,15 @@ impl UltimateClient {
         };
         let url = format!("{}/{route}", self.base);
         let response = match source {
+            MediaSource::TapecartGame(game) => {
+                if !crate::tapecart::is_game(game) { return Err("Select a Tapecart game.".into()); }
+                let (bytes, _) = crate::archive::read(game, 65538, false, &Default::default()).map_err(|e| e.to_string())?;
+                self.headers(self.agent.post(&url))
+                .header("Content-Type", "application/octet-stream")
+                .header("Content-Disposition", "attachment; filename=\"tapecart.prg\"")
+                .send(bytes.as_slice())
+            },
+            MediaSource::Device(_) if extension == "bin" => return Err("Select the BIN in its connected Ultimate FTP pane.".into()),
             MediaSource::Device(path) => {
                 let key = if matches!(action, MediaAction::Mount { .. }) {
                     "image"
@@ -481,10 +496,11 @@ impl UltimateClient {
                     .query(key, path)
                     .send_empty()
             }
-            MediaSource::Local(path) => {
+            MediaSource::Local(path) | MediaSource::FtpBin(path) => {
                 let request = self.headers(self.agent.post(&url)).query_pairs(query);
                 // A basename is enough for firmware to label the uploaded file.
-                let filename = path
+                let upload_path = if extension == "bin" { path.with_extension("crt") } else { path.clone() };
+                let filename = upload_path
                     .file_name()
                     .ok_or("Select a media file.")?
                     .to_string_lossy()
@@ -492,20 +508,30 @@ impl UltimateClient {
                         |c: char| c.is_control() || matches!(c, '"' | '\\' | '/'),
                         "_",
                     );
-                let mut file = std::fs::File::open(path)
-                    .map_err(|e| format!("Cannot open the media file: {e}"))?;
                 let request = request
                     .header("Content-Type", "application/octet-stream")
                     .header(
                         "Content-Disposition",
                         format!("attachment; filename=\"{filename}\""),
                     );
-                if action == MediaAction::RunCrt
-                    && let Some(checkpoint) = freeze::upgrade_local_checkpoint(&mut file)?
-                {
-                    request.send(checkpoint.as_slice())
+                if matches!(source, MediaSource::FtpBin(_)) {
+                    if extension != "bin" { return Err("Expected a cartridge BIN.".into()); }
+                    let (bytes, total) = crate::xfer::read_limited(path, hucky::MAX_ROM_BYTES + 1)
+                        .map_err(|e| format!("Cannot read the BIN over FTP: {e}"))?;
+                    if total != bytes.len() as u64 { return Err("Incomplete or oversized FTP BIN.".into()); }
+                    request.send(hucky::cartridge(bytes.as_slice())?.as_slice())
                 } else {
-                    request.send(file)
+                    let mut file = std::fs::File::open(path)
+                        .map_err(|e| format!("Cannot open the media file: {e}"))?;
+                    if extension == "bin" {
+                        request.send(hucky::cartridge(file)?.as_slice())
+                    } else if action == MediaAction::RunCrt
+                        && let Some(checkpoint) = freeze::upgrade_local_checkpoint(&mut file)?
+                    {
+                        request.send(checkpoint.as_slice())
+                    } else {
+                        request.send(file)
+                    }
                 }
             }
         };

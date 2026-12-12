@@ -5,6 +5,7 @@ edition = "2024"
 description = "Monkey Commander domain model: entries, sorting and filtering, path rules, operation specs. No I/O, no UI."
 
 [dependencies]
+zeroize = "1"
 chrono = { workspace = true }
 regex = { workspace = true }
 percent-encoding = "2"

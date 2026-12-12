@@ -58,7 +58,7 @@ fn load_document(
     duplicate: bool,
 ) -> Result<(Document, String), Box<dyn std::error::Error>> {
     let ext = path.extension().unwrap_or_default();
-    if ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("usr") {
+    if ["prg", "usr", "bin"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)) {
         let (bytes, info) = hex::load(path, cancel, ext.eq_ignore_ascii_case("prg"))?;
         return Ok((Document::Hex(bytes), info));
     }
@@ -73,6 +73,8 @@ fn load_document(
     }
     let (content, info) = if let Some(format) = DiskFormat::for_path(path) {
         disk::load(format, path, cancel)?
+    } else if monkey_commander_domain::paths::is_tapecart(path) {
+        disk::load_tapecart(path)?
     } else if !is_photo_extension(&ext.to_string_lossy().to_ascii_lowercase())
         && monkey_commander_infra::archive::is_d64_member(path)
     {

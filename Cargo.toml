@@ -8,7 +8,7 @@ regex = "1"
 
 [package]
 name = "monkey-commander"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 description = "Monkey Commander — a dual-pane file manager with F1–F12 hotkeys"
 
@@ -17,6 +17,7 @@ name = "monkey-commander"
 path = "src/main.rs"
 
 [dependencies]
+zeroize = "1"
 monkey-commander-domain = { path = "crates/domain" }
 monkey-commander-core = { path = "crates/core" }
 monkey-commander-infra = { path = "crates/infra" }

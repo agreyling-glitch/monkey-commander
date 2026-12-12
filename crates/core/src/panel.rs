@@ -593,7 +593,8 @@ impl Panel {
         self.after = AfterLoad::default();
         if !was_results {
             // coming up from a subfolder: put the cursor on it
-            let disk = monkey_commander_domain::remote::d64_parts(&prev).filter(|(_, member)| member.as_os_str().is_empty());
+            let disk = monkey_commander_domain::remote::d64_parts(&prev)
+                .or_else(|| monkey_commander_domain::paths::tapecart_parts(&prev)).filter(|(_, member)| member.as_os_str().is_empty());
             let previous_entry = disk.as_ref().map_or(prev.as_path(), |(image, _)| image.as_path());
             if let Ok(rest) = previous_entry.strip_prefix(&self.path) {
                 if let Some(first) = rest.components().next() {

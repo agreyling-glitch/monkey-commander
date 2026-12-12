@@ -6,7 +6,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-- The homepage compares archive operations for ZIP, 7z, tar.gz, and RAR.
+## [0.9.0] — 2026-12-12
+
+- Fixed Ultimate discovery on Windows PCs with multiple network adapters by broadcasting on each IPv4 subnet.
+
+- Find Ultimate devices on the local network from Connect to Server and select a result to fill the server address.
+
+- Redesigned the C64 Ultimate media dialog with a prominent filename, individual drive panels, expandable peripheral status, and grouped power controls.
+
+- Right-click a OneLoad64 Magic Desk or Hucky BIN in the connected Ultimate FTP pane to run the cartridge on that device.
+
+- Run local OneLoad64 Magic Desk BINs from the same context-menu action as Hucky BINs. The website lists cartridge preview and launch operations.
+
+- Right-click a local OneLoad64 Hucky BIN to run it on C64 Ultimate as a Magic Desk cartridge.
+
+- Press F3 on a raw BIN file to inspect its bytes in the hex and PETSCII viewer.
+
+- Right-click a standalone PRG on the PC or in a connected C64 Ultimate FTP pane and choose **Run on C64 Ultimate**.
+
+- Press F3 on a compatible Tapecart (.tcrt) volume to view its PRG filenames, sizes, and load addresses.
+
+- Create blank Tapecart volumes locally or on a connected C64 Ultimate, and use F5 to add or replace PRGs in compatible volumes.
+- Browse OneLoad64 Tapecart volumes as folders and right-click a game to run it on a connected C64 Ultimate.
+- Opening or extracting an encrypted ZIP or 7z prompts for its password, including when 7z filenames are encrypted.
+- ZIP and 7z creation supports password encryption with AES-256 by default. ZIP also offers AES-128 and AES-192, and 7z can encrypt filenames.
+- A dotted grip in the lower-right corner of the function-key bar lets you drag to resize the window.
+- The homepage compares archive operations and encryption options for ZIP, 7z, tar.gz, and RAR, and lists supported operations for Commodore disk images and OneLoad64 Tapecart (.tcrt) volumes.
 - The homepage explains how to start CRT cartridges from a PC folder or the C64 Ultimate’s storage using Run Cart.
 
 ## [0.8.0] — 2026-12-09

@@ -82,8 +82,8 @@ impl Queue {
             let Some(res) = job.finished.take() else { continue };
             // A remote D64 write can return a recovery path after the user pressed
             // Cancel. Keep that error in the queue when publication has begun.
-            let remote_disk = matches!(&t.spec, OpSpec::ImportD64 { dest, .. }
-                if monkey_commander_domain::remote::is_d64_view(dest));
+            let remote_disk = matches!(&t.spec, OpSpec::ImportDiskImage { dest, .. }
+                if monkey_commander_domain::remote::is_d64_view(dest) || monkey_commander_domain::paths::tapecart_parts(dest).is_some());
             let cancelled = job.cancel.load(Ordering::Relaxed) && res.as_ref().is_err_and(|e|
                 !remote_disk || e == monkey_commander_domain::tr!("Отменено", "Cancelled"));
             let moved = std::mem::take(&mut job.moved);
@@ -172,7 +172,7 @@ mod tests {
         let ops = FakeOps { started: Default::default() };
         let mut q = Queue::default();
         let zip = PathBuf::from("/d/a.zip");
-        q.push(OpSpec::Pack { format: monkey_commander_domain::ops::ArchiveFormat::Zip, sources: vec![PathBuf::from("/d/src")], dest: zip.clone() });
+        q.push(OpSpec::Pack { encryption: None, format: monkey_commander_domain::ops::ArchiveFormat::Zip, sources: vec![PathBuf::from("/d/src")], dest: zip.clone() });
         q.push(OpSpec::Unzip { archive: zip.clone(), dest: PathBuf::from("/d/out"), overwrite: false });
         q.push(OpSpec::Delete { sources: vec![] });
         let done = wait(&mut q, &ops);
@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn cancelling_an_ultimate_import_preserves_a_reported_recovery_error() {
         let mut q = Queue { paused: true, ..Default::default() };
-        q.push(OpSpec::ImportD64 { sources: Vec::new(), dest: "d64+ftp://user@host/spare.d64".into(), overwrite: false });
+        q.push(OpSpec::ImportDiskImage { sources: Vec::new(), dest: "d64+ftp://user@host/spare.d64".into(), overwrite: false });
         let error = "Kept the previous image at /SD/recovery/original.bak";
         q.tasks[0].state = State::Running(Job::spawn(String::new(), false, Waker::noop(), move |_| Err(error.into())));
         q.cancel(q.tasks[0].id);

@@ -197,6 +197,7 @@ impl MonkeyCommanderApp {
                 out.item(ui, Some(Glyph::FolderPlus), tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
                 out.item(ui, Some(Glyph::Document), tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
                 out.item(ui, Some(Glyph::Drive), tr!("Создать пустой D64…", "Create blank D64…"), "", self.can_create_blank_d64(), Action::CreateBlankD64);
+                out.item(ui, Some(Glyph::Game), tr!("Создать том Tapecart…", "Create Tapecart volume…"), "", self.can_create_blank_d64(), Action::CreateBlankTapecart);
                 menu_sep(ui);
                 out.item(ui, None, tr!("Переименовать", "Rename"), "F2", has_cur, Action::Rename);
                 out.item(ui, None, tr!("Групповое переименование…", "Multi-rename…"), "Ctrl+M", has_targets, Action::MultiRename);

@@ -17,7 +17,7 @@ const CONNECT: &str =
     "Connect via Ctrl+K → Ultimate so the mounted drives can be checked before editing this D64.";
 
 pub(super) fn destination(view: &Path) -> Result<(Site, String), String> {
-    let (raw, member) = remote::d64_parts(view).ok_or("Invalid remote D64 location.")?;
+    let (raw, member) = remote::d64_parts(view).or_else(|| monkey_commander_domain::paths::tapecart_parts(view)).ok_or("Invalid remote D64 location.")?;
     if !member.as_os_str().is_empty() {
         return Err("Choose the remote D64 itself as the destination.".into());
     }
@@ -34,19 +34,19 @@ pub(super) fn destination(view: &Path) -> Result<(Site, String), String> {
     Ok((site, path))
 }
 
-fn read_image(file: &ftp::Remote) -> io::Result<Vec<u8>> {
+fn read_image(file: &ftp::Remote, limit: usize) -> io::Result<Vec<u8>> {
     let item = file.entry()?.ok_or(io::ErrorKind::NotFound)?;
     if item.is_dir || item.is_link {
         return Err(io::Error::other("The FTP image must be a regular file."));
     }
-    if item.len > d64::MAX_IMAGE_BYTES as u64 {
+    if item.len > limit as u64 {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     let mut data = Vec::new();
     file.reader()?
-        .take((d64::MAX_IMAGE_BYTES + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut data)?;
-    if data.len() > d64::MAX_IMAGE_BYTES {
+    if data.len() > limit {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     if item.len != 0 && item.len != data.len() as u64 {
@@ -66,8 +66,10 @@ impl Snapshot {
         let (site, path) = destination(view)?;
         let target = ftp::Remote::open(site, path).map_err(|e| e.to_string())?;
         let client = target.current_ultimate().ok_or(CONNECT)?;
-        client.ensure_image_unmounted(&target.path)?;
-        let data = read_image(&target).map_err(|e| format!("{}: {e}", target.path))?;
+        let is_disk = remote::is_d64_view(view);
+        if is_disk { client.ensure_image_unmounted(&target.path)?; }
+        let limit = if is_disk { d64::MAX_IMAGE_BYTES } else { crate::tapecart::MAX_IMAGE_BYTES };
+        let data = read_image(&target, limit).map_err(|e| format!("{}: {e}", target.path))?;
         Ok(Self {
             target,
             client,
@@ -106,14 +108,14 @@ impl Snapshot {
             verify(
                 &self.target,
                 &self.data,
-                "The original D64 changed during the import. Retry the operation.",
+                "The original image changed during the import. Retry the operation.",
             )?;
             // Keep mounts from this app out of both publication and any rollback.
             _mount_guard = Some(self.client.lock_mount_changes().map_err(io::Error::other)?);
             self.check_session()?;
-            self.client
-                .ensure_image_unmounted(&self.target.path)
-                .map_err(io::Error::other)?;
+            if !monkey_commander_domain::paths::is_tapecart(Path::new(&self.target.path)) {
+                self.client.ensure_image_unmounted(&self.target.path).map_err(io::Error::other)?;
+            }
             self.check_session()?;
             rep.check()?;
             // Cancellation stops here. Once a rename begins, finish or recover the transaction.
@@ -121,18 +123,18 @@ impl Snapshot {
             verify(
                 &workspace.backup,
                 &self.data,
-                "The D64 changed before publication.",
+                "The image changed before publication.",
             )?;
             if self.target.entry()?.is_some() {
                 return Err(io::Error::other(
-                    "Another file appeared at the D64 destination.",
+                    "Another file appeared at the image destination.",
                 ));
             }
             workspace.staged.rename_once(&self.target)?;
             verify(
                 &self.target,
                 edited,
-                "The updated D64 could not be verified at its final path.",
+                "The updated image could not be verified at its final path.",
             )?;
             Ok(())
         })();
@@ -149,7 +151,7 @@ impl Snapshot {
             .and_then(|()| workspace.dir.release_dir())
             .map_err(|e| {
                 format!(
-                    "The updated D64 was verified. Could not clean up {}: {e}",
+                    "The updated image was verified. Could not clean up {}: {e}",
                     workspace.dir.path
                 )
             })
@@ -157,7 +159,7 @@ impl Snapshot {
 }
 
 fn verify(file: &ftp::Remote, expected: &[u8], message: &str) -> io::Result<()> {
-    if read_image(file)? != expected {
+    if read_image(file, expected.len())? != expected {
         return Err(io::Error::other(message.to_owned()));
     }
     Ok(())
@@ -362,7 +364,7 @@ mod tests {
     }
 
     fn import(sources: &[PathBuf], dest: &Path, overwrite: bool) -> Result<String, String> {
-        let op = OpSpec::ImportD64 {
+        let op = OpSpec::ImportDiskImage {
             sources: sources.to_owned(),
             dest: dest.to_owned(),
             overwrite,
@@ -376,6 +378,35 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         panic!("The FTP import did not finish")
+    }
+
+    #[test]
+    fn tapecart_local_and_ultimate_ftp_create_import_and_overwrite() {
+        let (storage, site) = crate::ftp_test_server::served("tapecart-import");
+        status(&site, 0, |_| EMPTY).join().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let sources = [local.path().join("Game.prg"), local.path().join("Other.prg")];
+        let cancel = Default::default();
+        for folder in [local.path().to_owned(), site.path("/home")] {
+            let path = crate::tapecart::create_blank(&folder, "Demo", "DEMO").unwrap();
+            assert!(crate::tapecart::create_blank(&folder, "Demo", "OTHER").is_err());
+            let view = if remote::is_remote(&path) { monkey_commander_domain::paths::tapecart_view(&path) } else { path.clone() };
+            assert!(crate::archive::read_dir(&view, &cancel).unwrap().is_empty());
+            fs::write(&sources[0], [1, 8, 42]).unwrap();
+            fs::write(&sources[1], [0, 16, 99]).unwrap();
+            import(&sources, &view, false).unwrap();
+            fs::write(&sources[0], [1, 8, 55]).unwrap();
+            import(&sources[..1], &view, false).unwrap();
+            let read = |name: &str| crate::archive::read(&view.join(name), 100, false, &cancel).unwrap().0;
+            assert_eq!(read("Game.prg"), [1, 8, 42]);
+            fs::write(&sources[1], [0]).unwrap();
+            assert!(import(&sources, &view, true).is_err());
+            assert_eq!(read("Game.prg"), [1, 8, 42]);
+            import(&sources[..1], &view, true).unwrap();
+            assert_eq!(read("Game.prg"), [1, 8, 55]);
+            assert_eq!(read("Other.prg"), [0, 16, 99]);
+        }
+        assert_eq!(fs::read_dir(storage.join("home")).unwrap().count(), 1);
     }
 
     #[test]
@@ -480,7 +511,7 @@ mod tests {
         fs::write(&local, b"competing bytes").unwrap();
         assert!(work.recover(&file).unwrap_err().contains(&work.backup.path));
         assert_eq!(fs::read(&local).unwrap(), b"competing bytes");
-        assert_eq!(read_image(&work.backup).unwrap(), b"original");
+        assert_eq!(read_image(&work.backup, 100).unwrap(), b"original");
         fs::remove_file(&local).unwrap();
         work.recover(&file).unwrap();
         assert_eq!(fs::read(&local).unwrap(), b"original");

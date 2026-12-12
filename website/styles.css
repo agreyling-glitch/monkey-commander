@@ -501,32 +501,39 @@ h2 span {
   margin-top: .75rem;
 }
 
-.archive-support {
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: .75rem;
+}
+
+.format-support {
   width: 100%;
+  min-width: 29rem;
   border-collapse: collapse;
   table-layout: fixed;
   font-size: .95rem;
 }
 
-.archive-support caption {
+.format-support caption {
   margin: 1rem 0 .45rem;
   text-align: left;
   font-weight: 700;
 }
 
-.archive-support th,.archive-support td {
+.format-support th,.format-support td {
   padding: .45rem .35rem;
   border-bottom: 1px solid #c9c4b8;
   text-align: center;
   overflow-wrap: break-word;
 }
 
-.archive-support th:first-child {
-  width: 56%;
+.format-support th:first-child {
+  width: 38%;
   text-align: left;
 }
 
-.archive-support tbody th {
+.format-support tbody th {
   font-weight: 400;
 }
 

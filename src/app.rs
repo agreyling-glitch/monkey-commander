@@ -36,7 +36,7 @@ mod rename;
 mod preview;
 mod checksum;
 mod archive_edits;
-use monkey_commander_domain::ops::ArchiveFormat;
+use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat, ArchivePassword, ZipAes};
 mod columns;
 mod remote;
 mod ultimate;
@@ -142,6 +142,7 @@ pub enum Action {
     AddFavorite,
     NewFile,
     CreateBlankD64,
+    CreateBlankTapecart,
     CreateWindows,
     Quit,
     ToggleHidden,
@@ -198,6 +199,7 @@ pub enum Action {
     CancelSizes,
     Connect,
     Ultimate(Option<PathBuf>),
+    RunPrg(monkey_commander_domain::remote::Site, PathBuf),
     RunCart(monkey_commander_domain::remote::Site, PathBuf),
     PlaySid(monkey_commander_domain::remote::Site, PathBuf),
     UltimateDiskSet(Vec<PathBuf>),
@@ -241,9 +243,17 @@ fn fkey_color(i: usize) -> Color32 {
     }
 }
 
+#[derive(Default)]
+struct PackOptions {
+    encrypt: bool,
+    password: zeroize::Zeroizing<String>,
+    strength: ZipAes,
+    encrypt_names: bool,
+}
+
 enum InputKind {
     Selection(bool),
-    Pack(Vec<PathBuf>, ArchiveFormat),
+    Pack(Vec<PathBuf>, ArchiveFormat, PackOptions),
     Rename(PathBuf),
     RenameArchive(PathBuf, PathBuf),
     MkDirArchive(PathBuf),
@@ -254,6 +264,11 @@ enum InputKind {
 }
 
 enum Modal {
+    ArchivePassword {
+        request: monkey_commander_infra::archive::passwords::PasswordRequest,
+        password: zeroize::Zeroizing<String>,
+        first: bool,
+    },
     SaveArchiveEdit { copy: PathBuf, member: PathBuf, edited: String, original: String },
     Checksum(checksum::Calculator),
     None,
@@ -516,6 +531,7 @@ pub struct MonkeyCommanderApp {
     pane_rects: [Option<Rect>; 2],
     settings: Settings,
     modal: Modal,
+    archive_prompts: std::sync::mpsc::Receiver<monkey_commander_infra::archive::passwords::PasswordRequest>,
     queue: Queue,
     /// Expanded queue panel is shown (Ctrl+J).
     queue_open: bool,
@@ -728,6 +744,7 @@ impl MonkeyCommanderApp {
         let home = config::home();
         theme::apply(&cc.egui_ctx, &settings.appearance);
         hotkeys::install(hotkeys::Keymap::with_overrides(&settings.hotkeys));
+        let archive_prompts = monkey_commander_infra::archive::passwords::install(waker(&cc.egui_ctx));
         let services = monkey_commander_infra::services(waker(&cc.egui_ctx));
         let drives = services.fs.drives();
         let right_start = drives.first().cloned().unwrap_or_else(|| home.clone());
@@ -762,6 +779,7 @@ impl MonkeyCommanderApp {
             active,
             pane_rects: [None, None],
             settings,
+            archive_prompts,
             modal: Modal::None,
             queue: Queue::default(),
             queue_open: false,
@@ -1346,10 +1364,11 @@ impl MonkeyCommanderApp {
             }
             Action::Disconnect => self.disconnect_current(),
             Action::Ultimate(source) => self.open_ultimate(source),
+            Action::RunPrg(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunPrg),
             Action::RunCart(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunCrt),
             Action::PlaySid(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::PlaySid),
             Action::UltimatePane(site, cmd) => self.run_ultimate_pane(ctx, &site, cmd),
-            Action::CreateBlankD64 => self.open_blank_d64(),
+            Action::CreateBlankD64 | Action::CreateBlankTapecart => self.open_blank_image(a == Action::CreateBlankTapecart),
             Action::UltimateDiskSet(paths) => self.open_ultimate_disk_set(paths),
             Action::DisconnectFrom(path) => self.disconnect_from(&path),
             Action::TabClosed(path) => self.tab_closed(&path),
@@ -1632,7 +1651,7 @@ impl MonkeyCommanderApp {
                 let text = if dir.as_os_str().is_empty() { name } else { dir.join(name).display().to_string() };
                 let label = trf!("Будет упаковано: {}", "Will be packed: {}", items_text(sources.len() as u64));
                 self.modal = Modal::Input {
-                    kind: InputKind::Pack(sources, format),
+                    kind: InputKind::Pack(sources, format, PackOptions::default()),
                     title: trf!("Создать архив {}", "Create {} archive", format.label()),
                     label,
                     text,
@@ -1727,7 +1746,7 @@ impl MonkeyCommanderApp {
                     };
                     return;
                 }
-                let disk_image = (a == Action::Copy && d64_import_target(&other, true)).then(|| other.clone());
+                let disk_image = (a == Action::Copy && (d64_import_target(&other, true) || monkey_commander_infra::tapecart::is_destination(&other))).then(|| other.clone());
                 if disk_image.is_none() && !(a == Action::Copy && monkey_commander_infra::archive::update_target(&other).is_some()) && monkey_commander_infra::archive::location(&other).is_some() { other.clear(); }
                 let dest = remote::shown(&other);
                 self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, disk_image, overwrite: false, first: true };
@@ -1788,6 +1807,7 @@ impl MonkeyCommanderApp {
         if let Some(folder) = browsable_path(&e) {
             let r = self.ap().navigate(folder);
             self.report(r);
+
         } else if monkey_commander_domain::remote::is_d64_view(&e.path)
             || monkey_commander_infra::archive::is_d64_member(&e.path)
             || (!cfg!(windows) && monkey_commander_infra::archive::is_member(&e.path)) {
@@ -1838,7 +1858,7 @@ impl MonkeyCommanderApp {
         let select;
         match kind {
             InputKind::Selection(select) => return self.ap().mark_mask(name, *select),
-            InputKind::Pack(sources, format) => {
+            InputKind::Pack(sources, format, options) => {
                 let mut target = PathBuf::from(name);
                 if target.is_relative() {
                     target = dir.join(target);
@@ -1855,7 +1875,18 @@ impl MonkeyCommanderApp {
                 if target.parent().is_some_and(|p| !p.is_dir()) {
                     return Err(tr!("Папка назначения не существует", "Destination folder does not exist").into());
                 }
-                self.enqueue(OpSpec::Pack { format: *format, sources: sources.clone(), dest: target });
+                let encryption = if options.encrypt {
+                    if options.password.is_empty() {
+                        return Err(tr!("Введите пароль", "Enter a password").into());
+                    }
+                    let password = ArchivePassword::new(&options.password);
+                    Some(match format {
+                        ArchiveFormat::Zip => ArchiveEncryption::Zip { password, strength: options.strength },
+                        ArchiveFormat::SevenZip => ArchiveEncryption::SevenZip { password, encrypt_names: options.encrypt_names },
+                        ArchiveFormat::TarGz => return Err(tr!("Шифрование недоступно", "Encryption unavailable").into()),
+                    })
+                } else { None };
+                self.enqueue(OpSpec::Pack { encryption, format: *format, sources: sources.clone(), dest: target });
                 return Ok(());
             }
             InputKind::RenameArchive(archive, source) => {
@@ -1975,7 +2006,7 @@ impl MonkeyCommanderApp {
         self.reload_dirs(&dirs);
         if let Some(preview) = &mut self.quick_view {
             for job in &finished {
-                if let OpSpec::ImportD64 { dest, .. } = &job.spec && job.result.is_ok() {
+                if let OpSpec::ImportDiskImage { dest, .. } = &job.spec && job.result.is_ok() {
                     preview.disk_changed(dest);
                     if let Some((image, _)) = monkey_commander_domain::remote::d64_parts(dest) {
                         preview.disk_changed(&image);
@@ -2033,7 +2064,7 @@ impl MonkeyCommanderApp {
     // ───────────────────────────── layout ─────────────────────────────
 
     fn fkey_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("fkeys")
+        let bar = egui::Panel::bottom("fkeys")
             .exact_size(52.0)
             .show_separator_line(false)
             .frame(
@@ -2088,6 +2119,24 @@ impl MonkeyCommanderApp {
                     }
                 }
             });
+        if ui.input(|i| {
+            let viewport = i.viewport();
+            viewport.maximized != Some(true) && viewport.fullscreen != Some(true)
+        }) {
+            let corner = bar.response.rect.right_bottom();
+            let grip = Rect::from_min_max(corner - vec2(12.0, 12.0), corner);
+            let response = ui.interact(grip, Id::unique("fkey_resize_grip"), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+            for row in 0..3 {
+                for column in 0..(3 - row) {
+                    let dot = corner - vec2(3.0 + column as f32 * 3.0, 3.0 + row as f32 * 3.0);
+                    ui.painter().circle_filled(dot, 1.0, MUTED());
+                }
+            }
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
+            }
+        }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -2353,12 +2402,39 @@ impl MonkeyCommanderApp {
     // ───────────────────────────── overlays ─────────────────────────────
 
     fn modal_ui(&mut self, ctx: &egui::Context) {
+        if matches!(self.modal, Modal::None) {
+            if let Some(request) = self.archive_prompts.try_iter().find(|r| r.active()) {
+                self.modal = Modal::ArchivePassword { request, password: Default::default(), first: true };
+            }
+        }
         let mut modal = std::mem::replace(&mut self.modal, Modal::None);
         let x_close = take_dialog_close(ctx);
         let esc = x_close || ctx.input(|i| i.key_pressed(Key::Escape));
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let keep = match &mut modal {
             Modal::None => false,
+            Modal::ArchivePassword { request, password, first } => {
+                let mut submit = false;
+                let mut cancel = esc || !request.active();
+                dialog(ctx, "archive_password", 440.0, |ui| {
+                    let name = request.path.file_name().unwrap_or_default().to_string_lossy();
+                    dialog_header(ui, Glyph::Archive, ORANGE, tr!("Пароль архива", "Archive password"), Some(&name));
+                    if request.retry {
+                        ui.colored_label(RED, tr!("Не удалось расшифровать архив. Проверьте пароль.", "Couldn’t decrypt the archive. Check the password and try again."));
+                    }
+                    let field = ui.add(egui::TextEdit::singleline(&mut **password).password(true)
+                        .hint_text(tr!("Пароль", "Password")).desired_width(f32::INFINITY));
+                    if *first { field.request_focus(); *first = false; }
+                    submit |= enter && field.lost_focus();
+                    ui.add_space(12.0);
+                    buttons_row(ui, |ui| {
+                        submit |= btn(ui, tr!("Открыть", "Unlock"), BLUE(), Color32::WHITE).clicked();
+                        cancel |= btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked();
+                    });
+                });
+                if submit && !cancel { request.submit(password); }
+                !cancel && !submit
+            }
             Modal::Filter { first } => {
                 let mut close = esc;
                 let mut regex = self.settings.regex;
@@ -3043,7 +3119,7 @@ impl MonkeyCommanderApp {
                             _ => 0,
                         };
                         let suffix_at = match kind {
-                            InputKind::Pack(_, format) => text.len().checked_sub(format.extension().len() + 1),
+                            InputKind::Pack(_, format, _) => text.len().checked_sub(format.extension().len() + 1),
                             _ => text.rfind('.'),
                         };
                         let end = match (matches!(kind, InputKind::Rename(_) | InputKind::RenameArchive(..) | InputKind::Pack(..)), suffix_at) {
@@ -3059,12 +3135,31 @@ impl MonkeyCommanderApp {
                     if out.response.lost_focus() && enter {
                         submit = true;
                     }
-                    if matches!(kind, InputKind::Pack(..)) {
+                    if let InputKind::Pack(_, format, options) = kind {
                         let (here, other) = self.output_dirs();
                         ui.add_space(10.0);
                         if let Some(dir) = panel_choice(ui, text, &here, other.as_deref()) {
                             *text = with_folder(text, &dir);
                             ctx.data_mut(|d| d.insert_temp(zip_here_id(), dir == here));
+                        }
+                        if *format != ArchiveFormat::TarGz {
+                            ui.add_space(8.0);
+                            ui.checkbox(&mut options.encrypt, tr!("Защитить паролем", "Encrypt with password"));
+                            if options.encrypt {
+                                let field = ui.add(egui::TextEdit::singleline(&mut *options.password)
+                                    .password(true).hint_text(tr!("Пароль", "Password")));
+                                submit |= field.lost_focus() && enter;
+                                if *format == ArchiveFormat::Zip {
+                                    ui.horizontal(|ui| {
+                                        for (strength, label) in [(ZipAes::Aes128, "AES-128"), (ZipAes::Aes192, "AES-192"), (ZipAes::Aes256, "AES-256")] {
+                                            ui.radio_value(&mut options.strength, strength, label);
+                                        }
+                                    });
+                                } else {
+                                    ui.label("AES-256");
+                                    ui.checkbox(&mut options.encrypt_names, tr!("Шифровать имена файлов", "Encrypt filenames"));
+                                }
+                            }
                         }
                     }
                     if let Some(e) = error {
@@ -3104,8 +3199,9 @@ impl MonkeyCommanderApp {
                 let into_image = selected_disk_destination(disk_image.as_deref(), dest).is_some();
                 let extracting = !into_image && sources.iter().any(|s| monkey_commander_infra::archive::is_member(s));
                 let (title, glyph, color) = if extracting { (tr!("Извлечь", "Extract"), Glyph::Unpack, BLUE()) } else if *mv { (tr!("Переместить", "Move"), Glyph::ArrowRight, GREEN) } else { (tr!("Копировать", "Copy"), Glyph::Copy, BLUE()) };
-                let heading = if into_image { trf!("Копировать {what} в D64", "Copy {what} into D64") } else { format!("{title} {what}") };
-                let destination_label = if into_image && disk_image.as_deref().is_some_and(monkey_commander_domain::remote::is_d64_view) {
+                let into_tapecart = into_image && disk_image.as_deref().is_some_and(monkey_commander_domain::paths::is_tapecart);
+                let heading = if into_tapecart { trf!("Копировать {what} в Tapecart", "Copy {what} into Tapecart") } else if into_image { trf!("Копировать {what} в D64", "Copy {what} into D64") } else { format!("{title} {what}") };
+                let destination_label = if into_tapecart { tr!("Том Tapecart для файлов PRG", "Tapecart volume for PRG files") } else if into_image && disk_image.as_deref().is_some_and(monkey_commander_domain::remote::is_d64_view) {
                     tr!("Отключённый образ на Ultimate для файлов PRG и SEQ", "Unmounted disk image on the Ultimate for PRG and SEQ files")
                 } else if into_image {
                     tr!("Образ диска для файлов PRG и SEQ", "Destination disk image for PRG and SEQ files")
@@ -3138,14 +3234,14 @@ impl MonkeyCommanderApp {
                     let mut d = selected.map(Path::to_owned).unwrap_or_else(|| PathBuf::from(dest.trim()));
                     if is_remote(&d) || monkey_commander_domain::remote::is_d64_view(&d) {
                         d = monkey_commander_domain::remote::normalize(&d).unwrap_or(d);
-                    } else if !d.as_os_str().is_empty() && d.is_relative() {
+                    } else if selected.is_none() && !d.as_os_str().is_empty() && d.is_relative() {
                         d = match monkey_commander_domain::remote::join(&self.ap_ref().path, &d.to_string_lossy()) {
                             Some(r) => r,
                             None => self.ap_ref().path.join(d),
                         };
                     }
                     let importing_files = sources.iter().any(|source| source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("seq")));
-                    let import = !*mv && (selected.is_some() || d64_import_target(&d, importing_files));
+                    let import = !*mv && (selected.is_some() || d64_import_target(&d, importing_files) || monkey_commander_infra::tapecart::is_destination(&d));
                     if d.as_os_str().is_empty() {
                         self.toast(tr!("Укажите папку назначения", "Specify the destination folder"), true);
                         true
@@ -3162,7 +3258,7 @@ impl MonkeyCommanderApp {
                         let sources = std::mem::take(sources);
                         let overwrite = *overwrite;
                         self.enqueue(if import {
-                            OpSpec::ImportD64 { sources, dest: d, overwrite }
+                            OpSpec::ImportDiskImage { sources, dest: d, overwrite }
                         } else if *mv {
                             OpSpec::Move { sources, dest: d, overwrite }
                         } else {
@@ -5633,6 +5729,11 @@ fn extractable_archive(p: &std::path::Path) -> bool {
 fn browsable_path(entry: &monkey_commander_domain::Entry) -> Option<PathBuf> {
     if entry.is_dir {
         return Some(entry.path.clone());
+    }
+    if monkey_commander_domain::paths::is_tapecart(&entry.path) {
+        return Some(if is_remote(&entry.path) || monkey_commander_infra::archive::is_member(&entry.path) {
+            monkey_commander_domain::paths::tapecart_view(&entry.path)
+        } else { entry.path.clone() });
     }
     match entry.ext.as_str() {
         "d64" if is_remote(&entry.path) => monkey_commander_domain::remote::d64_view(&entry.path),

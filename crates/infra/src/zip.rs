@@ -30,7 +30,7 @@ fn too_big() -> io::Error {
     io::Error::new(io::ErrorKind::Other, tr!("архив больше 4 ГБ не поддерживается", "archives larger than 4 GB are not supported"))
 }
 
-fn dos_time(t: Option<SystemTime>) -> (u16, u16) {
+pub(crate) fn dos_time(t: Option<SystemTime>) -> (u16, u16) {
     use chrono::{Datelike, Timelike};
     let dt = chrono::DateTime::<chrono::Local>::from(t.unwrap_or_else(SystemTime::now));
     let year = (dt.year().clamp(1980, 2107) - 1980) as u16;

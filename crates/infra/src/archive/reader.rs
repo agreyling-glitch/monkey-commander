@@ -25,6 +25,8 @@ impl Member {
 }
 
 enum Backend {
+    Tapecart(crate::tapecart::Volume),
+    Protected(Box<super::protected::ProtectedReader>),
     Zip(ZipReader),
     Native(native::Reader),
 }
@@ -36,6 +38,17 @@ pub(crate) struct Reader {
 
 impl Reader {
     pub fn open(path: &Path, cancel: &AtomicBool) -> io::Result<Self> {
+        if monkey_commander_domain::paths::is_tapecart(path) {
+            let volume = crate::tapecart::Volume::open(path)?;
+            let entries = volume.games.iter().map(|game| Member {
+                name: game.filename.clone(), dir: false, size: game.prg_size(), time: None,
+            }).collect();
+            return Ok(Self { entries, source: Backend::Tapecart(volume) });
+        }
+        if let Some(password) = super::passwords::cached(path) {
+            let (reader, entries) = super::protected::ProtectedReader::open(path, password)?;
+            return Ok(Self { entries, source: Backend::Protected(Box::new(reader)) });
+        }
         if is_extended_archive(path) {
             let (source, entries) = native::Reader::index(path, cancel)?;
             Ok(Self {
@@ -65,9 +78,16 @@ impl Reader {
         &mut self,
         index: usize,
         out: &mut impl Write,
-        progress: impl FnMut(u64) -> io::Result<()>,
+        mut progress: impl FnMut(u64) -> io::Result<()>,
     ) -> io::Result<()> {
         match &mut self.source {
+            Backend::Tapecart(volume) => {
+                let bytes = volume.program(index).ok_or(io::ErrorKind::NotFound)?;
+                progress(0)?;
+                out.write_all(&bytes)?;
+                progress(bytes.len() as u64)
+            }
+            Backend::Protected(reader) => reader.extract(index, out, progress),
             Backend::Zip(zip) => zip.extract(index, out, progress),
             Backend::Native(reader) => reader.extract(index, &self.entries[index], out, progress),
         }

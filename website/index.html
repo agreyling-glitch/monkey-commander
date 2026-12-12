@@ -62,7 +62,7 @@
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
             <a href="#archives" class="tour-choice"><span class="feature-icon archive-icon" aria-hidden="true"></span>Archive files</a>
-            <a href="#disk-images" class="tour-choice"><span class="feature-icon disk-icon" aria-hidden="true"></span>Commodore disk images</a>
+            <a href="#disk-images" class="tour-choice"><span class="feature-icon disk-icon" aria-hidden="true"></span>Commodore disks and Tapecart</a>
             <a href="#c64-ultimate" class="tour-choice"><span class="feature-icon crt-icon" aria-hidden="true"></span>C64 Ultimate live view</a>
           </div>
           <article class="preview" id="file-panes">
@@ -83,19 +83,25 @@
             </div>
             <h3>Work inside archives</h3>
             <p>Open ZIP, 7z, and tar.gz archives like folders. Drag files in, double-click a PDF to read it, or press <kbd>F4</kbd> to edit a file in your preferred editor. When you save, Monkey Commander asks whether to update the archive. You can also browse and extract RAR files.</p>
-            <table class="archive-support">
-              <caption>Supported archive operations</caption>
-              <thead>
-                <tr><th scope="col">Operation</th><th scope="col">ZIP, 7z, tar.gz / tgz</th><th scope="col">RAR</th></tr>
-              </thead>
-              <tbody>
-                <tr><th scope="row">Browse, open files, and extract</th><td>Yes</td><td>Yes</td></tr>
-                <tr><th scope="row">Create an archive</th><td>Yes</td><td>No</td></tr>
-                <tr><th scope="row">Add files or folders with F5 or drag-and-drop</th><td>Yes</td><td>No</td></tr>
-                <tr><th scope="row">Rename, move, delete, or create items inside</th><td>Yes</td><td>No</td></tr>
-                <tr><th scope="row">Edit a file and save it back into the archive</th><td>Yes</td><td>No</td></tr>
-              </tbody>
-            </table>
+            <div class="table-scroll">
+              <table class="format-support">
+                <caption>Supported archive operations</caption>
+                <thead>
+                  <tr><th scope="col">Operation</th><th scope="col">ZIP</th><th scope="col">7z</th><th scope="col">tar.gz / tgz</th><th scope="col">RAR</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Browse, open files, and extract</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+                  <tr><th scope="row">Create an archive</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+                  <tr><th scope="row">Add files or folders with F5 or drag-and-drop</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+                  <tr><th scope="row">Rename, move, delete, or create items inside</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+                  <tr><th scope="row">Edit a file and save it back into the archive</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+                  <tr><th scope="row">Create with a password</th><td>AES-256 (default), AES-192, AES-128</td><td>AES-256</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Encrypt filenames during creation</th><td>No</td><td>Optional</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Open or extract with a password</th><td>Yes</td><td>Yes, including encrypted filenames</td><td>No</td><td>No</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Editing and adding files requires an unencrypted archive.</p>
           </article>
           <article class="preview" id="disk-images">
             <div class="demo disk-demo" aria-label="Example directory of a blank D64 disk">
@@ -103,6 +109,28 @@
             </div>
             <h3>Open a disk like a folder</h3>
             <p>Press <kbd>Enter</kbd> on a D64 to browse or extract its files. Add PRG and SEQ files to local images even with the Ultimate off. View D71 and D81 directories with <kbd>F3</kbd>.</p>
+            <div class="table-scroll">
+              <table class="format-support">
+                <caption>Supported Commodore disk, Tapecart and cartridge image operations</caption>
+                <thead>
+                  <tr><th scope="col">Operation</th><th scope="col">D64</th><th scope="col">D71 / D81</th><th scope="col">G64 / G71</th><th scope="col">OneLoad64 Tapecart (.tcrt)</th><th scope="col">CRT</th><th scope="col">OneLoad64 Hucky / Magic Desk BIN</th></tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">View the directory with F3</th><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Browse as a folder and extract files with F5</th><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Add files with F5</th><td>PRG, SEQ</td><td>No</td><td>No</td><td>PRG</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Create a blank image or volume</th><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Mount on a connected C64 Ultimate</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Swap images in an Ultimate disk set</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Run a selected game with Run on C64 Ultimate</th><td>No</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Inspect cartridge with F3</th><td>—</td><td>—</td><td>—</td><td>—</td><td>Cartridge details</td><td>Hex / PETSCII</td></tr>
+                  <tr><th scope="row">Run cartridge on C64 Ultimate</th><td>—</td><td>—</td><td>—</td><td>—</td><td>PC or Ultimate FTP pane · Run Cart</td><td>PC or Ultimate FTP pane · Run BIN on C64 Ultimate</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Choose <strong>File → Create Tapecart volume…</strong> in a local folder or on the connected Ultimate. Open the new volume in one pane, select PRG files in the other, and press <kbd>F5</kbd> to add them.</p>
+            <p>Open a OneLoad64 <code>.tcrt</code> volume with <kbd>Enter</kbd> to browse its games as PRG files. With your C64 Ultimate connected, right-click a game and choose <strong>Run on C64 Ultimate</strong>. To copy the game to the other pane, press <kbd>F5</kbd>.</p>
+            <p>Eject a D64 mounted on the Ultimate before adding files with <kbd>F5</kbd>. To build a disk set, select images in the Ultimate’s FTP pane.</p>
             <p>To start a cartridge on your C64 Ultimate, right-click a <code>.crt</code> file in a folder on your PC and choose <strong>Run Cart</strong>. If the cartridge is already on the Ultimate’s storage, open its FTP pane and use <strong>Run Cart</strong> there. Starting the cartridge replaces the program running on that C64.</p>
           </article>
           <article class="preview" id="c64-ultimate">

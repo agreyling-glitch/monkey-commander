@@ -34,6 +34,7 @@ pub mod shell_props;
 mod smb;
 pub mod ssh_term;
 pub mod stdfs;
+pub mod tapecart;
 pub mod ultimate;
 pub mod watcher;
 pub mod xfer;

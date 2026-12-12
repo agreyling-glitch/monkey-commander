@@ -26,6 +26,8 @@ enum AfterConnect {
 }
 
 pub(super) struct ConnectDialog {
+    discovery: Option<Receiver<std::io::Result<Vec<(std::net::IpAddr, String)>>>>,
+    devices: Vec<(std::net::IpAddr, String)>,
     /// The saved connection being edited; `None` — a new one.
     selected: Option<usize>,
     name: String,
@@ -87,6 +89,8 @@ impl ConnectDialog {
             name: String::new(),
             protocol: Protocol::Sftp,
             ultimate: false,
+            discovery: None,
+            devices: Vec::new(),
             http_port: "80".into(),
             host: String::new(),
             port: Protocol::Sftp.default_port().to_string(),
@@ -374,6 +378,58 @@ impl ConnectDialog {
         }
     }
 
+    fn discover_devices(&mut self, ui: &mut Ui) {
+        if let Some(rx) = &self.discovery {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => {
+                    ui.spinner();
+                    ui.label(tr!("Поиск устройств…", "Looking for Ultimate devices…"));
+                    return;
+                }
+                Ok(Ok(devices)) => {
+                    self.devices = devices;
+                    if self.devices.is_empty() {
+                        self.note = Some(tr!("Устройства не найдены. Введите адрес вручную.", "No devices found. Enter the server address manually.").into());
+                    }
+                }
+                Ok(Err(e)) => self.error = Some(e.to_string()),
+                Err(_) => self.error = Some(tr!("Поиск прерван", "Discovery interrupted").into()),
+            }
+            self.discovery = None;
+        }
+        if ui.button(tr!("Найти Ultimate", "Find Ultimate devices")).clicked() {
+            self.error = None;
+            self.note = None;
+            self.devices.clear();
+            let (tx, rx) = mpsc::channel();
+            self.discovery = Some(rx);
+            std::thread::spawn(move || {
+                let _ = tx.send(monkey_commander_infra::ultimate::discover());
+            });
+            ui.ctx().request_repaint();
+        }
+        if !self.devices.is_empty() {
+            let mut chosen = None;
+            egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
+                for (ip, product) in &self.devices {
+                    if ui.selectable_label(false, format!("{ip}  ·  {product}")).clicked() {
+                        chosen = Some(ip.to_string());
+                    }
+                }
+            });
+            if let Some(host) = chosen {
+                if host != self.host {
+                    self.reset();
+                    self.set_ultimate();
+                    self.target = None;
+                    self.host = host;
+                }
+                self.devices.clear();
+            }
+        }
+    }
+
     fn set_ultimate(&mut self) {
         self.clear_stored_secret();
         self.set_protocol(Protocol::Ftp);
@@ -643,6 +699,7 @@ impl ConnectDialog {
                             ui.end_row();
                         });
                         if self.ultimate {
+                            self.discover_devices(ui);
                             ui.label(RichText::new(tr!(
                                 "Включите FTP и веб-управление в сетевых настройках Ultimate.",
                                 "Enable FTP and web remote control in the Ultimate’s network settings."
@@ -995,6 +1052,7 @@ impl MonkeyCommanderApp {
 /// A tab or job reading a file inside a remote disk still uses its FTP session.
 pub(super) fn site_for(path: &Path) -> Option<Site> {
     remote::split(path)
+        .or_else(|| monkey_commander_domain::paths::tapecart_parts(path).and_then(|(volume, _)| remote::split(&volume)))
         .or_else(|| remote::d64_parts(path).and_then(|(disk, _)| remote::split(&disk)))
         .map(|(site, _)| site)
 }

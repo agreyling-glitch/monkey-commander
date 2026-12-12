@@ -333,13 +333,13 @@ fn pack_rec(z: &mut crate::archive::writer::Writer, src: &Path, name: &str, out:
 }
 
 /// Publish a new archive only after all inputs and the archive footer have been written.
-pub fn start_pack(sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat, waker: Waker) -> Job {
+pub fn start_pack(sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat, encryption: Option<monkey_commander_domain::ops::ArchiveEncryption>, waker: Waker) -> Job {
     let title = trf!("Архивация: {}", "Packing: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, true, waker, move |rep| {
         rep.total = sources.iter().map(|s| tree_size(s).0).sum();
         rep.tick(true);
         crate::safe_write::create_staged(&dest, |output, stage| {
-            let mut writer = crate::archive::writer::Writer::new(output.try_clone()?, format)?;
+            let mut writer = crate::archive::writer::Writer::for_pack(output.try_clone()?, format, encryption)?;
             let stage = fs::canonicalize(stage)?;
             for source in &sources {
                 let name = name_of(source);
@@ -361,6 +361,7 @@ pub fn start_unzip(archive: PathBuf, dest: PathBuf, overwrite: bool, waker: Wake
     let title = trf!("Распаковка: {}", "Extracting: {}", name_of(&archive));
     Job::spawn(title, true, waker, move |rep| {
         let fail = |e: io::Error| format!("{}: {}", name_of(&archive), e);
+        crate::archive::passwords::unlock(&archive, &rep.cancel).map_err(fail)?;
         let mut z = crate::archive::Reader::open(&archive, &rep.cancel).map_err(fail)?;
         rep.total = z.entries.iter().map(|e| e.size).sum();
         rep.tick(true);
@@ -714,7 +715,7 @@ impl FileOps for StdFileOps {
             OpSpec::UpdateArchive { sources, dest, overwrite } => Job::spawn(spec.title(), true, waker, move |rep| {
                 crate::archive::update::run(&sources, &dest, overwrite, rep).map_err(|e| err_msg(e, &dest))
             }),
-            OpSpec::ImportD64 { sources, dest, overwrite } => Job::spawn(spec.title(), false, waker, move |rep| {
+            OpSpec::ImportDiskImage { sources, dest, overwrite } => Job::spawn(spec.title(), false, waker, move |rep| {
                 crate::disk_import::run(&sources, &dest, overwrite, rep)
             }),
             OpSpec::Move { sources, dest, overwrite } => start_move(sources, dest, overwrite, waker),
@@ -722,7 +723,7 @@ impl FileOps for StdFileOps {
             OpSpec::Recycle { sources } => start_recycle(sources, waker),
             OpSpec::Restore { originals } => start_unrecycle(originals, waker),
             OpSpec::MoveBack { pairs } => start_move_back(pairs, waker),
-            OpSpec::Pack { sources, dest, format } => start_pack(sources, dest, format, waker),
+            OpSpec::Pack { sources, dest, format, encryption } => start_pack(sources, dest, format, encryption, waker),
             OpSpec::Unzip { archive, dest, overwrite } => start_unzip(archive, dest, overwrite, waker),
             OpSpec::ConvertImages { sources, dest, options } => crate::imgconv::start_convert(sources, dest, options, waker),
         }
@@ -803,7 +804,7 @@ mod queue_tests {
 
         let mut q = Queue::default();
         let zip = dir.join("a.zip");
-        q.push(OpSpec::Pack { format: ArchiveFormat::Zip, sources: vec![dir.join("src")], dest: zip.clone() });
+        q.push(OpSpec::Pack { encryption: None, format: ArchiveFormat::Zip, sources: vec![dir.join("src")], dest: zip.clone() });
         q.push(OpSpec::Unzip { archive: zip.clone(), dest: dir.join("out"), overwrite: false });
         q.push(OpSpec::Delete { sources: vec![zip.clone()] });
         let done = wait(&mut q);
@@ -883,10 +884,10 @@ pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
         if !remote::is_d64_view(p) { continue; }
         let Some((image, member)) = remote::d64_parts(p) else { return readonly(); };
         let dest = match spec {
-            OpSpec::Copy { dest, .. } | OpSpec::ImportD64 { dest, .. } => dest,
+            OpSpec::Copy { dest, .. } | OpSpec::ImportDiskImage { dest, .. } => dest,
             _ => return readonly(),
         };
-        if p == dest && member.as_os_str().is_empty() && matches!(spec, OpSpec::ImportD64 { .. }) { continue; }
+        if p == dest && member.as_os_str().is_empty() && matches!(spec, OpSpec::ImportDiskImage { .. }) { continue; }
         if p == dest || member.as_os_str().is_empty() { return readonly(); }
         // The Ultimate's filesystem is case-insensitive. An extraction must
         // never replace the source image itself with one of its own members.
@@ -918,7 +919,7 @@ pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
             }
             return Ok(());
         }
-        OpSpec::ImportD64 { sources, dest, .. } => {
+        OpSpec::ImportDiskImage { sources, dest, .. } => {
             #[cfg(windows)]
             for source in sources { validate_smb_item(source)?; }
             return crate::disk_import::validate(sources, dest);
