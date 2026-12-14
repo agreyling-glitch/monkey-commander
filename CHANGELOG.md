@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-12-14
+
+### Changed
+
+- Credited Monkey Tactics for Monkey Commander modifications and enhancements alongside Natterum’s original copyright notice in the MIT license, Windows installer, portable ZIP, About dialog and website notices.
+
 ## [0.10.0] — 2026-12-14
 
 ### Changed

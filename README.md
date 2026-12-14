@@ -339,4 +339,4 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for details, including background folder 
 
 ## License
 
-Monkey Commander is derived from [Quokka File Manager](https://github.com/Natterum/quokka-file-manager). The original copyright notice is included in the [MIT license](LICENSE).
+Monkey Commander is derived from [Quokka File Manager](https://github.com/Natterum/quokka-file-manager). The [MIT license](LICENSE) credits Natterum for the original software and Monkey Tactics for the Monkey Commander modifications and enhancements.

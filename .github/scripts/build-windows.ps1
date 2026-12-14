@@ -84,7 +84,7 @@ try {
         New-Item -ItemType Directory -Path $wixDir -Force | Out-Null
 
         # License page of the installer: LICENSE as plain RTF
-        $intro = 'Monkey Commander is based on Quokka File Manager by Natterum. The Monkey Commander project has added features including C64 Ultimate integration and Live View.'
+        $intro = 'Monkey Commander is based on Quokka File Manager by Natterum.'
         $licenseText = $intro + "`r`n`r`n" + (Get-Content -LiteralPath LICENSE -Raw -Encoding utf8)
         $escaped = $licenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}')
         $escaped = $escaped -replace "`r?`n", "\par`r`n"

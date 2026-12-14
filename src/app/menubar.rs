@@ -506,6 +506,9 @@ fn fork_highlights(ui: &mut Ui) {
         .font(semibold(22.0)).color(TEXT())).wrap());
     ui.hyperlink_to(tr!("На основе Quokka File Manager 0.4.0", "Built on Quokka File Manager 0.4.0"),
         "https://github.com/Natterum/quokka-file-manager");
+    ui.small(tr!("Оригинал © 2026 Natterum", "Original software © 2026 Natterum"));
+    ui.small(tr!("Изменения и улучшения © 2026 Monkey Tactics",
+        "Modifications and enhancements © 2026 Monkey Tactics"));
 
     for (title, detail) in [
         (tr!("Управление C64 Ultimate", "C64 Ultimate control"),
@@ -559,6 +562,8 @@ fn about_description_fits_both_layouts() {
         };
         let description = visible(tr!("Двухпанельный", "A dual-pane"));
         let credit = visible("Quokka File Manager 0.4.0");
+        visible("2026 Natterum");
+        visible("2026 Monkey Tactics");
         if compact {
             assert!(description.bottom() < credit.top());
         } else {
