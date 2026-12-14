@@ -341,6 +341,44 @@ fn audio_reopens_after_an_output_failure_a_packet_stall_and_a_manual_restart() {
 }
 
 #[test]
+fn performance_preserves_firmware_values_and_checks_readback() {
+    const BEFORE: &str = r#"{"errors":[],"U64 Specific Settings":{
+        "Turbo Control":{"current":"Off","values":["Off","Manual"]},
+        "CPU Speed":{"current":" 1","values":[" 1"," 8"]},
+        "Badline Timing":{"current":"Enabled","values":["Enabled","Disabled"]}}}"#;
+    let (client, server) = mock("200 OK", BEFORE);
+    assert!(client.set_performance(PerformanceChange::Speed(64)).unwrap_err().contains("Unsupported"));
+    assert_eq!(server.join().unwrap().line, "GET /v1/configs/U64%20Specific%20Settings/* HTTP/1.1");
+    let (client, listener) = listener();
+    let server = thread::spawn(move || {
+        [BEFORE, r#"{"errors":[]}"#, BEFORE].map(|reply| respond(&listener, "200 OK", reply))
+    });
+    let err = client.set_performance(PerformanceChange::Speed(8)).unwrap_err();
+    assert!(err.contains("did not confirm"), "{err}");
+    let calls = server.join().unwrap();
+    assert_eq!(calls[1].line, "POST /v1/configs HTTP/1.1");
+    assert_eq!(calls[1].headers["x-password"], "test-password");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&calls[1].body).unwrap(),
+        serde_json::json!({"U64 Specific Settings":{"CPU Speed":" 8","Turbo Control":"Manual"}}));
+}
+
+#[test]
+fn protection_remount_checks_full_path_and_requested_mode() {
+    const DISK: &str = r#"{"drives":[{"a":{"enabled":true,"image_file":"boot.d64","image_path":"/SD/GEOS"}}],"errors":[]}"#;
+    let (client, listener) = listener();
+    let server = thread::spawn(move || {
+        [DISK, DISK, r#"{"errors":[]}"#, DISK].map(|reply| respond(&listener, "200 OK", reply))
+    });
+    assert!(client.remount_image(Drive::A, "/SD/Other/boot.d64", MountMode::ReadWrite).is_err());
+    client.remount_image(Drive::A, "/SD/GEOS/boot.d64", MountMode::ReadWrite).unwrap();
+    let requests = server.join().unwrap();
+    assert_eq!(requests[0].line, "GET /v1/drives HTTP/1.1");
+    assert_eq!(requests[1].line, "GET /v1/drives HTTP/1.1");
+    assert_eq!(requests[2].line, "PUT /v1/drives/a:mount?type=d64&mode=readwrite&image=%2FSD%2FGEOS%2Fboot.d64 HTTP/1.1");
+    assert_eq!(requests[3].line, "GET /v1/drives HTTP/1.1");
+}
+
+#[test]
 fn disk_set_mounts_confirm_full_paths_before_and_after_each_readonly_swap() {
     const EMPTY: &str =
         r#"{"drives":[{"b":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
@@ -758,6 +796,65 @@ fn mounted_image_guard_clears_distinct_files_and_fails_closed_on_incomplete_stat
 }
 
 #[test]
+fn copy_mount_verifies_ftp_copy_and_never_overwrites() {
+    let (root, site) = crate::ftp_test_server::served("copy-mount");
+    let (client, server) = listener();
+    let client = crate::ftp::register_ultimate(&site, client).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().join("GEOS.d64");
+    let bytes = crate::archive::blank::blank_d64();
+    std::fs::write(&local, &bytes).unwrap();
+    let dest = "/home/Monkey Commander/Disks/GEOS.d64";
+    let expected = DriveStatus {drive:Drive::A, enabled:true, bus_id:Some(8), image_file:String::new(), image_path:String::new()};
+    let worker = thread::spawn(move || {
+        let empty = r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"","image_path":""}}],"errors":[]}"#;
+        let mounted = r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"/home/Monkey Commander/Disks/GEOS.d64","image_path":""}}],"errors":[]}"#;
+        [empty,empty,r#"{"errors":[]}"#,mounted,empty].map(|reply| respond(&server,"200 OK",reply))
+    });
+    client.copy_and_mount(&site,&local,dest,&expected).unwrap();
+    let copy = root.join("home/Monkey Commander/Disks/GEOS.d64");
+    assert_eq!(std::fs::read(&copy).unwrap(),bytes);
+    assert_eq!(std::fs::read(&local).unwrap(),bytes);
+    std::fs::write(&copy,b"existing changes").unwrap();
+    assert!(client.copy_and_mount(&site,&local,dest,&expected).is_err());
+    assert_eq!(std::fs::read(&copy).unwrap(),b"existing changes");
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[2].line,"PUT /v1/drives/a:mount?type=d64&mode=readwrite&image=%2Fhome%2FMonkey%20Commander%2FDisks%2FGEOS.d64 HTTP/1.1");
+    crate::ftp::disconnect(&site);
+}
+
+#[test]
+fn drive_power_checks_state_before_and_after_and_refuses_loaded_disk() {
+    let (client,server) = listener();
+    let worker = thread::spawn(move || {
+        let off = r#"{"drives":[{"b":{"enabled":false}}],"errors":[]}"#;
+        let on = r#"{"drives":[{"b":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
+        let busy = r#"{"drives":[{"b":{"enabled":true,"image_file":"Game.d64"}}],"errors":[]}"#;
+        let ok = r#"{"errors":[]}"#;
+        [off,ok,on,busy,on,ok,off].map(|r| respond(&server,"200 OK",r))
+    });
+    client.set_drive_enabled(Drive::B,true).unwrap();
+    assert!(client.set_drive_enabled(Drive::B,false).unwrap_err().contains("Eject"));
+    client.set_drive_enabled(Drive::B,false).unwrap();
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[1].line,"PUT /v1/drives/b:on HTTP/1.1");
+    assert_eq!(requests[5].line,"PUT /v1/drives/b:off HTTP/1.1");
+}
+
+#[test]
+fn temporary_writes_use_unlinked_for_local_and_device_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.d64");
+    std::fs::write(&path, b"local disk").unwrap();
+    for source in [MediaSource::Local(path),MediaSource::Device("/SD/Test.d64".into())] {
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        client.perform(MediaAction::Mount {drive:Drive::A,mode:MountMode::Temporary}, &source).unwrap();
+        let request = server.join().unwrap();
+        assert!(request.line.contains("/v1/drives/a:mount?type=d64&mode=unlinked"));
+    }
+}
+
+#[test]
 fn local_actions_send_binary_with_a_known_length_and_basename() {
     let directory = tempfile::tempdir().unwrap();
     for (filename, target) in [
@@ -824,13 +921,17 @@ fn stored_actions_reference_encoded_device_paths_and_allow_writeback() {
 #[test]
 fn machine_commands_send_distinct_authenticated_requests() {
     for (action, command) in [
+        (MachineAction::Pause, "pause"),
+        (MachineAction::Resume, "resume"),
         (MachineAction::Reset, "reset"),
         (MachineAction::Reboot, "reboot"),
         (MachineAction::PowerOff, "poweroff"),
         (MachineAction::MenuButton, "menu_button"),
     ] {
         let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        client.sid_loaded.store(true, Ordering::Relaxed);
         assert_eq!(client.machine(action).unwrap(), MachineReply::Accepted);
+        assert_eq!(client.sid_loaded(), matches!(action, MachineAction::Pause | MachineAction::Resume | MachineAction::MenuButton));
         let request = server.join().unwrap();
         assert_eq!(request.line, format!("PUT /v1/machine:{command} HTTP/1.1"));
         assert_eq!(request.headers["x-password"], "test-password");

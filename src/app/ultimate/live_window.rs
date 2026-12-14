@@ -10,8 +10,10 @@ impl UltimateDialog {
         ctx: &egui::Context,
         embedded_close: bool,
         prefs: &mut config::LiveCapture,
+        ports: &mut [config::JoystickSource; 2],
     ) -> Option<config::LivePicture> {
         let mut screen = self.live_screen.take()?;
+        screen.keyboard().restore_ports(*ports);
         let title = format!(
             "{} — {}",
             tr!("Экран C64", "Live screen"),
@@ -43,7 +45,7 @@ impl UltimateDialog {
                     dialog_header(ui, Glyph::Game, BLUE(), "C64 Ultimate", Some(&address));
                     if let Some(status) = &self.status {
                         egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 180.0).max(80.0))
-                            .show(ui, |ui| status.information(ui));
+                            .show(ui, |ui| status.information(ui, &screen.control_target.client));
                     }
                     self.command_feedback(ui);
                     buttons_row(ui, |ui| { dismiss |= ui.button(tr!("Закрыть", "Close")).clicked(); });
@@ -66,8 +68,12 @@ impl UltimateDialog {
             let mut chosen = None;
             let keep = screen.show(ui, close, powering_off, self.pending.is_none(), prefs, &mut chosen, |ui| self.command_feedback(ui));
             match chosen {
-                Some(PaneCommand::Machine(MachineAction::MenuButton)) => request = Some(Request::Machine(MachineAction::MenuButton)),
+                Some(PaneCommand::Machine(action)) if !needs_confirmation(action) => request = Some(Request::Machine(action)),
                 Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
+                Some(PaneCommand::DrivePower(drive, enabled)) => request = Some(Request::DrivePower(drive, enabled)),
+                Some(PaneCommand::Performance(change)) => request = Some(Request::Performance(change)),
+                Some(PaneCommand::Remount(drive, image, mode)) => request = Some(Request::Remount(drive, image, mode)),
+                Some(PaneCommand::Wake) => request = Some(Request::Wake),
                 Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),
                 Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
                 Some(PaneCommand::FreezeCrt) => {
@@ -137,6 +143,7 @@ impl UltimateDialog {
                 draw(ui, close, escape)
             })
         };
+        *ports = screen.keyboard().ports();
         if keep {
             self.live_screen = Some(screen);
         } else {

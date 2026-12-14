@@ -3,8 +3,11 @@
 
 pub mod audio;
 mod disk_set;
+mod performance;
+pub use performance::{Performance, PerformanceChange, PerformanceOption};
 mod discovery;
-pub use discovery::discover;
+pub mod wake;
+pub use discovery::{DiscoveredDevice, discover, discover_on_port};
 mod freeze;
 mod hucky;
 pub mod keyboard;
@@ -28,6 +31,7 @@ use ureq::{Agent, Body, RequestBuilder};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct DeviceInfo {
+    pub unique_id: Option<String>,
     #[serde(default)]
     pub product: String,
     #[serde(default)]
@@ -133,6 +137,7 @@ pub enum MountMode {
     #[default]
     ReadOnly,
     ReadWrite,
+    Temporary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +150,8 @@ pub enum MediaSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MachineAction {
+    Pause,
+    Resume,
     Reset,
     Reboot,
     PowerOff,
@@ -196,7 +203,11 @@ pub struct UltimateClient {
     base: String,
     password: Option<HeaderValue>,
     mount_changes: Mutex<()>,
+    // Firmware reports the mounted path but omits protection. Never infer it from saved preferences.
+    mount_history: Mutex<[Option<(String, MountMode)>; 2]>,
     video_stream: Mutex<()>,
+    joystick_held: Mutex<[u8; 2]>,
+    mouse_attached: Mutex<bool>,
     keyboard_held: Mutex<Vec<&'static str>>,
     sid_loaded: AtomicBool,
 }
@@ -250,7 +261,10 @@ impl UltimateClient {
             base: format!("http://{authority}:{http_port}/v1"),
             password,
             mount_changes: Mutex::new(()),
+            mount_history: Mutex::default(),
             video_stream: Mutex::new(()),
+            joystick_held: Mutex::default(),
+            mouse_attached: Mutex::default(),
             keyboard_held: Mutex::new(Vec::new()),
             sid_loaded: AtomicBool::new(false),
         })
@@ -329,6 +343,14 @@ impl UltimateClient {
                 }
             }
         }
+        let mut history = self.mount_history.lock().unwrap();
+        for drive in [Drive::A, Drive::B] {
+            let last = &mut history[drive as usize];
+            if let Some((path, _)) = last
+                && !result.drives.iter().any(|d| d.drive == drive && d.matches_mount_record(path)) {
+                *last = None;
+            }
+        }
         Ok(result)
     }
 
@@ -341,22 +363,34 @@ impl UltimateClient {
         })
     }
 
+    pub fn last_mount_mode(&self, disk: &DriveStatus) -> Option<MountMode> {
+        let history = self.mount_history.lock().unwrap();
+        let (image, mode) = history[disk.drive as usize].as_ref()?;
+        disk.matches_mount_record(image).then_some(*mode)
+    }
+
     pub fn eject(&self, drive: Drive) -> Result<(), String> {
         let _guard = self.lock_mount_changes()?;
+        self.mount_history.lock().unwrap()[drive as usize] = None;
         self.put_machine_or_drive_command(&format!("drives/{}:remove", drive.id()), false)
             .map(|_| ())
     }
 
     pub fn machine(&self, action: MachineAction) -> Result<MachineReply, String> {
         let _guard = self.lock_mount_changes()?;
+        if matches!(action, MachineAction::Reboot | MachineAction::PowerOff) {
+            *self.mount_history.lock().unwrap() = Default::default();
+        }
         let route = match action {
+            MachineAction::Pause => "machine:pause",
+            MachineAction::Resume => "machine:resume",
             MachineAction::Reset => "machine:reset",
             MachineAction::Reboot => "machine:reboot",
             MachineAction::PowerOff => "machine:poweroff",
             MachineAction::MenuButton => "machine:menu_button",
         };
         let reply = self.put_machine_or_drive_command(route, action == MachineAction::PowerOff)?;
-        if action != MachineAction::MenuButton {
+        if matches!(action, MachineAction::Reset | MachineAction::Reboot | MachineAction::PowerOff) {
             self.sid_loaded.store(false, Ordering::Relaxed);
         }
         Ok(reply)
@@ -466,6 +500,7 @@ impl UltimateClient {
                     match mode {
                         MountMode::ReadOnly => "readonly",
                         MountMode::ReadWrite => "readwrite",
+                        MountMode::Temporary => "unlinked",
                     },
                 ));
                 format!("drives/{}:mount", drive.id())
@@ -475,6 +510,9 @@ impl UltimateClient {
             }
         };
         let url = format!("{}/{route}", self.base);
+        if let MediaAction::Mount { drive, .. } = action {
+            self.mount_history.lock().unwrap()[drive as usize] = None;
+        }
         let response = match source {
             MediaSource::TapecartGame(game) => {
                 if !crate::tapecart::is_game(game) { return Err("Select a Tapecart game.".into()); }
@@ -535,7 +573,16 @@ impl UltimateClient {
                 }
             }
         };
-        read_response::<serde::de::IgnoredAny>(response).map(|_| ())
+        read_response::<serde::de::IgnoredAny>(response)?;
+        if let MediaAction::Mount { drive, mode } = action {
+            let image = match source {
+                MediaSource::Device(image) => Some(image.clone()),
+                MediaSource::Local(path) => path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+                _ => None,
+            };
+            self.mount_history.lock().unwrap()[drive as usize] = image.map(|name| (name, mode));
+        }
+        Ok(())
     }
 }
 

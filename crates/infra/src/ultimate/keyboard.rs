@@ -1,5 +1,5 @@
 //! Ordered keyboard input for one captured Ultimate. Firmware's input state is
-//! shared with other REST clients, so cleanup releases just our keyboard inputs.
+//! shared with other REST clients. Only detaching a native mouse requires global release.
 use super::{ReplyError, ReplyKind, UltimateClient, parse_response};
 use monkey_commander_core::Waker;
 use std::collections::VecDeque;
@@ -93,15 +93,37 @@ pub enum KeyboardStatus {
     Failed(String),
 }
 
+pub enum MouseReport {
+    Move(i8, i8),
+    Button(usize, bool),
+}
+
+impl MouseReport {
+    fn event(self) -> serde_json::Value {
+        match self {
+            Self::Move(x, y) => serde_json::json!({"kind":"mouse","move":{"x":x,"y":y}}),
+            Self::Button(index, down) => {
+                let name = ["left", "right", "middle"][index];
+                let transition = if down { "press" } else { "release" };
+                serde_json::json!({"kind":"mouse","inputs":[name],"transition":transition})
+            }
+        }
+    }
+}
+
 struct State {
     status: KeyboardStatus,
     events: VecDeque<KeyEvent>,
+    mouse: VecDeque<MouseReport>,
+    sticks: VecDeque<[u8; 2]>,
     release_pending: bool,
     error: Option<String>,
 }
 
 enum Work {
+    Mouse(MouseReport),
     Input(KeyEvent),
+    Sticks([u8; 2]),
     ReleaseHeld,
 }
 
@@ -111,17 +133,24 @@ struct Queue {
 }
 
 impl Queue {
-    fn next(&self, ready_at: Instant) -> Option<Work> {
+    fn next(&self, ready_at: Instant, mouse_at: Instant) -> Option<Work> {
         let mut state = self.state.lock().unwrap();
         while state.status == KeyboardStatus::Active {
             if std::mem::take(&mut state.release_pending) {
                 return Some(Work::ReleaseHeld);
-            } else if state.events.is_empty() {
-                state = self.changed.wait(state).unwrap();
-            } else if let Some(delay) = ready_at.checked_duration_since(Instant::now()) {
-                state = self.changed.wait_timeout(state, delay).unwrap().0;
-            } else {
+            } else if !state.events.is_empty() && Instant::now() >= ready_at {
                 return state.events.pop_front().map(Work::Input);
+            } else if let Some(sticks) = state.sticks.pop_front() {
+                return Some(Work::Sticks(sticks));
+            } else if !state.mouse.is_empty() && Instant::now() >= mouse_at {
+                return state.mouse.pop_front().map(Work::Mouse);
+            } else if state.events.is_empty() && state.mouse.is_empty() {
+                state = self.changed.wait(state).unwrap();
+            } else {
+                let deadline = if state.mouse.is_empty() { ready_at }
+                    else if state.events.is_empty() { mouse_at } else { ready_at.min(mouse_at) };
+                let delay = deadline.saturating_duration_since(Instant::now());
+                state = self.changed.wait_timeout(state, delay).unwrap().0;
             }
         }
         None
@@ -147,6 +176,8 @@ impl Keyboard {
             state: Mutex::new(State {
                 status: KeyboardStatus::Active,
                 events: VecDeque::new(),
+                mouse: VecDeque::new(),
+                sticks: VecDeque::new(),
                 release_pending: false,
                 error: None,
             }),
@@ -197,6 +228,37 @@ impl Keyboard {
         Err(error.into())
     }
 
+    /// Keep quick taps but bound latency when the network stalls.
+    pub fn joysticks(&self, masks: [u8; 2]) {
+        let mut state = self.queue.state.lock().unwrap();
+        if state.status != KeyboardStatus::Active { return; }
+        if state.sticks.len() >= 3 { state.sticks.pop_back(); }
+        state.sticks.push_back(masks);
+        self.queue.changed.notify_one();
+    }
+
+    /// Keep button edges ordered and merge motion between them at the firmware's 50 Hz rate.
+    pub fn mouse(&self, report: MouseReport) {
+        let mut state = self.queue.state.lock().unwrap();
+        if state.status != KeyboardStatus::Active { return; }
+        match (state.mouse.back_mut(), &report) {
+            (_, MouseReport::Button(3.., _)) => return,
+            (Some(MouseReport::Move(x, y)), MouseReport::Move(dx, dy)) => {
+                *x = x.saturating_add(*dx).max(-127);
+                *y = y.saturating_add(*dy).max(-127);
+                return;
+            }
+            _ => {}
+        }
+        if state.mouse.len() >= 32 {
+            state.error = Some("Mouse input could not keep up. Capture stopped.".into());
+            self.queue.stop(&mut state);
+            return;
+        }
+        state.mouse.push_back(report);
+        self.queue.changed.notify_one();
+    }
+
     pub fn status(&self) -> KeyboardStatus {
         self.queue.state.lock().unwrap().status.clone()
     }
@@ -205,6 +267,8 @@ impl Keyboard {
     pub fn release_inputs(&self) {
         let mut state = self.queue.state.lock().unwrap();
         state.events.clear();
+        state.sticks.clear();
+        state.mouse.clear();
         state.release_pending = true;
         self.queue.changed.notify_one();
     }
@@ -234,16 +298,50 @@ fn run(client: &UltimateClient, queue: &Queue) -> Result<(), String> {
         .keyboard_held
         .try_lock()
         .map_err(|_| "Another keyboard capture is active on this Ultimate.".to_string())?;
-    release_held(client, &mut held)?;
+    let mut sticks = client.joystick_held.lock().unwrap();
+    let mut mouse = client.mouse_attached.lock().unwrap();
+    let cleanup = |keys: &mut Vec<&'static str>, ports: &mut [u8; 2], attached: &mut bool| {
+        // Only a session that injected a mouse may use the firmware's global detach.
+        // At this point the keyboard and both sticks are also being released.
+        if *attached {
+            post_events(client, vec![serde_json::json!({"kind":"release_all"})])
+                .map_err(|e| format!("C64 mouse detach: {}", e.message))?;
+            *attached = false;
+            keys.clear();
+            *ports = [0; 2];
+            return Ok(());
+        }
+        let joystick = apply_sticks(client, ports, [0; 2]);
+        release_held(client, keys).and(joystick)
+    };
+    cleanup(&mut held, &mut sticks, &mut mouse)?;
     let mut ready_at = Instant::now();
     let mut result = Ok(());
-    while let Some(work) = queue.next(ready_at) {
+    let mut mouse_at = Instant::now();
+    while let Some(work) = queue.next(ready_at, mouse_at) {
         let (transition, dwell) = match work {
+            Work::Mouse(report) => {
+                mouse_at = Instant::now() + Duration::from_millis(20);
+                match post_events(client, vec![report.event()]) {
+                    Ok(()) => { *mouse = true; continue; }
+                    Err(e) => {
+                        if !matches!(e.kind, ReplyKind::Firmware { .. }) { *mouse = true; }
+                        (Err(format!("C64 mouse: {}", e.message)), Duration::ZERO)
+                    }
+                }
+            }
             Work::Input(event) => {
                 let dwell = event.dwell();
                 (apply(client, event, &mut held), dwell)
             }
-            Work::ReleaseHeld => (release_held(client, &mut held), Duration::ZERO),
+            Work::Sticks(next) => {
+                // Joystick movement must not wait for keyboard dwell or shorten it.
+                match apply_sticks(client, &mut sticks, next) {
+                    Ok(()) => continue,
+                    Err(e) => (Err(e), Duration::ZERO),
+                }
+            }
+            Work::ReleaseHeld => (cleanup(&mut held, &mut sticks, &mut mouse), Duration::ZERO),
         };
         if let Err(error) = transition {
             queue.stop(&mut queue.state.lock().unwrap());
@@ -252,7 +350,7 @@ fn run(client: &UltimateClient, queue: &Queue) -> Result<(), String> {
         }
         ready_at = Instant::now() + dwell;
     }
-    if let Err(cleanup) = release_held(client, &mut held) {
+    if let Err(cleanup) = cleanup(&mut held, &mut sticks, &mut mouse) {
         return Err(match result {
             Err(error) => format!("{error} {cleanup}"),
             Ok(()) => cleanup,
@@ -311,6 +409,39 @@ pub(super) fn post(client: &UltimateClient, events: &[KeyEvent]) -> Result<(), R
             })
         })
         .collect();
+    post_events(client, events)
+}
+
+pub const JOYSTICK_INPUTS: [&str; 7] = ["up", "down", "left", "right", "fire", "fire2", "fire3"];
+
+fn apply_sticks(client: &UltimateClient, held: &mut [u8; 2], next: [u8; 2]) -> Result<(), String> {
+    let mut events = Vec::new();
+    for transition in ["release", "press"] {
+        for port in 0..2 {
+            let changed = held[port] ^ next[port];
+            let mask = changed & if transition == "release" { held[port] } else { next[port] };
+            if mask == 0 { continue; }
+            let inputs: Vec<_> = JOYSTICK_INPUTS.iter().enumerate()
+                .filter_map(|(i, name)| (mask & (1 << i) != 0).then_some(*name)).collect();
+            events.push(serde_json::json!({
+                "kind": "joystick", "port": port + 1, "transition": transition, "inputs": inputs
+            }));
+        }
+    }
+    if events.is_empty() { return Ok(()); }
+    match post_events(client, events) {
+        Ok(()) => { *held = next; Ok(()) }
+        Err(error) => {
+            // A lost acknowledgement can mean either state is now active.
+            if !matches!(error.kind, ReplyKind::Firmware { .. }) {
+                for i in 0..2 { held[i] |= next[i]; }
+            }
+            Err(format!("C64 joystick: {}", error.message))
+        }
+    }
+}
+
+fn post_events(client: &UltimateClient, events: Vec<serde_json::Value>) -> Result<(), ReplyError> {
     // Ordinary typing sends a single event. Even releasing the entire C64
     // matrix takes at most eight events, well within the 4 KiB firmware limit.
     let body = serde_json::json!({ "events": events }).to_string();

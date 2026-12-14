@@ -1,0 +1,568 @@
+//! Drive menus share the mount worker with the file pane. Read status on open.
+use super::*;
+use monkey_commander_infra::ultimate::DriveStatus;
+
+pub(super) fn key(target: &UltimateTarget, image: &str) -> String {
+    format!(
+        "{}:{}{}",
+        target.site.host.to_ascii_lowercase(),
+        target.http_port,
+        image.to_ascii_lowercase()
+    )
+}
+
+pub(super) fn label(mode: MountMode) -> &'static str {
+    match mode {
+        MountMode::ReadOnly => tr!("Только чтение", "Read-only"),
+        MountMode::Temporary => tr!("Временно", "Temporary"),
+        MountMode::ReadWrite => tr!("Чтение и запись", "Read/write"),
+    }
+}
+
+pub(super) fn preference(
+    settings: &config::Settings,
+    target: &UltimateTarget,
+    path: &str,
+) -> MountMode {
+    let key = key(target, path);
+    if settings.temporary_images.contains(&key) {
+        MountMode::Temporary
+    } else if settings.writable_images.contains(&key) {
+        MountMode::ReadWrite
+    } else {
+        MountMode::ReadOnly
+    }
+}
+
+const MODES: [MountMode; 3] = [
+    MountMode::ReadOnly,
+    MountMode::ReadWrite,
+    MountMode::Temporary,
+];
+
+fn modes(ui: &mut Ui, mode: &mut MountMode) {
+    let selected = MODES.iter().position(|m| m == mode).unwrap_or_default();
+    if let Some(i) = segmented(ui, &MODES.map(label), selected) {
+        *mode = MODES[i];
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Options {
+    mode: Option<MountMode>,
+    remount: Option<(String, MountMode)>,
+    destination: String,
+    browser: Option<(String, MenuSnapshot<Vec<String>>)>,
+}
+
+impl Options {
+    fn browse(&mut self, ui: &Ui, target: &UltimateTarget, path: String) {
+        let site = target.site.clone();
+        let ctx = ui.ctx().clone();
+        let result = MenuSnapshot::default();
+        self.browser = Some((path.clone(), result.clone()));
+        std::thread::spawn(move || {
+            let list = monkey_commander_infra::ftp::Remote::open(site, path)
+                .and_then(|dir| dir.list(&Default::default()))
+                .map(|items| {
+                    items
+                        .into_iter()
+                        .filter_map(|(name, stat)| {
+                            (stat.is_dir && !stat.is_link && !matches!(name.as_str(), "." | ".."))
+                                .then_some(name)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|e| e.to_string());
+            let _ = result.set(list);
+            ctx.request_repaint();
+        });
+    }
+
+    fn destination(&mut self, ui: &mut Ui, target: &UltimateTarget, local: &Path) {
+        let filename = local.file_name().unwrap_or_default().to_string_lossy();
+        if self.destination.is_empty() && self.mode != Some(MountMode::ReadWrite) {
+            self.destination = format!("/SD/Monkey Commander/Disks/{filename}");
+        }
+        ui.small(tr!(
+            "Изменения сохраняются в новой копии на Ultimate. Существующие файлы не заменяются.",
+            "Writes go to a new copy on the Ultimate. Existing files will not be replaced."
+        ));
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.destination)
+                    .desired_width((ui.available_width() - 125.).max(120.)),
+            );
+            if ui.button(tr!("Обзор…", "Browse…")).clicked() {
+                self.browse(ui, target, "/".into());
+            }
+        });
+        if let Some((folder, listing)) = self.browser.clone() {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(folder != "/", egui::Button::new("↑"))
+                    .clicked()
+                {
+                    let parent = folder
+                        .rsplit_once('/')
+                        .map(|p| p.0)
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or("/");
+                    self.browse(ui, target, parent.into());
+                }
+                ui.add(egui::Label::new(&folder).truncate())
+                    .on_hover_text(&folder);
+            });
+            match listing.get() {
+                None => {
+                    ui.spinner();
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(RED, e);
+                }
+                Some(Ok(entries)) => {
+                    egui::ScrollArea::vertical()
+                        .max_height(108.)
+                        .id_salt("copy-folders")
+                        .show(ui, |ui| {
+                            for name in entries {
+                                if ui.selectable_label(false, name).clicked() {
+                                    self.browse(
+                                        ui,
+                                        target,
+                                        format!("{}/{}", folder.trim_end_matches('/'), name),
+                                    );
+                                }
+                            }
+                        });
+                }
+            }
+            ui.horizontal(|ui| {
+                let valid = folder != "/"
+                    && !folder.to_ascii_lowercase().starts_with("/temp/")
+                    && !folder.eq_ignore_ascii_case("/temp")
+                    && matches!(listing.get(), Some(Ok(_)));
+                if ui
+                    .add_enabled(
+                        valid,
+                        egui::Button::new(tr!("Выбрать папку", "Use this folder")),
+                    )
+                    .clicked()
+                {
+                    let name = self
+                        .destination
+                        .rsplit('/')
+                        .next()
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or(&filename);
+                    self.destination = format!("{folder}/{name}");
+                    self.browser = None;
+                }
+                if ui.button(tr!("Отмена", "Cancel")).clicked() {
+                    self.browser = None;
+                }
+            });
+        }
+    }
+
+    pub(super) fn card(
+        &mut self,
+        ui: &mut Ui,
+        target: &UltimateTarget,
+        disk: &DriveStatus,
+        source: Option<&MediaSource>,
+        settings: &config::Settings,
+    ) -> Option<Request> {
+        let mut request = None;
+        let mounted = !disk.image_file.is_empty();
+        let drive = disk.drive;
+        ui.horizontal(|ui| {
+            let name = drive_name(drive);
+            ui.strong(
+                disk.bus_id
+                    .map_or_else(|| name.to_string(), |id| format!("{name} ({id})")),
+            );
+            if !disk.enabled {
+                ui.weak(tr!("Отключён", "Disabled"));
+            } else if !mounted {
+                ui.weak(tr!("Пусто", "Empty"));
+            } else {
+                badge(ui, target.client.last_mount_mode(disk));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if disk.enabled && mounted {
+                    if ui.button(tr!("Извлечь", "Eject")).clicked() {
+                        request = Some(Request::Eject(drive));
+                    }
+                } else if ui.button(power_label(disk.enabled)).clicked() {
+                    request = Some(Request::DrivePower(drive, !disk.enabled));
+                }
+            });
+        });
+        if !disk.enabled {
+            return request;
+        }
+        if mounted {
+            let path = disk.device_image();
+            ui.add(egui::Label::new(&disk.image_file).truncate())
+                .on_hover_text(path.as_deref().unwrap_or(&disk.image_file));
+            if target.client.last_mount_mode(disk) == Some(MountMode::Temporary) {
+                ui.colored_label(
+                    BLUE(),
+                    tr!(
+                        "Извлечение или замена удалит временные изменения.",
+                        "Ejecting or remounting discards temporary writes."
+                    ),
+                );
+            }
+            if let Some(image) = path {
+                if self.remount.as_ref().is_none_or(|(p, _)| *p != image) {
+                    self.remount = Some((
+                        image.clone(),
+                        target.client.last_mount_mode(disk).unwrap_or_default(),
+                    ));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let mode = &mut self.remount.as_mut().unwrap().1;
+                    modes(ui, mode);
+                    if ui.button(tr!("Переподключить", "Remount")).clicked() {
+                        request = Some(Request::Remount(drive, image, *mode));
+                    }
+                });
+            }
+        }
+        if let Some(source) = source {
+            if let MediaSource::Device(path) = source
+                && disk.matches_image(path)
+            {
+                return request;
+            }
+            if mounted {
+                ui.separator();
+                ui.strong(tr!("Выбранный образ", "Selected image"));
+            }
+            let mut mode = self.mode.unwrap_or_else(|| match source {
+                MediaSource::Device(path) => preference(settings, target, path),
+                _ => MountMode::ReadOnly,
+            });
+            modes(ui, &mut mode);
+            let copy = matches!(source, MediaSource::Local(_)) && mode == MountMode::ReadWrite;
+            match (source, mode) {
+                (MediaSource::Local(local), MountMode::ReadWrite) => {
+                    self.destination(ui, target, local)
+                }
+                (_, MountMode::ReadWrite) => {
+                    ui.small(tr!(
+                        "Запись изменяет файл на Ultimate.",
+                        "Writes change the image on the Ultimate."
+                    ));
+                }
+                (_, MountMode::Temporary) => {
+                    ui.small(tr!(
+                        "Запись только в память до извлечения.",
+                        "Writes stay in memory and are lost on eject or remount."
+                    ));
+                }
+                _ => {
+                    ui.small(tr!("Изменения запрещены.", "Disk writes are blocked."));
+                }
+            }
+            self.mode = Some(mode);
+            let text = if copy {
+                tr!("Копировать и подключить", "Copy and mount")
+            } else if mounted {
+                tr!("Заменить диск", "Replace disk")
+            } else {
+                tr!("Подключить диск", "Mount disk")
+            };
+            if ui
+                .add_enabled(
+                    !copy || (self.browser.is_none() && !self.destination.is_empty()),
+                    egui::Button::new(text),
+                )
+                .clicked()
+            {
+                request = Some(match (source, mode) {
+                    (MediaSource::Local(path), MountMode::ReadWrite) => {
+                        Request::CopyMount(disk.clone(), path.clone(), self.destination.clone())
+                    }
+                    _ => Request::Perform(MediaAction::Mount { drive, mode }, source.clone()),
+                });
+            }
+        }
+        request
+    }
+}
+
+fn power_label(enabled: bool) -> &'static str {
+    if enabled {
+        tr!("Отключить дисковод", "Disable drive")
+    } else {
+        tr!("Включить дисковод", "Enable drive")
+    }
+}
+
+pub(super) fn badge(ui: &mut Ui, mode: Option<MountMode>) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
+        let color = if mode == Some(MountMode::ReadWrite) {
+            BLUE()
+        } else {
+            TEXT_SOFT()
+        };
+        if let Some(mode) = mode {
+            let (r, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
+            let p = ui.painter();
+            let c = r.center();
+            let stroke = Stroke::new(1.5, color);
+            p.rect_stroke(
+                Rect::from_center_size(c + vec2(0., 3.), vec2(11., 8.)),
+                2.,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            let end = if mode == MountMode::ReadOnly {
+                -1.
+            } else {
+                -4.
+            };
+            p.add(egui::Shape::line(
+                vec![
+                    c + vec2(-3., -1.),
+                    c + vec2(-3., -5.),
+                    c + vec2(-1., -7.),
+                    c + vec2(1., -7.),
+                    c + vec2(3., -5.),
+                    c + vec2(3., end),
+                ],
+                stroke,
+            ));
+            ui.label(RichText::new(label(mode)).font(semibold(12.)).color(color));
+            ui.small(tr!("при подключении", "at mount"));
+        } else {
+            ui.small(tr!("Защита неизвестна", "Protection unknown"));
+        }
+    })
+    .response
+    .on_hover_text(tr!(
+        "Устройство не сообщает режим. Показан последний выбор в этом подключении.",
+        "The Ultimate omits the current mode. This shows the last mount on this connection."
+    ));
+}
+
+type Snapshot = MenuSnapshot<Vec<DriveStatus>>;
+
+pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<PaneCommand> {
+    ui.set_width(318.);
+    ui.spacing_mut().button_padding = vec2(5., 4.);
+    ui.spacing_mut().item_spacing = vec2(6., 5.);
+    let id = ui.make_persistent_id(("mounted-images", &target.site, target.http_port));
+    let snapshot = menu_snapshot(ui, target, id, UltimateClient::drives);
+    let mut command = None;
+    match snapshot.get() {
+        None => {
+            ui.spinner();
+        }
+        Some(Err(error)) => {
+            ui.colored_label(RED, error);
+        }
+        Some(Ok(drives)) => {
+            if drives.is_empty() {
+                ui.weak(tr!("Нет дисководов", "No drives reported"));
+            }
+            for disk in drives {
+                ui.push_id(disk.drive as u8, |ui| {
+                    let mut title = drive_name(disk.drive).to_string();
+                    if let Some(bus) = disk.bus_id {
+                        title.push_str(&format!(" ({bus})"));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.strong(title);
+                        if !disk.enabled {
+                            ui.weak(tr!("Отключён", "Disabled"));
+                        } else if disk.image_file.is_empty() {
+                            ui.weak(tr!("Пусто", "Empty"));
+                        }
+                    });
+                    if !disk.enabled || disk.image_file.is_empty() {
+                        if ui
+                            .add_enabled(ready, egui::Button::new(power_label(disk.enabled)))
+                            .clicked()
+                        {
+                            command = Some(PaneCommand::DrivePower(disk.drive, !disk.enabled));
+                        }
+                        return;
+                    }
+                    let path = disk.device_image();
+                    let mode = target.client.last_mount_mode(disk);
+                    let name = disk.image_file.rsplit('/').next().unwrap_or_default();
+                    ui.add(egui::Label::new(name).truncate())
+                        .on_hover_text(path.as_deref().unwrap_or(&disk.image_file));
+                    badge(ui, mode);
+                    if let Some(image) = path {
+                        ui.horizontal(|ui| {
+                            for (next, title) in [
+                                (
+                                    MountMode::ReadOnly,
+                                    tr!("Только чтение", "Remount read-only"),
+                                ),
+                                (
+                                    MountMode::ReadWrite,
+                                    tr!("Чтение и запись", "Remount read/write"),
+                                ),
+                            ] {
+                                let button =
+                                    egui::Button::new(RichText::new(title).font(semibold(12.)))
+                                        .min_size(vec2(154., 30.))
+                                        .fill(if mode == Some(next) {
+                                            BLUE_SOFT()
+                                        } else {
+                                            INPUT_BG()
+                                        })
+                                        .stroke(Stroke::new(
+                                            1.,
+                                            if mode == Some(next) { BLUE() } else { BORDER() },
+                                        ));
+                                if ui.add_enabled(ready, button).clicked() {
+                                    command =
+                                        Some(PaneCommand::Remount(disk.drive, image.clone(), next));
+                                }
+                            }
+                        });
+                        if ui
+                            .add_enabled(
+                                ready,
+                                egui::Button::new(tr!(
+                                    "Временно до извлечения",
+                                    "Remount with temporary writes"
+                                ))
+                                .min_size(vec2(314., 28.))
+                                .fill(if mode == Some(MountMode::Temporary) {
+                                    BLUE_SOFT()
+                                } else {
+                                    INPUT_BG()
+                                })
+                                .stroke(Stroke::new(
+                                    1.,
+                                    if mode == Some(MountMode::Temporary) {
+                                        BLUE()
+                                    } else {
+                                        BORDER()
+                                    },
+                                )),
+                            )
+                            .clicked()
+                        {
+                            command = Some(PaneCommand::Remount(
+                                disk.drive,
+                                image,
+                                MountMode::Temporary,
+                            ));
+                        }
+                    } else {
+                        ui.small(tr!(
+                            "Нужен полный путь на Ultimate.",
+                            "Remount requires a full Ultimate image path."
+                        ));
+                    }
+                    ui.separator();
+                });
+            }
+            if drives.iter().any(|d| d.device_image().is_some()) {
+                ui.add(egui::Label::new(RichText::new(tr!(
+                    "Дождитесь конца записи. Режим запоминается. При записи изменяется файл образа.",
+                    "Wait for disk activity to stop. Read/write changes the file. Remounting discards temporary writes."
+                )).small()).wrap());
+            }
+        }
+    }
+    if command.is_some() {
+        ui.data_mut(|d| d.remove::<(u64, Snapshot)>(id));
+    }
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn local_card_offers_a_verified_copy_or_temporary_upload() {
+        let ctx = egui::Context::default();
+        let target = UltimateTarget {
+            live: Default::default(),
+            wake: None,
+            site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),
+            name: "Test".into(),
+            http_port: 80,
+            client: Arc::new(UltimateClient::new("ultimate", 80, "").unwrap()),
+        };
+        let disk = DriveStatus {
+            drive: Drive::A,
+            enabled: true,
+            bus_id: Some(8),
+            image_file: String::new(),
+            image_path: String::new(),
+        };
+        let mut options = Options::default();
+        let source = MediaSource::Local("GEOS Boot Disk.d64".into());
+        let settings = config::Settings::default();
+        let mut frame = |events| {
+            let mut command = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(560., 500.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    command = options.card(ui, &target, &disk, Some(&source), &settings);
+                },
+            );
+            output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => {
+                        Some((t.galley.job.text.clone(), t.pos + t.galley.size() * 0.5))
+                    }
+                    _ => None,
+                })
+                .collect::<std::collections::HashMap<_, _>>();
+            (command, labels)
+        };
+        let mut click = |title: &str| {
+            let pos = frame(vec![]).1[title];
+            let mut result = None;
+            for pressed in [true, false] {
+                result = frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ])
+                .0;
+            }
+            result
+        };
+        assert!(click(label(MountMode::ReadWrite)).is_none());
+        assert!(
+            matches!(click(tr!("Копировать и подключить","Copy and mount")),
+            Some(Request::CopyMount(_, _, dest)) if dest == "/SD/Monkey Commander/Disks/GEOS Boot Disk.d64")
+        );
+        assert!(click(label(MountMode::Temporary)).is_none());
+        assert!(matches!(
+            click(tr!("Подключить диск", "Mount disk")),
+            Some(Request::Perform(
+                MediaAction::Mount {
+                    drive: Drive::A,
+                    mode: MountMode::Temporary
+                },
+                MediaSource::Local(_)
+            ))
+        ));
+    }
+}

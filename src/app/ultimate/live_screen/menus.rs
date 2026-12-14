@@ -1,7 +1,22 @@
 use super::*;
-use crate::app::menubar::{bar, settings_menu, top_menu};
+use crate::app::menubar::{action_menu, bar, settings_menu};
 
 impl LiveScreen {
+    pub(super) fn joystick_controls(&self, ui: &mut Ui, ready: bool, chosen: &mut Option<PaneCommand>) {
+        ui.set_width((ui.ctx().content_rect().width() - 50.).clamp(310., 376.));
+        ui.spacing_mut().item_spacing = vec2(7., 6.);
+        ui.add_space(2.);
+        egui::Frame::NONE.fill(INPUT_BG()).inner_margin(Margin::symmetric(10, 7))
+            .corner_radius(rad(7.)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(19., 19.), Sense::hover());
+                    icons::glyph(ui.painter(), rect, Glyph::Joystick, BLUE());
+                    self.joystick_mode.controls(ui, ready, chosen);
+                });
+            });
+        self.keyboard().joystick_menu(ui);
+    }
+
     pub(super) fn menus(
         &mut self,
         ui: &mut Ui,
@@ -18,10 +33,19 @@ impl LiveScreen {
         let available = !close && !self.closing;
         let mut restart = false;
         bar(ui, "ultimate-live-menubar", |ui| {
-            if ui.available_width() < 480.0 {
-                ui.spacing_mut().button_padding.x = 3.0;
+            let compact = ui.available_width() < 470.0;
+            // Keep the complete set of labels when there isn't room for all eight icons.
+            let width = ui.ctx().content_rect().width();
+            let show_icons = width >= tr!(860., 740.);
+            let icon = |glyph| show_icons.then_some(glyph);
+            if show_icons && width < tr!(950., 840.) {
+                ui.spacing_mut().button_padding.x = 5.;
             }
-            top_menu(ui, tr!("Поток", "Stream"), 220.0, |ui| {
+            if compact {
+                ui.spacing_mut().button_padding.x = 2.0;
+                ui.spacing_mut().item_spacing.x = 2.;
+            }
+            action_menu(ui, icon(Glyph::Video), tr!("Поток", "Stream"), 220.0, |ui| {
                 if finished {
                     if menu_item_icon(
                         ui,
@@ -101,7 +125,7 @@ impl LiveScreen {
                     }
                 }
             });
-            top_menu(ui, tr!("Захват", "Capture"), 245.0, |ui| {
+            action_menu(ui, icon(Glyph::Camera), tr!("Захват", "Capture"), 245.0, |ui| {
                 if menu_item_icon(ui, Some(Glyph::Camera), tr!("Снимок экрана", "Screen shot"), "Alt+F2", available && self.texture.is_some(), false).clicked() {
                     self.screenshot_requested = true;
                     ui.close();
@@ -135,7 +159,7 @@ impl LiveScreen {
                     ui.ctx().request_repaint();
                 }
             });
-            settings_menu(ui, tr!("Изображение", "Picture"), 280.0, |ui| {
+            settings_menu(ui, icon(Glyph::Image), if compact { tr!("Вид", "View") } else { tr!("Изображение", "Picture") }, 280.0, |ui| {
                 if menu_item_icon(ui, Some(Glyph::Fullscreen), tr!("Полный экран", "Full screen"), "F11", available, false).clicked() {
                     ui.close();
                     self.toggle_fullscreen(ui.ctx());
@@ -144,12 +168,31 @@ impl LiveScreen {
                 picture::controls(ui, &mut self.picture);
             });
             ui.add_enabled_ui(running && available && !powering_off, |ui| {
-                settings_menu(ui, tr!("Клавиатура", "Keyboard"), 252.0, |ui| {
+                settings_menu(ui, icon(Glyph::Keyboard), if compact { tr!("Клав.", "Keys") } else { tr!("Клавиатура", "Keyboard") }, 252.0, |ui| {
                     self.keyboard().controls(ui, &self.target.client);
                 });
+                settings_menu(ui, icon(Glyph::Joystick), tr!("Джойстик", "Joystick"), if compact { 310. } else { 376. }, |ui| {
+                    self.joystick_controls(ui, machine_ready, chosen);
+                });
             });
-            ui.add_enabled_ui(available, |ui| top_menu(ui, "C64", 186.0, |ui| {
-                let command = super::super::pane_menu::command_rows(ui, &self.target, machine_ready && !powering_off);
+            if ui.ctx().content_rect().width() >= 540. {
+                settings_menu(ui, icon(Glyph::Drive), tr!("Диски", "Drives"), 318., |ui| {
+                    if let Some(cmd) = super::super::drives::menu(ui, &self.control_target, available && machine_ready && !powering_off) {
+                        *chosen = Some(cmd);
+                        ui.close();
+                    }
+                });
+            }
+            if ui.ctx().content_rect().width() >= tr!(760., 650.) {
+                settings_menu(ui, icon(Glyph::Performance), tr!("Производительность", "Performance"), 314., |ui| {
+                    if let Some(cmd) = super::super::performance::menu(ui, &self.control_target, available && machine_ready && !powering_off) {
+                        *chosen = Some(cmd);
+                        ui.close();
+                    }
+                });
+            }
+            ui.add_enabled_ui(available, |ui| action_menu(ui, icon(Glyph::Microchip), "C64", 186.0, |ui| {
+                let command = super::super::pane_menu::command_rows(ui, &self.control_target, machine_ready && !powering_off);
                 if command == Some(PaneCommand::Live) && finished && self.keyboard().idle() {
                     restart = true;
                 } else if command.is_some() {
@@ -221,8 +264,12 @@ impl LiveScreen {
                 trf!("Клавиатура C64: {error}", "C64 keyboard: {error}"),
             );
         }
+        if keyboard.mouse_assigned() {
+            ui.weak(if keyboard.mouse_active() { tr!("Мышь захвачена", "Mouse captured") }
+                else { tr!("Щёлкните по экрану для захвата", "Click picture to capture mouse") });
+        }
         if keyboard.host_captured() {
-            ui.weak(tr!("Esc — отпустить клавиатуру", "Esc to release keyboard"));
+            ui.weak(tr!("Esc — отпустить ввод", "Esc to release input"));
         }
     }
 }

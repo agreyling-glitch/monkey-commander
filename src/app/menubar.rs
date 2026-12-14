@@ -37,21 +37,37 @@ impl BarOut {
 
 /// One top-level entry of the bar with its drop-down.
 pub(super) fn top_menu(ui: &mut Ui, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
-    dropdown(ui, title, width, Default::default(), add);
+    dropdown(ui, title, None, width, Default::default(), add);
 }
 
-/// Sliders and palettes need to accept several clicks before dismissal.
-pub(super) fn settings_menu(ui: &mut Ui, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
-    dropdown(ui, title, width, egui::PopupCloseBehavior::CloseOnClickOutside, add);
+/// Keep settings menus open for repeated adjustments.
+pub(super) fn settings_menu(ui: &mut Ui, icon: Option<Glyph>, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
+    dropdown(ui, title, icon, width, egui::PopupCloseBehavior::CloseOnClickOutside, add);
 }
 
-fn dropdown(ui: &mut Ui, title: &str, width: f32, close: egui::PopupCloseBehavior, add: impl FnOnce(&mut Ui)) {
+pub(super) fn action_menu(ui: &mut Ui, icon: Option<Glyph>, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
+    dropdown(ui, title, icon, width, Default::default(), add);
+}
+
+fn dropdown(ui: &mut Ui, title: &str, icon: Option<Glyph>, width: f32, close: egui::PopupCloseBehavior, add: impl FnOnce(&mut Ui)) {
     let config = egui::containers::menu::MenuConfig::default().close_behavior(close);
-    egui::containers::menu::MenuButton::new(RichText::new(title).font(regular(13.5)).color(TEXT()))
-        .config(config).ui(ui, |ui| {
-            menu_style(ui, width);
-            menu_scroll(ui, add);
-        });
+    let title = RichText::new(title).font(regular(13.5)).color(TEXT());
+    let button = if icon.is_some() {
+        let space = egui::Atom::custom(egui::IdSalt::new("menu-icon"), vec2(18., 16.));
+        egui::containers::menu::MenuButton::new((space, title))
+    } else {
+        egui::containers::menu::MenuButton::new(title)
+    };
+    let (response, popup) = button.config(config).ui(ui, |ui| {
+        menu_style(ui, width);
+        menu_scroll(ui, add);
+    });
+    if let Some(icon) = icon {
+        let x = response.rect.left() + ui.spacing().button_padding.x + 8.;
+        let rect = Rect::from_center_size(pos2(x, response.rect.center().y), vec2(16., 16.));
+        let active = response.hovered() || response.has_focus() || popup.is_some();
+        icons::glyph(ui.painter(), rect, icon, if active { BLUE() } else { TEXT_SOFT() });
+    }
 }
 
 /// Shared chrome for the main and Live screen menu bars.

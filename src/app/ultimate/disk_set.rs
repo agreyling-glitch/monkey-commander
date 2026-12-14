@@ -215,6 +215,8 @@ mod tests {
         let active = client();
         let other = client();
         let target = UltimateTarget {
+            live: Default::default(),
+            wake: None,
             site: Site::parse_url("ftp://anonymous@ultimate").unwrap(), name: "C64".into(),
             http_port: 80, client: active.clone(),
         };

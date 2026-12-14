@@ -4,6 +4,7 @@ mod replay;
 mod keycaps;
 mod monitor;
 mod menus;
+mod joystick_mode;
 pub(super) mod picture;
 use super::keyboard::KeyboardCapture;
 use super::*;
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 pub(super) struct LiveScreen {
     pub(super) target: UltimateTarget,
+    pub(super) control_target: UltimateTarget,
     session: Result<LiveVideo, String>,
     texture: Option<egui::TextureHandle>,
     recording: Option<(PathBuf, monkey_commander_infra::ultimate::recording::Recording)>,
@@ -31,6 +33,7 @@ pub(super) struct LiveScreen {
     muted: bool,
     pub(super) picture: LivePicture,
     keyboard: Arc<Mutex<KeyboardCapture>>,
+    joystick_mode: joystick_mode::ModeStatus,
 }
 
 impl LiveScreen {
@@ -49,6 +52,7 @@ impl LiveScreen {
             session.set_muted(muted);
         }
         Self {
+            control_target: target.clone(),
             target,
             session,
             texture: None,
@@ -65,10 +69,15 @@ impl LiveScreen {
             muted,
             picture,
             keyboard: KeyboardCapture::for_viewer(ctx),
+            joystick_mode: Default::default(),
         }
     }
 
-    fn keyboard(&self) -> MutexGuard<'_, KeyboardCapture> {
+    pub(super) fn invalidate_joystick_mode(&mut self) {
+        self.joystick_mode = Default::default();
+    }
+
+    pub(super) fn keyboard(&self) -> MutexGuard<'_, KeyboardCapture> {
         self.keyboard.lock().unwrap()
     }
 
@@ -190,18 +199,39 @@ impl LiveScreen {
             self.screenshot_requested = true;
         }
         let capture = std::mem::take(&mut self.screenshot_requested).then(|| prefs.folder.clone().filter(|_| prefs.enabled));
+        if machine_ready && !close && !self.closing && !powering_off && matches!(status, VideoStatus::Waiting) {
+            self.joystick_mode.poll(ui.ctx(), &self.target.client);
+        }
         let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, machine_ready, chosen);
         if !self.fullscreen {
-            egui::Panel::bottom("ultimate-live-status")
+            let bar = egui::Panel::bottom("ultimate-live-status")
                 .resizable(false)
                 .min_size(26.0)
-                .frame(egui::Frame::NONE.fill(CARD()).inner_margin(Margin::symmetric(8, 3)))
+                .frame(egui::Frame::NONE.fill(CARD()).inner_margin(Margin { right: 16, ..Margin::symmetric(8, 3) }))
                 .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
+                        if matches!(status, VideoStatus::Waiting) {
+                            let ports = self.keyboard().joystick_summary();
+                            let summary = egui::Label::new(self.joystick_mode.summary(ports))
+                                .sense(Sense::click()).wrap();
+                            let response = ui.add_enabled(!close && !self.closing && !powering_off, summary)
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(tr!("Настроить джойстики", "Open joystick settings"));
+                            egui::Popup::menu(&response)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    menu_style(ui, 310.);
+                                    menu_scroll(ui, |ui| self.joystick_controls(ui, machine_ready, chosen));
+                                });
+                        }
                         feedback(ui);
                         self.show_status(ui, &status);
                     });
                 });
+            // Embedded egui windows already have their own resize handle.
+            if !ui.ctx().embed_viewports() {
+                window_resize_grip(ui, bar.response.rect.right_bottom());
+            }
         }
 
         let (canvas, _) =
@@ -215,6 +245,7 @@ impl LiveScreen {
             self.fullscreen,
             &mut self.monitor_artwork,
         );
+        self.keyboard().mouse_picture(ui, picture_rect);
         let shortcut = std::mem::take(&mut self.keyboard().save_replay);
         if (std::mem::take(&mut self.replay.requested) || shortcut) && !self.closing && !close && !powering_off
             && self.replay.buffer.is_some() && self.replay.worker.is_none()
@@ -272,7 +303,10 @@ impl LiveScreen {
                 _ => {}
             }
         } else if restart {
-            *self = Self::start(self.target.clone(), ui.ctx(), self.muted, self.picture);
+            let mut next = Self::start(self.target.clone(), ui.ctx(), self.muted, self.picture);
+            next.control_target = self.control_target.clone();
+            next.keyboard().copy_ports(&self.keyboard());
+            *self = next;
         }
         if !finished || self.replay.worker.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
@@ -314,12 +348,15 @@ mod tests {
         );
         ctx.set_fonts(fonts);
         let target = UltimateTarget {
+            live: Default::default(),
+            wake: None,
             site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),
             name: "Test Ultimate".into(),
             http_port: 80,
             client: Arc::new(UltimateClient::new("ultimate", 80, "").unwrap()),
         };
         let mut screen = LiveScreen {
+            control_target: target.clone(),
             target,
             session: Err("Stopped test source".into()),
             texture: None,
@@ -336,6 +373,7 @@ mod tests {
             muted: false,
             picture: LivePicture::default(),
             keyboard: KeyboardCapture::for_viewer(&ctx),
+            joystick_mode: Default::default(),
         };
         let mut time = 0.0;
         let mut render = |screen: &mut LiveScreen, viewport: egui::Vec2| {
@@ -402,7 +440,17 @@ mod tests {
                 assert!(window.contains_rect(bounds));
                 assert!(clip.contains_rect(label) && window.contains_rect(label));
                 assert!(label.bottom() <= bounds.top());
-                for menu in [tr!("Захват", "Capture"), tr!("Изображение", "Picture"), tr!("Клавиатура", "Keyboard"), "C64"] {
+                let compact = viewport.x < 470.;
+                let mut menus = vec![
+                    tr!("Захват", "Capture"),
+                    if compact { tr!("Вид", "View") } else { tr!("Изображение", "Picture") },
+                    if compact { tr!("Клав.", "Keys") } else { tr!("Клавиатура", "Keyboard") },
+                    tr!("Джойстик", "Joystick"),
+                    "C64",
+                ];
+                if viewport.x >= 540. { menus.push(tr!("Диски", "Drives")); }
+                if viewport.x >= tr!(760., 650.) { menus.push(tr!("Производительность", "Performance")); }
+                for menu in menus {
                     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
                         if t.galley.job.text == menu && window.contains_rect(t.visual_bounding_rect())
                         && t.visual_bounding_rect().bottom() <= bounds.top())), "Menu outside the bar: {menu}");
@@ -416,7 +464,7 @@ mod tests {
             picture(&mut render(&mut screen, minimum), minimum);
             let larger = picture(&mut render(&mut screen, maximized), maximized);
             assert!(larger.width() > initial.width() && larger.height() > initial.height());
-            for viewport in [minimum, normal, maximized] {
+            for viewport in [minimum, vec2(540., 400.), vec2(tr!(760., 650.), 450.), vec2(tr!(860., 740.), 480.), vec2(tr!(950., 840.), 480.), normal, maximized] {
                 picture(&mut render(&mut screen, viewport), viewport);
             }
             screen.picture.monitor_frame = false;

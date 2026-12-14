@@ -66,6 +66,39 @@ impl ColumnLayout {
     }
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum JoystickSource {
+    #[default]
+    Off,
+    Keys,
+    Pad(usize),
+    Mouse(u8), // 1351 sensitivity, 1–10
+}
+
+impl JoystickSource {
+    fn parse(value: &str) -> Self {
+        match value {
+            "keys" => Self::Keys,
+            s if s.starts_with("mouse:") => s[6..].parse::<u8>().ok()
+                .filter(|x| (1..=10).contains(x)).map(Self::Mouse).unwrap_or(Self::Off),
+            "xinput1" => Self::Pad(0),
+            "xinput2" => Self::Pad(1),
+            "xinput3" => Self::Pad(2),
+            "xinput4" => Self::Pad(3),
+            _ => Self::Off,
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Self::Mouse(speed) => return format!("mouse:{speed}"),
+            Self::Keys => "keys",
+            Self::Pad(i) => ["xinput1", "xinput2", "xinput3", "xinput4"].get(i).copied().unwrap_or("off"),
+            Self::Off => "off",
+        }.to_owned()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveCapture {
     pub lossless_audio: bool,
@@ -140,6 +173,9 @@ pub struct Settings {
     pub appearance: Appearance,
     pub live_capture: LiveCapture,
     pub live_picture: LivePicture,
+    pub temporary_images: std::collections::BTreeSet<String>,
+    pub writable_images: std::collections::BTreeSet<String>,
+    pub live_joysticks: [JoystickSource; 2],
     disk: storage::DiskState,
 }
 
@@ -156,6 +192,11 @@ pub struct Connection {
     pub save_password: bool,
     /// An explicitly configured Ultimate uses FTP for files and HTTP for device controls.
     pub ultimate_http_port: Option<u16>,
+    /// URL holds Ethernet when present, otherwise the sole Wi-Fi endpoint.
+    pub ultimate_wifi: String,
+    pub wake_mac: String,
+    pub prefer_wifi: bool,
+    pub disable_fallback: bool,
 }
 
 impl Connection {
@@ -164,12 +205,14 @@ impl Connection {
     }
 
     pub fn same_profile(&self, other: &Self) -> bool {
-        self.url == other.url && self.ultimate_http_port == other.ultimate_http_port
+        self.url == other.url && self.ultimate_http_port == other.ultimate_http_port && self.ultimate_wifi == other.ultimate_wifi
     }
 
     /// A device password is shared with the specified HTTP service only.
     pub fn credential_target(&self) -> std::borrow::Cow<'_, str> {
         match self.ultimate_http_port {
+            Some(port) if !self.ultimate_wifi.is_empty() =>
+                format!("ultimate:{port}:{}|wifi={}", self.url, self.ultimate_wifi).into(),
             Some(port) => format!("ultimate:{port}:{}", self.url).into(),
             None => self.url.as_str().into(),
         }
@@ -291,6 +334,9 @@ impl Default for Settings {
             appearance: Appearance::default(),
             live_capture: LiveCapture::default(),
             live_picture: LivePicture::default(),
+            temporary_images: Default::default(),
+            writable_images: Default::default(),
+            live_joysticks: Default::default(),
             disk: Default::default(),
         }
     }
@@ -376,6 +422,13 @@ impl Settings {
                 ["restore_session", v] => s.restore_session = flag(v),
                 ["tray_icon", v] => s.tray_icon = flag(v),
                 ["close_to_tray", v] => s.close_to_tray = flag(v),
+                ["temporary_image", key] => { s.temporary_images.insert(unesc(key)); }
+                ["writable_image", key] => { s.writable_images.insert(unesc(key)); }
+                ["live_joysticks", first, second] => {
+                    let a = JoystickSource::parse(first);
+                    let b = JoystickSource::parse(second);
+                    s.live_joysticks = [a, if a == b || matches!(b, JoystickSource::Mouse(_)) { JoystickSource::Off } else { b }];
+                }
                 ["live_monitor_frame", "0"] => s.live_picture.monitor_frame = false,
                 ["live_capture", enabled, path] if !path.is_empty() => {
                     s.live_capture.enabled = flag(enabled);
@@ -455,7 +508,7 @@ impl Settings {
                 ["connection", name, url, key, save, extras @ ..] => {
                     let ultimate_http_port = match extras {
                         [] => None,
-                        [port] if url.starts_with("ftp://") => match port.parse::<u16>() {
+                        [port] | [port, _, "0" | "1", "0" | "1"] | [port, _, "0" | "1", "0" | "1", _] if url.starts_with("ftp://") => match port.parse::<u16>() {
                             Ok(port) if port > 0 => Some(port),
                             _ => continue,
                         },
@@ -464,6 +517,10 @@ impl Settings {
                     s.connections.push(Connection {
                         name: unesc(name), url: unesc(url), key_file: unesc(key),
                         save_password: *save == "1", ultimate_http_port,
+                        ultimate_wifi: extras.get(1).map(|s| unesc(s)).unwrap_or_default(),
+                        wake_mac: extras.get(4).map(|s| unesc(s)).unwrap_or_default(),
+                        prefer_wifi: extras.get(2) == Some(&"1"),
+                        disable_fallback: extras.get(3) == Some(&"1"),
                     });
                 }
                 ["find_mask", v] if s.find_masks.len() < HISTORY_LEN => s.find_masks.push(unesc(v)),
@@ -533,6 +590,14 @@ language	{}
         if let Some(folder) = &self.live_capture.folder {
             out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
         }
+        for key in &self.temporary_images {
+            out.push_str(&format!("temporary_image\t{}\n", esc(key)));
+        }
+        for key in &self.writable_images {
+            out.push_str(&format!("writable_image\t{}\n", esc(key)));
+        }
+        let [first, second] = self.live_joysticks;
+        out.push_str(&format!("live_joysticks\t{}\t{}\n", first.name(), second.name()));
         let picture = self.live_picture;
         let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
         out.push_str(&format!("live_monitor_frame\t{frame}\n"));
@@ -560,6 +625,13 @@ language	{}
             out.push_str(&format!("connection\t{}\t{}\t{}\t{}", esc(&c.name), esc(&c.url), esc(&c.key_file), b(c.save_password)));
             if let Some(port) = c.ultimate_http_port {
                 out.push_str(&format!("\t{port}"));
+                if !c.ultimate_wifi.is_empty() || !c.wake_mac.is_empty() {
+                    out.push_str(&format!("\t{}\t{}\t{}", esc(&c.ultimate_wifi), b(c.prefer_wifi), b(c.disable_fallback)));
+                    if !c.wake_mac.is_empty() {
+                        out.push('\t');
+                        out.push_str(&esc(&c.wake_mac));
+                    }
+                }
             }
             out.push('\n');
         }
@@ -631,12 +703,38 @@ mod tests {
     }
 
     #[test]
+    fn disk_write_preferences_round_trip_by_target_and_path() {
+        let mut settings = Settings::default();
+        assert!(settings.writable_images.is_empty());
+        settings.writable_images.insert("ultimate:80/sd/geos boot.d64".into());
+        settings.temporary_images.insert("ultimate:80/sd/demo.d64".into());
+        let restored = Settings::from_text(&settings.to_text());
+        assert_eq!(restored.writable_images, settings.writable_images);
+        assert_eq!(restored.temporary_images, settings.temporary_images);
+        assert!(!restored.writable_images.contains("other:80/sd/geos boot.d64"));
+    }
+
+    #[test]
+    fn joystick_ports_round_trip_and_invalid_assignments_are_disabled() {
+        use JoystickSource::*;
+        let mut settings = Settings::default();
+        assert_eq!(Settings::from_text("").live_joysticks, [Off, Off]);
+        for ports in [[Mouse(7), Pad(0)], [Keys, Pad(3)], [Pad(0), Off], [Pad(1), Pad(2)], [Off, Off]] {
+            settings.live_joysticks = ports;
+            assert_eq!(Settings::from_text(&settings.to_text()).live_joysticks, ports);
+        }
+        assert_eq!(Settings::from_text("live_joysticks\tmouse:11\tmouse:5\n").live_joysticks, [Off, Off]);
+        assert_eq!(Settings::from_text("live_joysticks\txinput5\tkeys\n").live_joysticks, [Off, Keys]);
+        assert_eq!(Settings::from_text("live_joysticks\txinput1\txinput1\n").live_joysticks, [Pad(0), Off]);
+    }
+
+    #[test]
     fn connections_round_trip() {
         let mut s = Settings::default();
         s.connections = vec![
             Connection { name: "Сайт\tпрод".into(), url: "sftp://bob@host:2222".into(), key_file: r"C:\keys\id ed".into(), ..Default::default() },
             Connection { url: "ftps://root@h".into(), save_password: true, ..Default::default() },
-            Connection { name: "C64".into(), url: "ftp://anonymous@ultimate".into(), ultimate_http_port: Some(8080), ..Default::default() },
+            Connection { name: "C64".into(), url: "ftp://anonymous@ultimate".into(), ultimate_http_port: Some(8080), ultimate_wifi: "wifi".into(), wake_mac: "02:00:00:00:00:02".into(), prefer_wifi: true, disable_fallback: true, ..Default::default() },
         ];
         assert_eq!(Settings::from_text(&s.to_text()).connections, s.connections);
         assert_eq!(s.connections[1].title(), "ftps://root@h");

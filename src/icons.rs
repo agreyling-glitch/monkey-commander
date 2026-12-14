@@ -101,12 +101,15 @@ pub enum Glyph {
     Image,
     Music,
     PreviousTune,
+    Pause,
+    Resume,
     PlayPause,
     NextTune,
     FastForward,
     StopPlayback,
     Video,
     Drive,
+    Performance,
     Eye,
     Trash,
     Pencil,
@@ -137,6 +140,7 @@ pub enum Glyph {
     Archive,
     Game,
     Joystick,
+    Microchip,
     Scissors,
     Clipboard,
     Check,
@@ -290,6 +294,14 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
             p.add(Shape::convex_polygon(vec![at(back, 0.17), at(tip, 0.50), at(back, 0.83)], c, Stroke::NONE));
             p.line_segment([at(bar, 0.18), at(bar, 0.82)], s);
         }
+        Glyph::Pause => {
+            for x in [0.23, 0.59] {
+                p.rect_filled(Rect::from_min_max(at(x, 0.17), at(x + 0.18, 0.83)), 0.5, c);
+            }
+        }
+        Glyph::Resume => {
+            p.add(Shape::convex_polygon(vec![at(0.22, 0.13), at(0.84, 0.50), at(0.22, 0.87)], c, Stroke::NONE));
+        }
         Glyph::PlayPause => {
             p.add(Shape::convex_polygon(vec![at(0.08, 0.17), at(0.50, 0.50), at(0.08, 0.83)], c, Stroke::NONE));
             for x in [0.57, 0.80] {
@@ -314,6 +326,19 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
         Glyph::Video => {
             p.rect_stroke(Rect::from_min_max(at(0.1, 0.28), at(0.64, 0.72)), 2.0, s, eframe::egui::StrokeKind::Middle);
             p.add(Shape::closed_line(vec![at(0.64, 0.44), at(0.9, 0.3), at(0.9, 0.7), at(0.64, 0.56)], s));
+        }
+        Glyph::Performance => {
+            let center = at(0.5, 0.6);
+            let dial = |t: f32, radius: f32| {
+                let angle = PI * (1.16 - 1.32 * t);
+                center + vec2(angle.cos(), -angle.sin()) * (radius * w)
+            };
+            p.add(Shape::line((0..=24).map(|i| dial(i as f32 / 24., 0.41)).collect(), s));
+            for t in [0.25, 0.5, 0.75] {
+                p.line_segment([dial(t, 0.32), dial(t, 0.4)], s);
+            }
+            p.line_segment([center, dial(0.69, 0.26)], s);
+            p.circle_filled(center, w * 0.085, c);
         }
         Glyph::Drive => {
             p.rect_stroke(Rect::from_min_max(at(0.12, 0.22), at(0.88, 0.78)), 3.0, s, eframe::egui::StrokeKind::Middle);
@@ -489,6 +514,16 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
             p.rect_stroke(Rect::from_min_max(at(0.1, 0.16), at(0.9, 0.36)), 2.0, s, eframe::egui::StrokeKind::Middle);
             p.add(Shape::line(vec![at(0.16, 0.36), at(0.16, 0.86), at(0.84, 0.86), at(0.84, 0.36)], s));
             p.line_segment([at(0.4, 0.52), at(0.6, 0.52)], s);
+        }
+        Glyph::Microchip => {
+            p.rect_stroke(Rect::from_min_max(at(0.2, 0.2), at(0.8, 0.8)), 1.5, s, eframe::egui::StrokeKind::Middle);
+            p.rect_filled(Rect::from_min_max(at(0.38, 0.38), at(0.62, 0.62)), 0.5, c);
+            for pin in [0.33, 0.5, 0.67] {
+                for (edge, tip) in [(0.2, 0.05), (0.8, 0.95)] {
+                    p.line_segment([at(edge, pin), at(tip, pin)], s);
+                    p.line_segment([at(pin, edge), at(pin, tip)], s);
+                }
+            }
         }
         Glyph::Joystick => {
             p.circle_filled(at(0.62, 0.22), w * 0.14, c);

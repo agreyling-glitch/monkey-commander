@@ -2119,24 +2119,7 @@ impl MonkeyCommanderApp {
                     }
                 }
             });
-        if ui.input(|i| {
-            let viewport = i.viewport();
-            viewport.maximized != Some(true) && viewport.fullscreen != Some(true)
-        }) {
-            let corner = bar.response.rect.right_bottom();
-            let grip = Rect::from_min_max(corner - vec2(12.0, 12.0), corner);
-            let response = ui.interact(grip, Id::unique("fkey_resize_grip"), Sense::drag())
-                .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-            for row in 0..3 {
-                for column in 0..(3 - row) {
-                    let dot = corner - vec2(3.0 + column as f32 * 3.0, 3.0 + row as f32 * 3.0);
-                    ui.painter().circle_filled(dot, 1.0, MUTED());
-                }
-            }
-            if response.drag_started_by(egui::PointerButton::Primary) {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
-            }
-        }
+        window_resize_grip(ui, bar.response.rect.right_bottom());
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -5684,6 +5667,26 @@ fn kbd(ui: &mut Ui, k: &str) {
 
 fn btn(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) -> Response {
     sized_btn(ui, text, fill, fg, Stroke::NONE)
+}
+
+fn window_resize_grip(ui: &mut Ui, corner: egui::Pos2) {
+    if ui.input(|i| {
+        let viewport = i.viewport();
+        viewport.maximized != Some(true) && viewport.fullscreen != Some(true)
+    }) {
+        let grip = Rect::from_min_max(corner - vec2(12.0, 12.0), corner);
+        let response = ui.interact(grip, ui.make_persistent_id("window-resize-grip"), Sense::drag())
+            .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
+        for row in 0..3 {
+            for column in 0..(3 - row) {
+                let dot = corner - vec2(3.0 + column as f32 * 3.0, 3.0 + row as f32 * 3.0);
+                ui.painter().circle_filled(dot, 1.0, MUTED());
+            }
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
+        }
+    }
 }
 
 fn buttons_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {

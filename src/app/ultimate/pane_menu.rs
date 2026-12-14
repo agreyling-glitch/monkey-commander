@@ -4,8 +4,12 @@ pub(in crate::app) fn button_fill(highlighted: bool) -> Color32 {
     if highlighted { Color32::from_rgb(84, 70, 174) } else { Color32::from_rgb(67, 56, 145) }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneCommand {
+    DrivePower(Drive, bool),
+    Performance(PerformanceChange),
+    Remount(Drive, String, MountMode),
+    Wake,
     Live,
     FreezeCrt,
     Joystick(&'static str),
@@ -72,6 +76,12 @@ pub(in crate::app) fn pane_menu(
     selected
 }
 
+fn submenu_icon(ui: &Ui, row: Response, icon: Glyph) {
+    let center = pos2(row.rect.left() + MENU_ICON_X + 8.0, row.rect.center().y);
+    icons::glyph(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), icon,
+        ui.style().interact(&row).fg_stroke.color);
+}
+
 pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<PaneCommand> {
     let mut selected = None;
     use MachineAction::*;
@@ -84,8 +94,11 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) ->
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
             Glyph::Game,
         ),
+        (Machine(Pause), machine_label(Pause), Glyph::Pause),
+        (Machine(Resume), machine_label(Resume), Glyph::Resume),
         (Machine(Reset), machine_label(Reset), Glyph::Refresh),
         (Machine(Reboot), machine_label(Reboot), Glyph::Refresh),
+        (Wake, tr!("Разбудить C64", "Wake C64"), Glyph::Brightness),
         (Machine(PowerOff), machine_label(PowerOff), Glyph::Close),
         (Sid(SidControl::Previous), tr!("Предыдущая подмелодия", "Previous subtune"), Glyph::PreviousTune),
         (Sid(SidControl::PauseResume), tr!("Пауза / продолжить SID", "Pause / resume SID"), Glyph::PlayPause),
@@ -94,24 +107,47 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) ->
         (Sid(SidControl::Stop), tr!("Остановить SID (сброс C64)", "Stop SID (reset C64)"), Glyph::StopPlayback),
         (Information, tr!("Информация", "Information"), Glyph::Info),
     ] {
-        if cmd == Machine(Reset) {
+        if cmd == Machine(Pause) {
             ui.add_enabled_ui(ready, |ui| {
+                let row = ui.menu_button(tr!("Производительность", "Performance"), |ui| {
+                    if let Some(cmd) = menu_scroll(ui, |ui| performance::menu(ui, target, ready)) {
+                        selected = Some(cmd);
+                        ui.close_kind(egui::UiKind::Menu);
+                    }
+                }).response;
+                submenu_icon(ui, row, Glyph::Performance);
+                let row = ui.menu_button(tr!("Диски", "Drives"), |ui| {
+                    if let Some(cmd) = menu_scroll(ui, |ui| drives::menu(ui, target, ready)) {
+                        selected = Some(cmd);
+                        ui.close_kind(egui::UiKind::Menu);
+                    }
+                }).response;
+                submenu_icon(ui, row, Glyph::Drive);
                 let row = ui.menu_button(tr!("Порты джойстиков", "Swap joystick ports"), |ui| {
                     if let Some(mode) = joystick_choices(ui, target) {
                         selected = Some(Joystick(mode));
                         ui.close_kind(egui::UiKind::Menu);
                     }
                 }).response;
-                let center = pos2(row.rect.left() + MENU_ICON_X + 8.0, row.rect.center().y);
-                icons::glyph(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), Glyph::Joystick, ui.style().interact(&row).fg_stroke.color);
+                submenu_icon(ui, row, Glyph::Joystick);
             });
         }
-        if matches!(cmd, Sid(SidControl::Previous) | Information) {
+        if matches!(cmd, Machine(Pause | Reset) | Sid(SidControl::Previous) | Information) {
             menu_sep(ui);
         }
-        let enabled = ready && (!matches!(cmd, Sid(_)) || target.client.sid_loaded());
+        let enabled = ready && (cmd != Wake || target.wake.is_some()) && (!matches!(cmd, Sid(_)) || target.client.sid_loaded());
         let row = menu_item_icon(ui, Some(glyph), label, "", enabled, cmd == Machine(PowerOff));
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        if cmd == Machine(Pause) {
+            row.clone().on_hover_text(tr!("Процессор остановится, аппаратные таймеры продолжат работу.",
+                "Pauses the CPU. Hardware timers keep running."));
+        }
+        if cmd == Wake && target.wake.is_none() {
+            row.clone().on_hover_text(tr!(
+                "Найдите Ultimate через Ctrl+K, выберите устройство и подключитесь снова.",
+                "In Ctrl+K, use Find Ultimate devices, select Use this device and reconnect."
+            ));
+        }
         if enabled && row.clicked() {
             selected = Some(cmd);
             ui.close();
@@ -218,7 +254,7 @@ impl MonkeyCommanderApp {
                 }
                 PaneCommand::Machine(action) => {
                     d.command_only = !d.has_live_screen();
-                    if action == MachineAction::MenuButton {
+                    if !needs_confirmation(action) {
                         d.start(ctx, Request::Machine(action));
                     } else {
                         d.confirm_machine = Some(action);
@@ -227,6 +263,22 @@ impl MonkeyCommanderApp {
                         d.release_keyboard();
                         ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
                     }
+                }
+                PaneCommand::DrivePower(drive, enabled) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::DrivePower(drive, enabled));
+                }
+                PaneCommand::Performance(change) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::Performance(change));
+                }
+                PaneCommand::Remount(drive, image, mode) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::Remount(drive, image, mode));
+                }
+                PaneCommand::Wake => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::Wake);
                 }
                 PaneCommand::Joystick(mode) => {
                     d.command_only = !d.has_live_screen();

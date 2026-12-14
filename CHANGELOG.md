@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-14
+
+### Changed
+
+- Updated the homepage with a C64 Ultimate feature overview and setup guides for Wi-Fi wake, gamepads, the 1351 mouse and writable disk copies.
+
+- Added a draggable six-dot resize grip to the lower-right corner of the Live View status bar, matching the main window.
+
+- Added matching outline icons to all eight Live View menus. Icons use the theme accent on hover and hide together in narrow windows.
+
+- Added per-drive mount options for local and Ultimate images, including temporary writes, a folder browser and verified **Copy and mount** for writable local copies. Added drive enable and disable controls to the dialog and Drives menus.
+
+- Added speedometer and drive icons to Performance and Drives in Live View and the C64 dropdown.
+
+- Added **Performance** to Live View and the C64 menu with firmware-reported CPU speed presets, turbo control, badline timing, SuperCPU detection and a runtime CPU defaults button. Changes are checked against the device without saving to flash.
+
+- Added **Drives** to Live View and the C64 menu. See mounted images, change write protection by remounting and check the last mode applied during this connection.
+- Added **Read-only** and **Read/write** mount options. Monkey Commander remembers successful choices per Ultimate address and image path. Disk set mounts stay read-only.
+
+- Added native Commodore 1351 mouse capture on Live View port 1 with saved sensitivity, drag support and release on Esc or focus loss. Port 2 stays available for a gamepad.
+
+- Grouped Ultimate network and Wi-Fi wake actions into aligned rows, moved setup guidance to the header and separated Delete from the main connection actions.
+
+- Replaced the Live View status bar swap button with a clickable port summary that highlights swapped mode and opens the Joystick panel.
+- Added **Swap ports** and **Restore ports** to the Joystick panel. Changing the Ultimate’s hardware routing preserves saved PC assignments.
+- Redesigned the Joystick menu with controller connection status, highlighted port assignments and live direction and fire indicators for each port. Joystick is now a top-level menu even in narrow windows.
+
+- Live View remembers both joystick assignments across restarts and shows the Ultimate’s hardware joystick swap mode in the status bar and Joystick menu.
+- The Live View Joystick menu now shows labeled **Port 1** and **Port 2** buttons beside each input. The active assignments have an accent fill and checkmark.
+- Both Delete controls in **Connect to a server** ask for confirmation and identify the saved connection before removing it.
+
+### Added
+
+- Live View’s **Joystick** menu maps the keyboard and Windows XInput controllers to either C64 joystick port, with independent two-player controls, three fire buttons, live input status and automatic release when focus or a controller is lost.
+- Added **Pause C64** and **Resume C64** to the FTP pane and Live screen C64 menus. Both act immediately and preserve SID playback controls.
+- **Wake C64** is available beside **Power off C64** in the FTP pane and Live screen C64 menus when the session has a discovered Wi-Fi MAC address.
+- Added **Wake C64** and **Wake and Connect** to Ultimate profiles. Discovery learns the Wi-Fi MAC address. Startup progress tracks both interfaces and automatic login uses the saved preference and fallback settings.
+- **Find Ultimate devices** groups replies by device ID, matches Ethernet and Wi-Fi MAC addresses with Windows neighbors, and verifies addresses before filling the connection form. Unclassified addresses can be assigned manually.
+- Ultimate profiles can save Ethernet and Wi-Fi addresses together, test device identity, and select a preferred connection with automatic fallback at login. Live video, audio, and firewall setup use Ethernet.
+
 ## [0.9.0] — 2026-12-12
 
 - Fixed Ultimate discovery on Windows PCs with multiple network adapters by broadcasting on each IPv4 subnet.

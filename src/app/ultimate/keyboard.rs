@@ -1,5 +1,7 @@
 //! Translate the host layout and a few PC function keys to the C64 keyboard matrix.
 mod petscii;
+mod joystick;
+mod mouse;
 use super::*;
 use egui::{Event, Key, Modifiers, RawInput};
 use monkey_commander_infra::ultimate::keyboard::{KeyEvent, Keyboard, KeyboardStatus};
@@ -37,6 +39,8 @@ pub(super) struct KeyboardCapture {
     capture_host: bool,
     mouse_modifiers: Vec<&'static str>,
     mapping: KeyMap,
+    joysticks: joystick::Joysticks,
+    pointer: mouse::PointerCapture,
     escape_down: bool,
     f11_down: bool,
     pub(super) replay_enabled: bool,
@@ -61,6 +65,8 @@ impl KeyboardCapture {
 
     pub(super) fn release(&mut self) {
         self.streaming = false;
+        self.pointer.stop();
+        self.joysticks.reset();
         self.capture_host = false;
         self.clear_mouse_modifiers();
         if let Some(worker) = &self.worker {
@@ -70,6 +76,8 @@ impl KeyboardCapture {
     }
 
     fn uncapture(&mut self) {
+        self.pointer.stop();
+        self.joysticks.reset();
         self.capture_host = false;
         self.clear_mouse_modifiers();
         self.mapping.held.clear();
@@ -86,6 +94,9 @@ impl KeyboardCapture {
             self.error = Some(error);
         }
         self.update_focus(ui.input(|i| viewer_focused(&i.raw)));
+        if self.capture_host && let Some(worker) = &self.worker {
+            self.joysticks.poll(ui.ctx(), worker);
+        }
     }
 
     fn update_focus(&mut self, focused: bool) {
@@ -118,6 +129,8 @@ impl KeyboardCapture {
             _ => return false,
         }
         self.worker = None;
+        self.pointer.stop();
+        self.joysticks.reset();
         self.capture_host = false;
         self.clear_mouse_modifiers();
         self.mapping.held.clear();
@@ -314,6 +327,10 @@ impl KeyboardCapture {
                 .worker
                 .as_ref()
                 .is_some_and(|w| w.status() == KeyboardStatus::Active);
+        if active && focused && let Some(worker) = &self.worker {
+            self.pointer.filter(&mut raw.events, worker);
+            self.joysticks.filter(&mut raw.events, worker);
+        }
         let captured = route(raw, active, &mut self.escape_down, |events| {
             let worker = self.worker.as_ref().unwrap();
             self.mapping.translate(events, |event| worker.send(event))

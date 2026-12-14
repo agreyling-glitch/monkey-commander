@@ -541,6 +541,79 @@ h2 span {
   border-color: #aaa39a;
 }
 
+.preview-link {
+  display: inline-block;
+  margin-top: 1.15rem;
+  color: var(--orange);
+  font-weight: 600;
+  text-underline-offset: .25em;
+}
+
+.preview-link:hover {
+  color: var(--paper);
+}
+
+.ultimate-preview {
+  padding-block: clamp(3.8rem,6vw,6rem);
+  background: #1c1d20;
+  border-bottom: 1px solid var(--line);
+}
+
+.ultimate-preview h2 span {
+  color: var(--orange);
+}
+
+.preview-intro {
+  max-width: 42rem;
+  margin-top: 1rem;
+  font-size: 1.12rem;
+  color: var(--soft);
+}
+
+.ultimate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,19rem),1fr));
+  gap: 2rem clamp(1.5rem,3.5vw,3.5rem);
+  margin: 2.5rem 0 1rem;
+}
+
+.ultimate-grid article {
+  padding-top: 1.4rem;
+  border-top: 1px solid #49494c;
+}
+
+.ultimate-grid svg {
+  width: 2rem;
+  height: 2rem;
+  fill: none;
+  stroke: var(--orange);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ultimate-grid h3 {
+  margin: .8rem 0 .6rem;
+  font-size: 1.4rem;
+  line-height: 1.18;
+  letter-spacing: -.035em;
+}
+
+.ultimate-grid p {
+  color: var(--soft);
+}
+
+.guide-steps summary small {
+  color: var(--orange);
+  font: 600 .75rem var(--mono);
+  text-transform: uppercase;
+  margin-left: auto;
+}
+
+.guide-steps details p + p {
+  margin-top: .8rem;
+}
+
 .guide {
   padding: clamp(4rem,6vw,6.3rem) 0;
 }

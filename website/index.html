@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#151619">
   <title>Monkey Commander — Windows file manager for the C64 Ultimate</title>
-  <meta name="description" content="Manage files in two panes on Windows. Browse Commodore disk images, swap disks on your C64 Ultimate, and watch, hear, and control it live.">
+  <meta name="description" content="Manage files and disk images on Windows, stream your C64 Ultimate, and use Xbox controller support, a GEOS mouse, drive controls and CPU speed settings.">
   <link rel="canonical" href="https://commander.monkeytactics.com/">
   <meta property="og:title" content="Monkey Commander">
-  <meta property="og:description" content="A dual-pane Windows file manager with live C64 Ultimate control.">
+  <meta property="og:description" content="Explore Live View for the C64 Ultimate and use gamepad, 1351 mouse, disk and turbo controls.">
   <meta property="og:image" content="https://commander.monkeytactics.com/assets/c64-studio.png">
   <link rel="icon" href="assets/monkey-commander.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -47,6 +47,7 @@
             </details>
           </div>
           <p class="meta">Windows x64 <b>·</b> MIT licensed</p>
+          <a class="preview-link" href="#ultimate-preview">Explore new C64 Ultimate controls <span aria-hidden="true">↓</span></a>
         </div>
         <img class="hero-art" src="assets/c64-studio.png" alt="Pixel art of a Commodore keyboard and CRT displaying an amber mountain sunset." width="1536" height="1024" fetchpriority="high">
       </div>
@@ -139,7 +140,7 @@
             </div>
             <h3>Watch and record your C64</h3>
             <p>Stream picture and stereo sound from your Ultimate over Ethernet. Use your PC keyboard or click PETSCII keys in the viewer. Your file panes stay available during playback.</p>
-            <p>While controlling your C64, open <strong>Swap joystick ports</strong> in the C64 menu and choose <strong>Swapped</strong> to switch ports 1 and 2. Choose <strong>Normal</strong> to switch them back.</p>
+            <p><a href="#ultimate-preview">Explore the new Live View menus</a> for gamepads, a 1351 mouse, disk drives and CPU speed.</p>
             <p>Choose <strong>Capture → Start recording…</strong> to record an MP4 with stereo sound. Choose <strong>Stop recording</strong> to finish. For a separate copy of the original 16-bit audio, enable <strong>Save lossless stereo WAV</strong> before recording.</p>
             <p>To catch a moment after it happens, turn on <strong>Capture → Keep last 30 seconds</strong>. Press <kbd>Alt+F3</kbd> to save the replay and a matching PNG screenshot in your capture folder.</p>
             <p>Press <kbd>Alt+F2</kbd> to copy the C64 picture to the clipboard with your current border, filter, and CRT shader settings. Turn on <strong>Capture → Capture to folder</strong> to also save each screenshot as a PNG.</p>
@@ -147,11 +148,65 @@
         </div>
       </div>
     </section>
+    <section id="ultimate-preview" class="ultimate-preview" aria-labelledby="ultimate-heading">
+      <div class="wrap">
+        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> C64 Ultimate · New in v0.10.0</p>
+        <h2 id="ultimate-heading">From games to GEOS<span>.</span></h2>
+        <p class="preview-intro">Use your Windows mouse and gamepad in Live View, manage disks and adjust CPU speed while you play.</p>
+        <div class="ultimate-grid">
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 11Q16-1 30 11M7 16q9-8 18 0M12 21q4-4 8 0"/><circle cx="16" cy="26" r="1.5"/></svg>
+            <h3>Wake and connect</h3>
+            <p>Save Ethernet and Wi-Fi addresses in one profile. Test both, choose your preferred connection and let the other take over at login. Wake the C64 over Wi-Fi, then stream video and stereo sound over Ethernet.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M10 8h12q5 0 6 6l2 9q0 6-5 3l-5-5h-8l-5 5q-5 3-5-3l2-9q1-6 6-6ZM7 15h6m-3-3v6m11-2h.4m3-3h.4"/></svg>
+            <h3>Play with a gamepad</h3>
+            <p>Assign an Xbox or other XInput controller to either port, or use the keyboard for a second player. Check directions and fire buttons as you press them. Swap the C64 ports without losing your saved assignments.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="2" width="18" height="28" rx="9"/><path d="M7 13h18M16 2v11"/></svg>
+            <h3>Use a mouse in GEOS</h3>
+            <p>Control the GEOS pointer with your Windows mouse through native Commodore 1351 input. Adjust sensitivity, drag icons and draw in geoPaint. Port 2 stays available for your joystick.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="3"/><path d="M2 18h28M8 12h16m-3 10h3"/></svg>
+            <h3>Choose where writes go</h3>
+            <p>Protect an image, save edits to a working copy or try temporary writes that disappear on eject. Open <strong>Drives</strong> to check what’s mounted, remount a disk or switch an empty drive on or off.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 25a14 14 0 1 1 24 0M6 11l3 2m7-9v4m10 3-3 2m-7 7 5-9"/><circle cx="16" cy="20" r="2"/></svg>
+            <h3>Set the CPU speed</h3>
+            <p>Pick a speed in <strong>Performance</strong>, from 1× to 64× on supported hardware. Choose a turbo mode, adjust badline timing or toggle SuperCPU detection. Restore CPU defaults without saving to flash.</p>
+          </article>
+          <article>
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="4" width="28" height="20" rx="2"/><path d="M13 10v8m6-8v8M11 29h10m-5-5v5"/></svg>
+            <h3>Pause and resume</h3>
+            <p>Pause the C64 CPU from either C64 menu while the stream stays open. Hardware timers keep running. Drag the dotted corner to resize Live View, or use the status bar to check port assignments and swap status.</p>
+          </article>
+        </div>
+        <a class="preview-link" href="#ultimate-setup">See the setup guides <span aria-hidden="true">↓</span></a>
+      </div>
+    </section>
     <section id="quick-start" class="guide"><div class="wrap guide-inner">
       <div><p class="eyebrow"><span class="bars" aria-hidden="true"></span> Quick start</p><h2>Get up<br> and running<span>.</span></h2></div>
       <div class="guide-steps">
         <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p></details>
         <details><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>Tools → C64 Ultimate → Live screen</strong> for video and sound. To allow the two streams through Windows Firewall, select the optional firewall step in the installer or choose <strong>Stream → Configure firewall</strong> in the viewer.</p></details>
+        <details id="ultimate-setup">
+          <summary>Set up Wi-Fi wake</summary>
+          <p>Enable <strong>Wake On Wi-Fi</strong> on the Ultimate. While it’s online, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate → Find Ultimate devices</strong> and select <strong>Use this device</strong>. Check the addresses with <strong>Test connections</strong> and save the profile. Leave the C64 connected to power. Next time, choose <strong>Wake and Connect</strong>.</p>
+        </details>
+        <details>
+          <summary>Assign a gamepad or mouse</summary>
+          <p>In <strong>Live View → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
+          <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd> and select <strong>COMM 1351</strong> using the joystick. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
+        </details>
+        <details>
+          <summary>Mount a writable disk copy</summary>
+          <p>Select a local disk image and open <strong>Tools → C64 Ultimate</strong>. Choose <strong>Read/write</strong> on the drive, browse to a folder on the Ultimate and select <strong>Copy and mount</strong>. Monkey Commander verifies the new copy and leaves your PC file unchanged. Existing files are never overwritten.</p>
+          <p>Use <strong>Read-only</strong> to block changes or <strong>Temporary</strong> to discard them on eject or remount. Wait for disk activity to stop before changing modes. The padlock reflects the last mode applied on this connection. The firmware doesn’t report the current write mode.</p>
+        </details>
         <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Choose <strong>Tools → Create disk set</strong>, order the images, and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> when the game prompts you.</p></details>
       </div>
     </div></section>

@@ -72,6 +72,39 @@ fn sid_controls_follow_acknowledged_launches_on_their_own_connection() {
 }
 
 #[test]
+fn joystick_sends_only_changes_and_releases_both_ports_on_shutdown() {
+    let (client, listener) = listener();
+    let (tx, rx) = mpsc::channel();
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let req = respond(&listener, "200 OK", OK);
+            assert_eq!(req.line, "POST /v1/machine:input HTTP/1.1");
+            assert_eq!(req.headers["x-password"], "test-password");
+            let value: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            tx.send(value["events"].clone()).unwrap();
+        }
+    });
+    let mut input = Keyboard::start(Arc::new(client), Waker::noop()).unwrap();
+    input.joysticks([1, 24]);
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), serde_json::json!([
+        {"kind":"joystick","port":1,"inputs":["up"],"transition":"press"},
+        {"kind":"joystick","port":2,"inputs":["right","fire"],"transition":"press"}
+    ]));
+    input.joysticks([1, 24]);
+    input.joysticks([1, 20]);
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), serde_json::json!([
+        {"kind":"joystick","port":2,"inputs":["right"],"transition":"release"},
+        {"kind":"joystick","port":2,"inputs":["left"],"transition":"press"}
+    ]));
+    input.shutdown();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), serde_json::json!([
+        {"kind":"joystick","port":1,"inputs":["up"],"transition":"release"},
+        {"kind":"joystick","port":2,"inputs":["left","fire"],"transition":"release"}
+    ]));
+    server.join().unwrap();
+}
+
+#[test]
 fn keyboard_orders_quick_keystrokes_and_releases_only_its_held_chord() {
     let (client, listener) = listener();
     let (seen, received) = mpsc::channel();

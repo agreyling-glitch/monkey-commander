@@ -14,8 +14,14 @@ struct Viewer {
     server: TcpListener,
     requests: Vec<String>,
     keyboard_events: Vec<String>,
+    ports: [config::JoystickSource; 2],
+    size: egui::Vec2,
+    turbo: bool,
+    drive_reply: Option<&'static str>,
+    swapped: bool,
     labels: HashMap<String, egui::Pos2>,
     slider_tracks: Vec<Rect>,
+    resize_started: bool,
     fullscreen_commands: Vec<bool>,
     close_requested: bool,
     focused: bool,
@@ -28,6 +34,8 @@ impl Viewer {
         server.set_nonblocking(true).unwrap();
         let port = server.local_addr().unwrap().port();
         let target = UltimateTarget {
+            live: Default::default(),
+            wake: None,
             site: Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),
             name: "Loopback Ultimate".into(),
             http_port: port,
@@ -36,6 +44,7 @@ impl Viewer {
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
         theme::apply(&ctx, &Default::default());
+
         let mut dialog = UltimateDialog::new(None, vec![target.clone()]);
         dialog.refresh = false;
         Self {
@@ -44,8 +53,14 @@ impl Viewer {
             server,
             requests: vec![],
             keyboard_events: vec![],
+            ports: Default::default(),
+            size: vec2(800.,600.),
+            turbo: false,
+            drive_reply: None,
+            swapped: false,
             labels: HashMap::new(),
             slider_tracks: vec![],
+            resize_started: false,
             fullscreen_commands: vec![],
             close_requested: false,
             focused: true,
@@ -105,7 +120,30 @@ impl Viewer {
                 reader.read_exact(&mut body).unwrap();
                 self.keyboard_events.push(String::from_utf8(body).unwrap());
             }
-            let reply = r#"{"errors":[],"drives":[],"version":"test","product":"Mock","C64 and Cartridge Settings":{"Cartridge":{"current":"None"}}}"#;
+            let reply = if route == "/v1/configs/U64%20Specific%20Settings/*" {
+                if self.turbo {
+                    r#"{"errors":[],"U64 Specific Settings":{"Turbo Control":{"current":"Manual","default":"Off","values":["Off","Manual"]},"CPU Speed":{"current":" 4","default":" 1","values":[" 1"," 4","64"]}}}"#
+                } else {
+                    r#"{"errors":[],"U64 Specific Settings":{"Turbo Control":{"current":"Off","default":"Off","values":["Off","Manual"]},"CPU Speed":{"current":" 1","default":" 1","values":[" 1"," 4","64"]}}}"#
+                }
+            } else if route == "/v1/configs" {
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let body = String::from_utf8(body).unwrap();
+                self.turbo = body.contains("Manual") && body.contains(r#"" 4""#);
+                r#"{"errors":[]}"#
+            } else if route == "/v1/drives" && self.drive_reply.is_some() {
+                self.drive_reply.unwrap()
+            } else if route.ends_with("/Joystick%20Swapper") {
+                if request.starts_with("PUT ") { self.swapped = request.contains("value=Swapped"); }
+                if self.swapped {
+                    r#"{"errors":[],"U64 Specific Settings":{"Joystick Swapper":{"current":"Swapped","values":["Normal","Swapped"]}}}"#
+                } else {
+                    r#"{"errors":[],"U64 Specific Settings":{"Joystick Swapper":{"current":"Normal","values":["Normal","Swapped"]}}}"#
+                }
+            } else {
+                r#"{"errors":[],"drives":[],"version":"test","product":"Mock","C64 and Cartridge Settings":{"Cartridge":{"current":"None"}}}"#
+            };
             write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -123,7 +161,7 @@ impl Viewer {
             focused: self.focused,
             events,
             time: Some(self.time),
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
             ..Default::default()
         };
         let info = raw.viewports.entry(live_viewport_id()).or_default();
@@ -146,19 +184,23 @@ impl Viewer {
         let mut root_output = self.ctx.run_ui(egui::RawInput::default(), |_| {
             self.dialog.poll(&mut vec![]);
             if self.dialog.live_screen.is_some() {
-                self.dialog.live_window_ui(&self.ctx, false, &mut Default::default());
+                self.dialog.live_window_ui(&self.ctx, false, &mut Default::default(), &mut self.ports);
             }
         });
         root_output.textures_delta.clear();
         // The outermost immediate viewport submits its children's native commands.
         if let Some(viewer) = root_output.viewport_output.get(&live_viewport_id()) {
             for command in &viewer.commands {
+                if matches!(command, egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)) {
+                    self.resize_started = true;
+                }
                 if let egui::ViewportCommand::Fullscreen(on) = command {
                     self.fullscreen_commands.push(*on);
                 }
             }
         }
         let shapes = child_shapes.take();
+
         self.slider_tracks = shapes.iter().filter_map(|s| match &s.shape {
             egui::Shape::Rect(r) if r.fill == SLATE() && r.rect.height() == 5.0
                 && r.rect.width() >= 90.0 && s.clip_rect.contains_rect(r.rect) => Some(r.rect),
@@ -367,13 +409,19 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
     }
     std::fs::remove_file(local_sid).unwrap();
     app.sides[1].panel_mut().path = path;
+    app.ultimate_sessions[0].wake = remote::WakeTarget::from_profile(&crate::config::Connection {
+        url: site.url(), wake_mac: "02:00:00:00:00:01".into(), ..Default::default()
+    });
     for (label, cmd) in [
+        (tr!("Разбудить C64", "Wake C64"), PaneCommand::Wake),
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
         (tr!("Снимок в CRT…", "Freeze to CRT…"), PaneCommand::FreezeCrt),
         (
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
             PaneCommand::Machine(MachineAction::MenuButton),
         ),
+        (machine_label(MachineAction::Pause), PaneCommand::Machine(MachineAction::Pause)),
+        (machine_label(MachineAction::Resume), PaneCommand::Machine(MachineAction::Resume)),
         (
             machine_label(MachineAction::Reset),
             PaneCommand::Machine(MachineAction::Reset),
@@ -407,17 +455,17 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         }
         assert_eq!(
             std::mem::take(&mut app.actions),
-            vec![Action::UltimatePane(site.clone(), cmd)]
+            vec![Action::UltimatePane(site.clone(), cmd.clone())]
         );
-        if !matches!(cmd, PaneCommand::Live | PaneCommand::FreezeCrt) {
-            app.run_ultimate_pane(&ctx, &site, cmd);
+        if !matches!(cmd, PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt) {
+            app.run_ultimate_pane(&ctx, &site, cmd.clone());
             let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
                 panic!("Missing Ultimate dialog")
             };
             assert_eq!(d.targets[d.selected.unwrap()].site, site);
             match cmd {
                 PaneCommand::Information => assert!(!d.command_only && d.refresh),
-                PaneCommand::Machine(MachineAction::MenuButton) => {
+                PaneCommand::Machine(action) if !needs_confirmation(action) => {
                     assert!(d.pending.is_some() && d.confirm_machine.is_none());
                     let deadline = Instant::now() + Duration::from_secs(5);
                     while d.pending.is_some() {
@@ -426,7 +474,13 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                         assert!(Instant::now() < deadline);
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    assert_eq!(v.count("/v1/machine:menu_button"), 1);
+                    let route = match action {
+                        MachineAction::Pause => "/v1/machine:pause",
+                        MachineAction::Resume => "/v1/machine:resume",
+                        MachineAction::MenuButton => "/v1/machine:menu_button",
+                        _ => unreachable!(),
+                    };
+                    assert_eq!(v.count(route), 1);
                 }
                 PaneCommand::Machine(action) => {
                     assert!(d.confirm_machine == Some(action) && d.pending.is_none())
@@ -443,7 +497,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) | PaneCommand::Joystick(_) => unreachable!(),
+                PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::DrivePower(..) => unreachable!(),
             }
         }
     }
@@ -672,6 +726,16 @@ fn viewer_machine_buttons_confirm_destructive_commands_and_send_each_command_onc
     assert_eq!(v.count("/v1/streams/video:stop"), 0);
 
     for (action, route) in [
+        (MachineAction::Pause, "/v1/machine:pause"),
+        (MachineAction::Resume, "/v1/machine:resume"),
+    ] {
+        v.menu_command("C64", machine_label(action));
+        v.wait(|v| v.count(route) == 1 && v.dialog.pending.is_none());
+        assert!(v.dialog.confirm_machine.is_none());
+        assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    }
+
+    for (action, route) in [
         (MachineAction::Reset, "/v1/machine:reset"),
         (MachineAction::Reboot, "/v1/machine:reboot"),
         (MachineAction::PowerOff, "/v1/machine:poweroff"),
@@ -699,7 +763,7 @@ fn viewer_machine_buttons_confirm_destructive_commands_and_send_each_command_onc
             .iter()
             .filter(|r| r.starts_with("/v1/machine:"))
             .count(),
-        4
+        6
     );
     let stop = v
         .requests
@@ -741,6 +805,179 @@ fn f11_toggles_once_while_held_with_or_without_keyboard_capture() {
     assert!(v.keyboard_events.is_empty());
     assert_eq!(v.fullscreen_commands, [true, false, true, false]);
     assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
+fn joystick_bindings_restore_and_swap_indicator_follows_hardware() {
+    use config::JoystickSource::*;
+    let mut v = Viewer::new();
+    v.ports = [Keys, Pad(0)];
+    v.dialog.live_screen = Some(LiveScreen::open(v.dialog.targets[0].clone(), &v.ctx, Default::default()));
+    v.wait_for_running();
+    v.wait(|v| v.labels.keys().any(|s| s.starts_with("P1: ") && s.contains("P2: XInput 1") && !s.ends_with('…')));
+    assert!(!v.labels.contains_key(tr!("Поменять порты", "Swap ports")));
+    let summary = v.labels.keys().find(|s| s.starts_with("P1: ")).unwrap().clone();
+    v.click(&summary);
+    v.wait(|v| v.labels.contains_key(tr!("Порты обычные", "Ports normal")));
+    assert!(!v.swapped);
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().keyboard().ports(), [Keys, Pad(0)]);
+    v.click(tr!("Поменять порты", "Swap ports"));
+    v.wait(|v| v.labels.contains_key(tr!("Порты поменяны", "Ports swapped")));
+    assert!(v.swapped);
+    assert!(v.labels.keys().any(|s| s.starts_with("P1: ") && s.ends_with(tr!("Поменяны", "Swapped"))));
+    v.wait(|v| v.labels.contains_key(tr!("Клавиши", "Keyboard keys")));
+    assert!(v.labels[tr!("Порты поменяны", "Ports swapped")].y < 300.);
+    v.click(tr!("Вернуть порты", "Restore ports"));
+    v.wait(|v| !v.swapped && v.labels.contains_key(tr!("Порты обычные", "Ports normal")));
+    assert_eq!(v.ports, [Keys, Pad(0)]);
+}
+
+#[test]
+fn joystick_compact_panel_keeps_both_port_buttons_visible() {
+    let mut v = Viewer::open();
+    v.size = vec2(360., 320.);
+    v.wait(|v| v.labels.keys().any(|s| s.starts_with("P1: ")));
+    v.click(tr!("Джойстик", "Joystick"));
+    v.wait(|v|v.labels.contains_key(tr!("Клавиши","Keyboard keys")));
+    v.frame(vec![]);
+    for label in [tr!("Порт 1","Port 1"),tr!("Порт 2","Port 2"),tr!("Клавиши","Keyboard keys")] {
+        let point = v.labels[label];
+        assert!(point.x > 0. && point.x < v.size.x-18. && point.y < v.size.y, "{label} at {point:?}");
+    }
+}
+
+#[test]
+fn dragging_status_corner_resizes_the_live_window() {
+    let mut v = Viewer::open();
+    let pos = pos2(v.size.x - 6., v.size.y - 6.);
+    v.frame(vec![egui::Event::PointerMoved(pos)]);
+    v.frame(vec![egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE,
+    }]);
+    v.frame(vec![egui::Event::PointerMoved(pos - vec2(14., 14.))]);
+    assert!(v.resize_started);
+}
+
+#[test]
+fn performance_menu_changes_speed_and_restores_defaults_without_stopping_video() {
+    let mut v = Viewer::open();
+    let menu = tr!("Производительность", "Performance");
+    v.click(menu);
+    v.wait(|v| v.labels.contains_key("64×"));
+    assert!(!v.labels.contains_key("2×"));
+    assert_eq!(v.count("/v1/configs"), 0);
+    v.click("4×");
+    v.wait(|v| v.turbo && v.dialog.pending.is_none());
+    assert!(v.dialog.error.is_none());
+    v.menu_command(menu, tr!("Настройки ЦП по умолчанию", "Restore CPU defaults"));
+    v.wait(|v| !v.turbo && v.dialog.pending.is_none());
+    assert!(v.dialog.error.is_none());
+    assert_eq!(v.count("/v1/configs"), 2);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+}
+
+#[test]
+fn drives_menu_remounts_only_on_request_and_shows_last_mode() {
+    let mut v = Viewer::open();
+    v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"/SD/GEOS.d64","image_path":""}}],"errors":[]}"#);
+    let menu = tr!("Диски", "Drives");
+    v.click(menu);
+    v.wait(|v| v.labels.contains_key(tr!("Защита неизвестна", "Protection unknown")));
+    assert_eq!(v.count("/v1/drives/a:mount"), 0);
+    v.click(tr!("Чтение и запись", "Remount read/write"));
+    v.wait(|v| v.dialog.save_mode.is_some());
+    let (key, mode) = v.dialog.save_mode.take().unwrap();
+    assert_eq!(mode, MountMode::ReadWrite);
+    assert_eq!(key, drives::key(&v.dialog.targets[0], "/SD/GEOS.d64"));
+    v.click(menu);
+    v.wait(|v| v.labels.contains_key(tr!("при подключении", "at mount")));
+    v.click(tr!("Только чтение", "Remount read-only"));
+    v.wait(|v| v.dialog.save_mode.is_some());
+    assert_eq!(v.dialog.save_mode.take(), Some((key, MountMode::ReadOnly)));
+    assert_eq!(v.count("/v1/drives/a:mount"), 2);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
+fn native_mouse_capture_drag_release_and_recapture() {
+    use config::JoystickSource::*;
+    let mut v = Viewer::open();
+    v.ports = [Off, Keys];
+    v.click(tr!("Джойстик", "Joystick"));
+    let mouse = tr!("Мышь 1351", "1351 mouse");
+    v.wait(|v| v.labels.contains_key(mouse));
+    v.frame(vec![]);
+    let y = v.labels[mouse].y;
+    v.click_at(pos2(v.labels[tr!("Порт 2", "Port 2")].x, y));
+    assert_eq!(v.ports, [Off, Keys]);
+    v.click_at(pos2(v.labels[tr!("Порт 1", "Port 1")].x, y));
+    v.wait(|v| v.ports == [Mouse(5), Keys]);
+    v.click(tr!("Джойстик", "Joystick"));
+    v.dialog.live_screen.as_mut().unwrap().upload(&v.ctx, VideoFrame {
+        width: 384, height: 272, rgb: vec![0; 384 * 272 * 3],
+    });
+    let active = |v: &Viewer| v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_active();
+    v.wait(|v| v.labels.contains_key(tr!("Щёлкните по экрану для захвата", "Click picture to capture mouse")));
+    v.frame(vec![]);
+    let pos = pos2(400., 240.);
+    v.click_at(pos);
+    assert!(active(&v));
+    assert!(v.keyboard_events.is_empty());
+    let button = |pressed| egui::Event::PointerButton {
+        pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+    };
+    v.frame(vec![button(true), egui::Event::PointerMoved(pos + vec2(20., -12.)), button(false)]);
+    v.wait(|v| v.keyboard_events.len() >= 3);
+    for (event, expected) in v.keyboard_events.iter().zip(["press", r#""move":{"x":10,"y":-6}"#, "release"]) {
+        assert!(event.contains(r#""kind":"mouse""#) && event.contains(expected), "{event}");
+    }
+    let escape = |pressed| egui::Event::Key { key: Key::Escape, physical_key: None,
+        pressed, repeat: false, modifiers: Modifiers::NONE };
+    v.frame(vec![escape(true)]);
+    v.frame(vec![escape(false)]);
+    v.wait(|v| v.keyboard_events.len() == 4);
+    assert!(!active(&v) && v.keyboard_events[3].contains("release_all"));
+    v.click_at(pos);
+    assert!(active(&v));
+    v.frame(vec![button(true)]);
+    v.wait(|v| v.keyboard_events.len() == 5);
+    v.focused = false;
+    v.frame(vec![egui::Event::WindowFocused(false)]);
+    v.wait(|v| v.keyboard_events.len() == 6);
+    assert!(!active(&v) && v.keyboard_events[5].contains("release_all"));
+    assert_eq!(v.ports, [Mouse(5), Keys]);
+}
+
+#[test]
+fn joystick_menu_routes_arrows_and_fire_to_port_two_then_releases_on_blur() {
+    let mut v = Viewer::open();
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    v.click(tr!("Джойстик","Joystick"));
+    let keys = tr!("Клавиши","Keyboard keys");
+    v.wait(|v| v.labels.contains_key(keys));
+    v.frame(vec![]);
+    let first = v.labels[tr!("Порт 1","Port 1")];
+    let second = v.labels[tr!("Порт 2","Port 2")];
+    assert!(second.x - first.x > 65.);
+    v.click_at(pos2(first.x, v.labels[keys].y));
+    v.wait(|v| v.ports[0] == config::JoystickSource::Keys);
+    v.click_at(pos2(second.x, v.labels[keys].y));
+    v.wait(|v| v.ports[1] == config::JoystickSource::Keys);
+    assert_eq!(v.ports, [config::JoystickSource::Off, config::JoystickSource::Keys]);
+    let down = |key| egui::Event::Key {
+        key, physical_key: Some(key), pressed: true, repeat: false, modifiers: Modifiers::NONE,
+    };
+    v.frame(vec![down(Key::ArrowLeft),down(Key::Space),egui::Event::Text(" ".into())]);
+    v.wait(|v| v.keyboard_events.len() == 2);
+    v.focused=false;
+    v.frame(vec![egui::Event::WindowFocused(false)]);
+    v.wait(|v| v.keyboard_events.len() == 3);
+    for body in &v.keyboard_events {
+        assert!(body.contains("\"joystick\"") && body.contains("\"port\":2"),"{body}");
+    }
+    let release = &v.keyboard_events[2];
+    assert!(release.contains("release") && release.contains("left") && release.contains("fire"));
 }
 
 #[test]

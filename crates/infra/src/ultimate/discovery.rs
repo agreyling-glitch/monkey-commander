@@ -1,6 +1,7 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{Ipv4Addr, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Deserialize)]
@@ -12,7 +13,7 @@ struct Reply {
 
 // Windows can route the limited broadcast to a virtual adapter only.
 #[cfg(windows)]
-fn subnet_broadcasts() -> Vec<Ipv4Addr> {
+pub(super) fn subnet_broadcasts() -> Vec<Ipv4Addr> {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetIpAddrTable, MIB_IPADDR_DISCONNECTED, MIB_IPADDRROW_XP, MIB_IPADDRTABLE,
     };
@@ -54,12 +55,12 @@ fn subnet_broadcasts() -> Vec<Ipv4Addr> {
 }
 
 #[cfg(not(windows))]
-fn subnet_broadcasts() -> Vec<Ipv4Addr> {
+pub(super) fn subnet_broadcasts() -> Vec<Ipv4Addr> {
     Vec::new()
 }
 
 /// Send one Ultimate Ident request per subnet and share the reply deadline.
-pub fn discover() -> io::Result<Vec<(IpAddr, String)>> {
+fn identify() -> io::Result<BTreeMap<Ipv4Addr, Reply>> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.set_broadcast(true)?;
     let token = format!(
@@ -78,8 +79,7 @@ pub fn discover() -> io::Result<Vec<(IpAddr, String)>> {
         socket.send_to(request.as_bytes(), (Ipv4Addr::BROADCAST, 64))?;
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    let mut found = Vec::new();
-    let mut ids = std::collections::HashSet::new();
+    let mut found = BTreeMap::new();
     let mut buf = [0; 4096];
     while let Some(left) = deadline.checked_duration_since(Instant::now()) {
         socket.set_read_timeout(Some(left.max(Duration::from_millis(1))))?;
@@ -104,16 +104,196 @@ pub fn discover() -> io::Result<Vec<(IpAddr, String)>> {
         {
             continue;
         }
-        let id = reply
-            .unique_id
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| peer.ip().to_string());
-        if ids.insert(id) {
-            found.push((peer.ip(), reply.product.chars().take(60).collect()));
+        if let std::net::IpAddr::V4(ip) = peer.ip() {
+            found.entry(ip).or_insert(reply);
         }
     }
-    found.sort();
     Ok(found)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DiscoveredDevice {
+    pub product: String,
+    pub firmware: String,
+    pub id: String,
+    pub wifi_mac: Option<String>,
+    pub ethernet: Option<Ipv4Addr>,
+    pub wifi: Option<Ipv4Addr>,
+    pub unclassified: Vec<Ipv4Addr>,
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    unique_id: String,
+    #[serde(default)]
+    firmware_version: String,
+    ethernet_mac: Option<String>,
+    wifi_mac: Option<String>,
+}
+
+type Mac = [u8; 6];
+type Neighbors = BTreeMap<Ipv4Addr, Mac>;
+
+#[cfg(windows)]
+fn neighbors() -> Neighbors {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetIpNetTable, MIB_IPNETROW_LH, MIB_IPNETTABLE,
+    };
+    let mut size = 0;
+    unsafe { GetIpNetTable(std::ptr::null_mut(), &mut size, 0) };
+    for _ in 0..3 {
+        if size < 4 {
+            break;
+        }
+        // GetIpNetTable writes a DWORD count and a variable number of DWORD-aligned rows.
+        let mut buffer = vec![0u32; (size as usize).div_ceil(4)];
+        let table = buffer.as_mut_ptr().cast::<MIB_IPNETTABLE>();
+        let result = unsafe { GetIpNetTable(table, &mut size, 0) };
+        if result == windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        let count = buffer[0] as usize;
+        if result != 0 || count > (buffer.len() - 1) * 4 / size_of::<MIB_IPNETROW_LH>() {
+            break;
+        }
+        // The API succeeded and all rows fit in the allocation above.
+        let rows = unsafe {
+            std::slice::from_raw_parts(buffer.as_ptr().add(1).cast::<MIB_IPNETROW_LH>(), count)
+        };
+        return rows
+            .iter()
+            .filter(|row| row.dwPhysAddrLen == 6)
+            .map(|row| {
+                (
+                    Ipv4Addr::from(row.dwAddr.to_ne_bytes()),
+                    row.bPhysAddr[..6].try_into().unwrap(),
+                )
+            })
+            .collect();
+    }
+    Neighbors::new()
+}
+
+#[cfg(not(windows))]
+fn neighbors() -> Neighbors {
+    Neighbors::new()
+}
+
+pub(super) fn mac(value: Option<&str>) -> Option<Mac> {
+    let mut parts = value?.split([':', '-']);
+    let mut bytes = [0; 6];
+    for byte in &mut bytes {
+        let part = parts.next()?;
+        if part.len() != 2 {
+            return None;
+        }
+        *byte = u8::from_str_radix(part, 16).ok()?;
+    }
+    (parts.next().is_none() && bytes != [0; 6] && bytes[0] & 1 == 0).then_some(bytes)
+}
+
+impl Identity {
+    fn interface(&self, address: Mac) -> Option<bool> {
+        match (
+            mac(self.ethernet_mac.as_deref()) == Some(address),
+            mac(self.wifi_mac.as_deref()) == Some(address),
+        ) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
+        }
+    }
+}
+
+fn resolve(
+    replies: BTreeMap<Ipv4Addr, Reply>,
+    mut lookup: impl FnMut(Ipv4Addr) -> Option<Identity>,
+    table: impl Fn() -> Neighbors,
+) -> Vec<DiscoveredDevice> {
+    let mut devices = BTreeMap::new();
+    for (ip, reply) in replies {
+        let id = reply.unique_id.unwrap_or_default();
+        let key = if id.is_empty() {
+            (id.clone(), Some(ip))
+        } else {
+            (id.clone(), None)
+        };
+        let device = devices.entry(key).or_insert_with(|| DiscoveredDevice {
+            product: reply.product.chars().take(60).collect(),
+            id: id.clone(),
+            ..Default::default()
+        });
+        if device.ethernet == Some(ip) || device.wifi == Some(ip) {
+            continue;
+        }
+        let Some(info) = lookup(ip).filter(|i| !id.is_empty() && i.unique_id == id) else {
+            device.unclassified.push(ip);
+            continue;
+        };
+        device.firmware.clone_from(&info.firmware_version);
+        if mac(info.wifi_mac.as_deref()).is_some() {
+            device.wifi_mac.clone_from(&info.wifi_mac);
+        }
+        for (candidate, address) in table() {
+            let Some(wireless) = info.interface(address) else {
+                continue;
+            };
+            let slot = if wireless {
+                &mut device.wifi
+            } else {
+                &mut device.ethernet
+            };
+            if slot.is_some() && candidate != ip {
+                continue;
+            }
+            if candidate != ip {
+                // Cached addresses may have changed owners since the last DHCP lease.
+                let Some(other) = lookup(candidate) else {
+                    continue;
+                };
+                if other.unique_id != id
+                    || other.interface(address) != Some(wireless)
+                    || table().get(&candidate) != Some(&address)
+                {
+                    continue;
+                }
+            }
+            *slot = Some(candidate);
+        }
+        if device.ethernet != Some(ip) && device.wifi != Some(ip) {
+            device.unclassified.push(ip);
+        }
+    }
+    devices
+        .into_values()
+        .map(|mut d| {
+            d.unclassified
+                .retain(|ip| Some(*ip) != d.ethernet && Some(*ip) != d.wifi);
+            d
+        })
+        .collect()
+}
+
+pub fn discover() -> io::Result<Vec<DiscoveredDevice>> {
+    discover_on_port(80)
+}
+
+pub fn discover_on_port(port: u16) -> io::Result<Vec<DiscoveredDevice>> {
+    let replies = identify()?;
+    // Never forward stored credentials to broadcast responders or cached neighbors.
+    let lookup = |ip: Ipv4Addr| {
+        let client = super::UltimateClient::new(&ip.to_string(), port, "").ok()?;
+        let request = client.agent.get(format!("{}/info", client.base));
+        super::read_response::<Identity>(
+            request
+                .config()
+                .timeout_global(Some(Duration::from_secs(2)))
+                .build()
+                .call(),
+        )
+        .ok()
+    };
+    Ok(resolve(replies, lookup, neighbors))
 }
 
 #[test]
@@ -122,4 +302,51 @@ fn find_local_ultimate() {
     let devices = discover().unwrap();
     println!("{devices:?}");
     assert!(!devices.is_empty());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_only_reply_resolves_both_interfaces_and_rejects_stale_neighbors() {
+        let lan = Ipv4Addr::new(192, 0, 2, 1);
+        let wifi = Ipv4Addr::new(192, 0, 2, 2);
+        let table = || BTreeMap::from([(lan, [2, 0, 0, 0, 0, 1]), (wifi, [2, 0, 0, 0, 0, 2])]);
+        let reply = || Reply {
+            product: "Ultimate".into(),
+            your_string: String::new(),
+            unique_id: Some("abc".into()),
+        };
+        let run = |stale: bool, both: bool| {
+            let mut replies = BTreeMap::from([(wifi, reply())]);
+            if both {
+                replies.insert(lan, reply());
+            }
+            resolve(
+                replies,
+                |ip| {
+                    Some(Identity {
+                        unique_id: if stale && ip == lan { "other" } else { "abc" }.into(),
+                        firmware_version: "1.2.1".into(),
+                        ethernet_mac: Some("02-00-00-00-00-01".into()),
+                        wifi_mac: Some("02:00:00:00:00:02".into()),
+                    })
+                },
+                table,
+            )
+        };
+        for both in [false, true] {
+            let found = run(false, both);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].ethernet, Some(lan));
+            assert_eq!(found[0].wifi, Some(wifi));
+            assert_eq!(found[0].wifi_mac.as_deref(), Some("02:00:00:00:00:02"));
+            assert!(found[0].unclassified.is_empty());
+        }
+        assert_eq!(run(true, false)[0].ethernet, None);
+        let found = resolve(BTreeMap::from([(wifi, reply())]), |_| None, table);
+        assert_eq!(found[0].unclassified, vec![wifi]);
+        assert!(found[0].ethernet.is_none() && found[0].wifi.is_none());
+    }
 }

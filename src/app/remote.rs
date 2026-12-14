@@ -4,15 +4,51 @@
 use super::*;
 use crate::config::Connection;
 use monkey_commander_domain::remote::{self, Protocol, Site};
-use monkey_commander_infra::{creds, ftp, ultimate::UltimateClient};
+use monkey_commander_infra::{creds, ftp, ultimate::{DiscoveredDevice, UltimateClient, wake}};
 use monkey_commander_infra::net::{self, ConnectError, Login};
 use monkey_commander_infra::ssh_term;
 use std::sync::mpsc::{self, Receiver};
+
+mod routes;
+use routes::{check_interfaces, connect_profile};
+
+#[derive(Clone, Default)]
+pub(super) enum LiveRoute {
+    #[default]
+    Current,
+    Ethernet(String, Arc<UltimateClient>),
+    Unavailable,
+}
+
+#[derive(Clone)]
+pub(super) struct WakeTarget {
+    ethernet: String,
+    wifi: String,
+    mac: String,
+}
+
+impl WakeTarget {
+    pub(super) fn from_profile(profile: &Connection) -> Option<Self> {
+        if profile.wake_mac.is_empty() { return None; }
+        let host = Site::parse_url(&profile.url)?.host;
+        let wifi = profile.ultimate_wifi.clone();
+        Some(Self {
+            ethernet: if host == wifi { String::new() } else { host },
+            wifi, mac: profile.wake_mac.clone(),
+        })
+    }
+
+    pub(super) fn run(&self, port: u16) -> Result<(), String> {
+        wake::run(&self.ethernet, &self.wifi, port, &self.mac, |_| true).map(|_| ())
+    }
+}
 
 /// Device controls and FTP image imports share the client from this explicit Ultimate login.
 #[derive(Clone)]
 pub(super) struct UltimateTarget {
     pub site: Site,
+    pub live: LiveRoute,
+    pub wake: Option<WakeTarget>,
     pub name: String,
     pub http_port: u16,
     pub client: Arc<UltimateClient>,
@@ -25,9 +61,23 @@ enum AfterConnect {
     UltimateControls(Option<PathBuf>),
 }
 
+enum WakeEvent {
+    Progress(wake::Status),
+    Done(Result<wake::Status, String>),
+}
+
+struct Waking {
+    events: Receiver<WakeEvent>,
+    connect: bool,
+    started: std::time::Instant,
+    status: wake::Status,
+}
+
 pub(super) struct ConnectDialog {
-    discovery: Option<Receiver<std::io::Result<Vec<(std::net::IpAddr, String)>>>>,
-    devices: Vec<(std::net::IpAddr, String)>,
+    wake_mac: String,
+    waking: Option<Waking>,
+    discovery: Option<Receiver<std::io::Result<Vec<DiscoveredDevice>>>>,
+    devices: Vec<DiscoveredDevice>,
     /// The saved connection being edited; `None` — a new one.
     selected: Option<usize>,
     name: String,
@@ -35,6 +85,11 @@ pub(super) struct ConnectDialog {
     ultimate: bool,
     http_port: String,
     host: String,
+    wifi: String,
+    prefer_wifi: bool,
+    fallback: bool,
+    testing: Option<Receiver<Result<String, String>>>,
+    live: LiveRoute,
     port: String,
     user: String,
     use_key: bool,
@@ -51,13 +106,13 @@ pub(super) struct ConnectDialog {
     note: Option<String>,
     /// Fingerprint of an unknown server key, waiting for the user's yes.
     unknown_key: Option<String>,
-    busy: Option<Receiver<Result<PathBuf, ConnectError>>>,
+    busy: Option<Receiver<Result<(Site, PathBuf, LiveRoute), ConnectError>>>,
     /// Connect as soon as the dialog shows (a saved login with its password).
     auto_start: bool,
     first: bool,
     focus_secret: bool,
     focus_name: bool,
-    /// Saved connection whose row asks «delete?».
+    /// Saved connection awaiting explicit confirmation from either Delete control.
     confirm_delete: Option<usize>,
 }
 
@@ -93,6 +148,13 @@ impl ConnectDialog {
             devices: Vec::new(),
             http_port: "80".into(),
             host: String::new(),
+            wifi: String::new(),
+            wake_mac: String::new(),
+            waking: None,
+            prefer_wifi: false,
+            fallback: true,
+            testing: None,
+            live: LiveRoute::Current,
             port: Protocol::Sftp.default_port().to_string(),
             user: String::new(),
             use_key: false,
@@ -115,19 +177,16 @@ impl ConnectDialog {
     }
 
     /// One saved connection: protocol and name, then «terminal · connect · edit · delete»
-    /// on the right (the terminal only for SFTP). Delete asks once more in the same row.
+    /// on the right (the terminal only for SFTP).
     fn saved_row(&mut self, ui: &mut Ui, i: usize, c: &Connection, busy: bool) -> RowAction {
         const BTN: f32 = 26.0;
         const GAP: f32 = 2.0;
-        let confirming = self.confirm_delete == Some(i);
         let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), if busy { Sense::hover() } else { Sense::click() });
         let row = row.on_hover_text(&c.url);
         let hovered = !busy && ui.rect_contains_pointer(rect);
         let on = self.selected == Some(i);
         let p = ui.painter();
-        if confirming {
-            p.rect_filled(rect, rad(5.0), DANGER_SOFT());
-        } else if on {
+        if on {
             p.rect_filled(rect, rad(5.0), BLUE_SOFT());
         } else if hovered {
             p.rect_filled(rect, rad(5.0), INPUT_BG());
@@ -137,27 +196,22 @@ impl ConnectDialog {
         let text_right = rect.right() - buttons_w - 8.0;
         let text_left = rect.left() + 8.0;
         let text_col = if busy { MUTED() } else { TEXT() };
-        if confirming {
-            let g = p.layout_no_wrap(tr!("Удалить?", "Delete?").to_string(), semibold(13.5), RED);
-            p.galley(pos2(text_left, rect.center().y - g.size().y / 2.0), g, RED);
-        } else {
-            let proto = if c.ultimate_http_port.is_some() { "Ultimate" }
-                else { Site::parse_url(&c.url).map(|s| s.protocol.label()).unwrap_or("?") };
-            let pg = p.layout_no_wrap(proto.to_string(), semibold(11.5), MUTED());
-            let pw = pg.size().x;
-            p.galley(pos2(text_left, rect.center().y - pg.size().y / 2.0), pg, MUTED());
-            let name_left = text_left + pw.max(34.0) + 6.0;
-            let mut job = egui::text::LayoutJob::simple_singleline(c.title().to_string(), regular(13.5), text_col);
-            job.wrap = egui::text::TextWrapping::truncate_at_width((text_right - name_left).max(10.0));
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            p.galley(pos2(name_left, rect.center().y - g.size().y / 2.0), g, text_col);
-        }
+        let proto = if c.ultimate_http_port.is_some() { "Ultimate" }
+            else { Site::parse_url(&c.url).map(|s| s.protocol.label()).unwrap_or("?") };
+        let pg = p.layout_no_wrap(proto.to_string(), semibold(11.5), MUTED());
+        let pw = pg.size().x;
+        p.galley(pos2(text_left, rect.center().y - pg.size().y / 2.0), pg, MUTED());
+        let name_left = text_left + pw.max(34.0) + 6.0;
+        let mut job = egui::text::LayoutJob::simple_singleline(c.title().to_string(), regular(13.5), text_col);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((text_right - name_left).max(10.0));
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        p.galley(pos2(name_left, rect.center().y - g.size().y / 2.0), g, text_col);
 
         let mut act = RowAction::None;
-        if row.clicked() && !confirming {
+        if row.clicked() {
             act = RowAction::Select;
         }
-        if row.double_clicked() && !confirming {
+        if row.double_clicked() {
             act = RowAction::Connect;
         }
         let x0 = rect.right() - buttons_w - 2.0;
@@ -166,29 +220,18 @@ impl ConnectDialog {
             let r = Rect::from_min_size(pos2(x, rect.center().y - BTN / 2.0), vec2(BTN, BTN));
             row_button(ui, r, ui.scope_id().with(("saved-conn", i, k)), g, col, !busy, tip)
         };
-        if confirming {
-            // two buttons in the slots of «edit» and «delete»
-            if button(ui, 2, 3, Glyph::Check, RED, tr!("Да, удалить", "Yes, delete")).clicked() {
-                self.confirm_delete = None;
-                act = RowAction::Delete;
-            }
-            if button(ui, 3, 4, Glyph::Close, TEXT_SOFT(), tr!("Не удалять", "Keep it")).clicked() {
-                self.confirm_delete = None;
-            }
-        } else {
-            let sftp = Site::parse_url(&c.url).is_some_and(|s| s.protocol == Protocol::Sftp);
-            if sftp && button(ui, 0, 5, Glyph::Terminal, TEXT_SOFT(), tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)")).clicked() {
-                act = RowAction::Terminal;
-            }
-            if button(ui, 1, 0, Glyph::ArrowRight, BLUE(), tr!("Подключиться", "Connect")).clicked() {
-                act = RowAction::Connect;
-            }
-            if button(ui, 2, 1, Glyph::Pencil, TEXT_SOFT(), tr!("Изменить", "Edit")).clicked() {
-                act = RowAction::Edit;
-            }
-            if button(ui, 3, 2, Glyph::Trash, RED, tr!("Удалить", "Delete")).clicked() {
-                self.confirm_delete = Some(i);
-            }
+        let sftp = Site::parse_url(&c.url).is_some_and(|s| s.protocol == Protocol::Sftp);
+        if sftp && button(ui, 0, 5, Glyph::Terminal, TEXT_SOFT(), tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)")).clicked() {
+            act = RowAction::Terminal;
+        }
+        if button(ui, 1, 0, Glyph::ArrowRight, BLUE(), tr!("Подключиться", "Connect")).clicked() {
+            act = RowAction::Connect;
+        }
+        if button(ui, 2, 1, Glyph::Pencil, TEXT_SOFT(), tr!("Изменить", "Edit")).clicked() {
+            act = RowAction::Edit;
+        }
+        if button(ui, 3, 2, Glyph::Trash, RED, tr!("Удалить", "Delete")).clicked() {
+            act = RowAction::Delete;
         }
         act
     }
@@ -209,7 +252,7 @@ impl ConnectDialog {
                 d.host = address;
             }
         } else if let Some(site) = site_for(path) {
-            let mut matches = saved.iter().enumerate().filter(|(_, c)| Site::parse_url(&c.url).as_ref() == Some(&site));
+            let mut matches = saved.iter().enumerate().filter(|(_, c)| routes::matches_site(c, &site));
             // An FTP tab URL carries no HTTP port. Prefer its ordinary file login, or
             // use an Ultimate profile only when the URL resolves to exactly one device.
             let profile = matches.clone().find(|(_, c)| c.ultimate_http_port.is_none()).or_else(|| {
@@ -250,6 +293,11 @@ impl ConnectDialog {
         if let Some(port) = c.ultimate_http_port.filter(|_| self.protocol == Protocol::Ftp) {
             self.ultimate = true;
             self.http_port = port.to_string();
+            self.wifi = c.ultimate_wifi.clone();
+            self.wake_mac.clone_from(&c.wake_mac);
+            if self.wifi == self.host { self.host.clear(); }
+            self.prefer_wifi = c.prefer_wifi;
+            self.fallback = !c.disable_fallback;
         }
         self.key_file = c.key_file.clone();
         self.use_key = !c.key_file.is_empty() && self.protocol == Protocol::Sftp;
@@ -267,6 +315,9 @@ impl ConnectDialog {
         }
         let mut protocol = self.protocol;
         let mut host = self.host.trim().trim_end_matches('/').to_string();
+        if self.ultimate && host.is_empty() {
+            host = self.wifi.trim().to_owned();
+        }
         let mut user = self.user.trim().to_string();
         let mut port = self.port.trim().to_string();
         // a whole address typed into the host field fills the other fields
@@ -313,7 +364,19 @@ impl ConnectDialog {
         if use_key && self.key_file.trim().is_empty() {
             return Err(tr!("Укажите файл ключа", "Choose the key file").into());
         }
+        let wifi = if self.ultimate { self.wifi.trim() } else { "" };
+        if !wifi.is_empty() {
+            UltimateClient::new(wifi, 80, "")?;
+            if !self.host.trim().is_empty() && wifi.eq_ignore_ascii_case(&site.host) {
+                return Err(tr!("Введите разные адреса.", "Enter different Ethernet and Wi-Fi addresses.").into());
+            }
+        }
+        let both = !wifi.is_empty() && !self.host.trim().is_empty();
         Ok(Connection {
+            ultimate_wifi: wifi.into(),
+            wake_mac: if self.ultimate { self.wake_mac.clone() } else { String::new() },
+            prefer_wifi: both && self.prefer_wifi,
+            disable_fallback: both && !self.fallback,
             name: self.name.trim().to_string(),
             url: site.url(),
             key_file: if use_key { self.key_file.trim().to_string() } else { String::new() },
@@ -331,6 +394,11 @@ impl ConnectDialog {
     }
 
     fn initial_folder(&self, site: &Site, home: PathBuf) -> PathBuf {
+        if self.ultimate && let Some((old, path)) = self.target.as_deref().and_then(remote::split)
+            && self.profile().is_ok_and(|p| routes::matches_site(&p, &old) && routes::matches_site(&p, site))
+        {
+            return site.path(&path);
+        }
         self.target.as_ref()
             .filter(|path| site_for(path).as_ref() == Some(site))
             .cloned().unwrap_or(home)
@@ -355,7 +423,7 @@ impl ConnectDialog {
         std::thread::Builder::new()
             .name("monkey-commander-connect".into())
             .spawn(move || {
-                let _ = tx.send(net::connect(&site, login, trust));
+                let _ = tx.send(connect_profile(site, profile, login, trust));
                 waker.wake();
             })
             .ok();
@@ -378,7 +446,121 @@ impl ConnectDialog {
         }
     }
 
-    fn discover_devices(&mut self, ui: &mut Ui) {
+    fn start_wake(&mut self, connect: bool) {
+        self.note = None;
+        self.error = None;
+        let (site, profile) = match self.site().and_then(|site| self.profile().map(|p| (site,p))) {
+            Ok(pair) => pair,
+            Err(error) => { self.error = Some(error); return; }
+        };
+        let Some(port) = profile.ultimate_http_port else { return };
+        let ethernet = if self.host.trim().is_empty() { String::new() } else { site.host };
+        let (tx, events) = mpsc::channel();
+        self.waking = Some(Waking {
+            events, connect, started: std::time::Instant::now(), status: wake::Status::default(),
+        });
+        std::thread::spawn(move || {
+            let result = wake::run(&ethernet, &profile.ultimate_wifi, port, &profile.wake_mac,
+                |status| tx.send(WakeEvent::Progress(status)).is_ok());
+            let _ = tx.send(WakeEvent::Done(result));
+        });
+    }
+
+    fn poll_wake(&mut self, ctx: &egui::Context, waker: Waker) {
+        let Some(task) = &mut self.waking else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let result = loop {
+            match task.events.try_recv() {
+                Ok(WakeEvent::Progress(status)) => task.status = status,
+                Ok(WakeEvent::Done(result)) => break result,
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(_) => break Err(tr!("Пробуждение прервано", "Wake interrupted").into()),
+            }
+        };
+        let connect = task.connect;
+        self.waking = None;
+        match result {
+            Ok(_) if connect => self.start(None, waker),
+            Ok(status) => {
+                let interfaces = match (status.ethernet, status.wifi) {
+                    (true, true) => "Ethernet + Wi-Fi",
+                    (true, false) => "Ethernet",
+                    _ => "Wi-Fi",
+                };
+                self.note = Some(trf!("C64 доступен · {interfaces}", "C64 online · {interfaces}"));
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn test_interfaces(&mut self) {
+        self.note = None;
+        self.error = None;
+        match self.profile().and_then(|p| self.site().map(|s| (s, p))) {
+            Ok((site, profile)) => {
+                let (tx, rx) = mpsc::channel();
+                let password = self.secret.clone();
+                self.testing = Some(rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(check_interfaces(&site, &profile, &password));
+                });
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn ultimate_tools(&mut self, ui: &mut Ui) {
+        let learned = !self.wake_mac.is_empty();
+        let mut find = false;
+        let action = |ui: &mut Ui, title: &str, width| {
+            paint_btn(ui, title, semibold(12.5), CARD(), TEXT(), Stroke::new(1., BORDER()),
+                rad(6.), vec2(width, 31.), vec2(6., 4.)).clicked()
+        };
+        ui.add_space(6.);
+        egui::Frame::NONE.fill(INPUT_BG()).corner_radius(rad(9.))
+            .inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+            let caption = |ui: &mut Ui, title: &str, detail: &str| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.;
+                    ui.label(RichText::new(title).font(semibold(14.)).color(TEXT()));
+                    ui.label(RichText::new(detail).font(regular(12.)).color(TEXT_SOFT()));
+                });
+            };
+            ui.horizontal(|ui| {
+                caption(ui, tr!("Сеть", "Network"), tr!("Для видео нужен Ethernet", "Live View needs Ethernet"));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    find = ui.add_enabled_ui(self.discovery.is_none(), |ui| {
+                        action(ui, tr!("Найти Ultimate", "Find Ultimate devices"), 190.)
+                    }).inner;
+                    if action(ui, tr!("Проверить адреса", "Test connections"), 138.) {
+                        self.test_interfaces();
+                    }
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                let detail = if learned { format!("Wi-Fi  ·  {}", self.wake_mac) }
+                    else { tr!("Сначала найдите C64", "Find your C64 to enable").into() };
+                caption(ui, tr!("Пробуждение", "Wake over Wi-Fi"), &detail);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_enabled_ui(learned, |ui| {
+                        if action(ui, tr!("Разбудить и подключить", "Wake and Connect"), 190.) {
+                            self.start_wake(true);
+                        }
+                        if action(ui, tr!("Разбудить C64", "Wake C64"), 138.) {
+                            self.start_wake(false);
+                        }
+                    });
+                });
+            });
+        });
+        if self.waking.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        self.discover_devices(ui, find);
+    }
+
+    fn discover_devices(&mut self, ui: &mut Ui, find: bool) {
         if let Some(rx) = &self.discovery {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
             match rx.try_recv() {
@@ -398,36 +580,80 @@ impl ConnectDialog {
             }
             self.discovery = None;
         }
-        if ui.button(tr!("Найти Ultimate", "Find Ultimate devices")).clicked() {
+        if find {
             self.error = None;
             self.note = None;
+            let Some(port) = self.http_port.trim().parse::<u16>().ok().filter(|p| *p != 0) else {
+                self.error = Some(tr!("Неверный HTTP-порт", "Invalid HTTP port").into());
+                return;
+            };
             self.devices.clear();
             let (tx, rx) = mpsc::channel();
             self.discovery = Some(rx);
             std::thread::spawn(move || {
-                let _ = tx.send(monkey_commander_infra::ultimate::discover());
+                let _ = tx.send(monkey_commander_infra::ultimate::discover_on_port(port));
             });
             ui.ctx().request_repaint();
         }
         if !self.devices.is_empty() {
             let mut chosen = None;
-            egui::ScrollArea::vertical().max_height(110.0).show(ui, |ui| {
-                for (ip, product) in &self.devices {
-                    if ui.selectable_label(false, format!("{ip}  ·  {product}")).clicked() {
-                        chosen = Some(ip.to_string());
+            egui::ScrollArea::vertical().id_salt("ultimate-results").max_height(135.0).show(ui, |ui| {
+                for device in &self.devices {
+                    let mut title = device.product.clone();
+                    if !device.firmware.is_empty() && !title.contains(&device.firmware) {
+                        title.push_str(&format!(" · v{}", device.firmware));
                     }
+                    if !device.id.is_empty() { title.push_str(&format!(" · ID {}", device.id)); }
+                    ui.strong(title);
+                    if device.ethernet.is_some() || device.wifi.is_some() {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                for (label, ip) in [("Ethernet", device.ethernet), ("Wi-Fi", device.wifi)] {
+                                    if let Some(ip) = ip {
+                                        ui.colored_label(GREEN, format!("{label}   {ip}"));
+                                    } else {
+                                        ui.colored_label(MUTED(), format!("{label}   —"));
+                                    }
+                                }
+                            });
+                            if ui.button(tr!("Выбрать устройство", "Use this device")).clicked() {
+                                chosen = Some((device.ethernet, device.wifi, device.wifi_mac.clone()));
+                            }
+                        });
+                    }
+                    for &ip in &device.unclassified {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{ip} · {}", tr!("Укажите тип", "Choose interface")));
+                            if ui.button("Ethernet").clicked() { chosen = Some((Some(ip), None, None)); }
+                            if ui.button("Wi-Fi").clicked() { chosen = Some((None, Some(ip), None)); }
+                        });
+                    }
+                    ui.separator();
                 }
             });
-            if let Some(host) = chosen {
-                if host != self.host {
-                    self.reset();
-                    self.set_ultimate();
-                    self.target = None;
-                    self.host = host;
-                }
-                self.devices.clear();
+            if let Some((ethernet, wifi, mac)) = chosen {
+                self.apply_discovery(ethernet, wifi, mac);
             }
         }
+    }
+
+    fn apply_discovery(&mut self, ethernet: Option<std::net::Ipv4Addr>, wifi: Option<std::net::Ipv4Addr>, mac: Option<String>) {
+        self.wake_mac = mac.unwrap_or_default();
+        let mut host = ethernet.map_or_else(|| self.host.clone(), |ip| ip.to_string());
+        let mut wireless = wifi.map_or_else(|| self.wifi.clone(), |ip| ip.to_string());
+        // Move a legacy single address out of the wrong field, keeping other manual entries.
+        if host.trim() == wireless.trim() {
+            if ethernet.is_some() { wireless.clear(); } else { host.clear(); }
+        }
+        if host != self.host || wireless != self.wifi {
+            self.clear_stored_secret();
+            self.target = None;
+            self.host = host;
+            self.wifi = wireless;
+        }
+        self.error = None;
+        self.note = None;
+        self.devices.clear();
     }
 
     fn set_ultimate(&mut self) {
@@ -449,6 +675,7 @@ impl ConnectDialog {
 
     /// A saved login belongs to the account and endpoint from which it was loaded.
     fn clear_stored_secret(&mut self) {
+        self.note = None;
         if std::mem::take(&mut self.secret_from_store) {
             self.secret.clear();
         }
@@ -472,10 +699,34 @@ impl ConnectDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, esc: bool, enter: bool, saved: &[Connection], hwnd: isize) -> Outcome {
+        if let Some(index) = self.confirm_delete {
+            let Some(profile) = saved.get(index) else {
+                self.confirm_delete = None;
+                return Outcome::Open;
+            };
+            let mut outcome = Outcome::Open;
+            dialog(ctx, "confirm-delete-connection", 430.0, |ui| {
+                dialog_header(ui, Glyph::Trash, RED, tr!("Удалить подключение?", "Delete saved connection?"), None);
+                ui.strong(profile.title());
+                if !profile.name.is_empty() { ui.label(&profile.url); }
+                if !profile.ultimate_wifi.is_empty() { ui.label(format!("Wi-Fi · {}", profile.ultimate_wifi)); }
+                ui.add_space(12.0);
+                buttons_row(ui, |ui| {
+                    if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() || esc {
+                        self.confirm_delete = None;
+                    }
+                    if btn(ui, tr!("Удалить подключение", "Delete connection"), RED, Color32::WHITE).clicked() && !esc {
+                        self.confirm_delete = None;
+                        outcome = Outcome::Delete(index);
+                    }
+                });
+            });
+            return outcome;
+        }
         if let Some(rx) = &self.busy {
             match rx.try_recv() {
-                Ok(Ok(home)) => {
-                    let site = self.site().expect("validated before connecting");
+                Ok(Ok((site, home, live))) => {
+                    self.live = live;
                     let folder = self.initial_folder(&site, home);
                     return Outcome::Connected { site, folder };
                 }
@@ -499,7 +750,21 @@ impl ConnectDialog {
         if std::mem::take(&mut self.auto_start) {
             self.start(None, waker.clone());
         }
-        let busy = self.busy.is_some();
+        if let Some(rx) = &self.testing {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.testing = None;
+                    match result {
+                        Ok(status) => self.note = Some(status),
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Err(_) => self.testing = None,
+            }
+        }
+        self.poll_wake(ctx, waker.clone());
+        let busy = self.busy.is_some() || self.testing.is_some() || self.waking.is_some();
         let mut submit = enter && !busy;
         let mut cancel = esc;
         let mut trust = false;
@@ -507,7 +772,9 @@ impl ConnectDialog {
 
         let width = 840.0_f32.min(ctx.content_rect().width() - 48.0);
         dialog(ctx, "server-connect", width, |ui| {
-            dialog_header(ui, Glyph::Cloud, BLUE(), tr!("Подключение к серверу", "Connect to a server"), None);
+            dialog_header(ui, Glyph::Cloud, BLUE(), tr!("Подключение к серверу", "Connect to a server"),
+                self.ultimate.then_some(tr!("Включите FTP и веб-управление в настройках сети Ultimate.",
+                    "Enable FTP and web remote control in the Ultimate’s network settings.")));
 
             if let Some(fp) = self.unknown_key.clone() {
                 let site = self.site().map(|s| s.authority()).unwrap_or_default();
@@ -564,7 +831,7 @@ impl ConnectDialog {
                                     self.load(i, c);
                                     submit = true;
                                 }
-                                RowAction::Delete => outcome = Outcome::Delete(i),
+                                RowAction::Delete => self.confirm_delete = Some(i),
                                 RowAction::Terminal => outcome = Outcome::Terminal(i),
                             }
                         }
@@ -575,6 +842,9 @@ impl ConnectDialog {
                 // ── the form ──
                 ui.vertical(|ui| {
                     ui.add_enabled_ui(!busy, |ui| {
+                        egui::ScrollArea::vertical().id_salt("connection-form")
+                            .max_height((ctx.content_rect().height() - 216.).max(160.))
+                            .auto_shrink([false, true]).show(ui, |ui| {
                         egui::Grid::new("server-fields").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                             let field = |ui: &mut Ui, text: &mut String, hint: &str, password: bool, width: f32| {
                                 ui.add(egui::TextEdit::singleline(text).password(password).hint_text(hint)
@@ -602,18 +872,19 @@ impl ConnectDialog {
                             ui.end_row();
 
                             let smb = self.protocol == Protocol::Smb;
-                            let label = if smb { tr!("Сервер или общая папка", "Server or share") } else { tr!("Сервер", "Server") };
+                            let label = if self.ultimate { "Ethernet" } else if smb { tr!("Сервер или общая папка", "Server or share") } else { tr!("Сервер", "Server") };
                             ui.label(RichText::new(label).color(TEXT()));
                             ui.horizontal(|ui| {
                                 let (hint, width) = if smb { (tr!(r"\\nas4 или \\nas4\photos", r"\\nas4 or \\nas4\photos"), 380.0) }
                                     else if self.ultimate { ("ultimate64", 225.0) } else { ("example.com", 250.0) };
                                 let r = field(ui, &mut self.host, hint, false, width);
                                 if r.changed() {
+                                    self.wake_mac.clear();
                                     self.clear_stored_secret();
                                 }
                                 if self.first {
                                     self.first = false;
-                                    if self.host.is_empty() { r.request_focus(); } else { self.focus_secret = true; }
+                                    if self.host.is_empty() && self.wifi.is_empty() { r.request_focus(); } else { self.focus_secret = true; }
                                 }
                                 if !smb {
                                     let label = if self.ultimate { tr!("FTP-порт", "FTP port") } else { tr!("Порт", "Port") };
@@ -626,10 +897,27 @@ impl ConnectDialog {
                             ui.end_row();
 
                             if self.ultimate {
-                                ui.label(RichText::new(tr!("HTTP-порт", "HTTP port")).color(TEXT()));
-                                if field(ui, &mut self.http_port, "80", false, 64.0).changed() {
-                                    self.clear_stored_secret();
-                                }
+                                ui.label("Wi-Fi");
+                                ui.horizontal(|ui| {
+                                    if field(ui, &mut self.wifi, tr!("Необязательно", "Optional"), false, 225.0).changed() {
+                                        self.wake_mac.clear();
+                                        self.clear_stored_secret();
+                                    }
+                                    ui.label(tr!("HTTP-порт", "HTTP port"));
+                                    if field(ui, &mut self.http_port, "80", false, 64.0).changed() {
+                                        self.clear_stored_secret();
+                                    }
+                                });
+                                ui.end_row();
+                                ui.label(tr!("Приоритет", "Preferred"));
+                                ui.add_enabled_ui(!self.host.trim().is_empty() && !self.wifi.trim().is_empty(), |ui| {
+                                    ui.horizontal(|ui| {
+                                        if let Some(i) = segmented(ui, &["Ethernet", "Wi-Fi"], self.prefer_wifi as usize) {
+                                            self.prefer_wifi = i == 1;
+                                        }
+                                        ui.checkbox(&mut self.fallback, tr!("Автопереход", "Auto fallback"));
+                                    });
+                                });
                                 ui.end_row();
                             }
 
@@ -699,17 +987,14 @@ impl ConnectDialog {
                             ui.end_row();
                         });
                         if self.ultimate {
-                            self.discover_devices(ui);
-                            ui.label(RichText::new(tr!(
-                                "Включите FTP и веб-управление в сетевых настройках Ultimate.",
-                                "Enable FTP and web remote control in the Ultimate’s network settings."
-                            )).color(MUTED()).size(13.0));
+                            self.ultimate_tools(ui);
                         } else if self.protocol == Protocol::Smb {
                             ui.label(RichText::new(tr!(
                                 "Введите адрес сервера, чтобы увидеть список общих папок. Оставьте имя и пароль пустыми, чтобы использовать текущую учётную запись Windows.",
                                 "Enter a server to browse its shares. Leave both credentials blank to use your Windows account."
                             )).color(MUTED()).size(13.0));
                         }
+                        });
                     });
 
                     if let Some(e) = &self.error {
@@ -719,11 +1004,26 @@ impl ConnectDialog {
                         ui.add_space(8.0);
                         ui.label(RichText::new(n).color(GREEN));
                     }
-                    ui.add_space(14.0);
+                    if self.ultimate {
+                        ui.add_space(5.);
+                        ui.separator();
+                    } else {
+                        ui.add_space(14.);
+                    }
                     buttons_row(ui, |ui| {
-                        if busy {
+                        if let Some(task) = &self.waking {
+                            let seconds = task.started.elapsed().as_secs().min(wake::LIMIT);
+                            let label = match (task.status.ethernet, task.status.wifi) {
+                                (false, true) => tr!("Ожидание Ethernet", "Waiting for Ethernet"),
+                                (true, false) => tr!("Ожидание Wi-Fi", "Waiting for Wi-Fi"),
+                                _ => tr!("Пробуждение C64", "Waking C64"),
+                            };
+                            ui.add(egui::ProgressBar::new(seconds as f32 / wake::LIMIT as f32)
+                                .desired_width(260.0).text(format!("{label} · {seconds} / {} s", wake::LIMIT)));
+                        } else if busy {
                             ui.add(egui::Spinner::new());
-                            ui.label(RichText::new(tr!("Подключение…", "Connecting…")).color(MUTED()));
+                            let message = if self.testing.is_some() { tr!("Проверка…", "Testing…") } else { tr!("Подключение…", "Connecting…") };
+                            ui.label(RichText::new(message).color(MUTED()));
                         } else {
                             if btn(ui, tr!("Подключить", "Connect"), BLUE(), Color32::WHITE).clicked() {
                                 submit = true;
@@ -731,14 +1031,16 @@ impl ConnectDialog {
                             if btn(ui, tr!("Сохранить", "Save"), INPUT_BG(), TEXT()).clicked() {
                                 outcome = Outcome::Save;
                             }
-                            if let Some(i) = self.selected {
-                                if btn(ui, tr!("Удалить", "Delete"), INPUT_BG(), RED).clicked() {
-                                    outcome = Outcome::Delete(i);
-                                }
-                            }
                         }
                         if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() {
                             cancel = true;
+                        }
+                        if !busy && let Some(i) = self.selected {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                if btn(ui, tr!("Удалить", "Delete"), INPUT_BG(), RED).clicked() {
+                                    self.confirm_delete = Some(i);
+                                }
+                            });
                         }
                     });
                 });
@@ -752,7 +1054,7 @@ impl ConnectDialog {
         if trust {
             let fp = self.unknown_key.take();
             self.start(fp, waker);
-        } else if submit {
+        } else if submit && self.waking.is_none() && self.confirm_delete.is_none() {
             self.start(None, waker);
         }
         if matches!(outcome, Outcome::Save) {
@@ -905,9 +1207,10 @@ impl MonkeyCommanderApp {
                                 return true;
                             }
                         };
+                        let wake = WakeTarget::from_profile(&profile);
                         let name = if profile.name.is_empty() { site.host.clone() } else { profile.name };
                         self.ultimate_sessions.push(UltimateTarget {
-                            site: site.clone(), name, http_port, client,
+                            site: site.clone(), name, http_port, client, live: d.live.clone(), wake,
                         });
                     }
                 }
@@ -1099,6 +1402,141 @@ pub(super) fn is_sftp(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an online Ultimate with ULTIMATE_WIFI and anonymous FTP"]
+    fn wake_and_connect_hardware() {
+        let wifi = std::env::var("ULTIMATE_WIFI").unwrap().parse().unwrap();
+        let device = monkey_commander_infra::ultimate::discover().unwrap().into_iter()
+            .find(|d| d.wifi == Some(wifi)).unwrap();
+        assert!(device.ethernet.is_some());
+        let mut form = ConnectDialog::new();
+        form.set_ultimate();
+        form.apply_discovery(device.ethernet, device.wifi, device.wifi_mac);
+        let ctx = egui::Context::default();
+        form.start_wake(true);
+        let start = std::time::Instant::now();
+        while form.waking.is_some() {
+            assert!(start.elapsed().as_secs() < 35);
+            form.poll_wake(&ctx, waker(&ctx));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(form.error.is_none(), "{:?}", form.error);
+        let (site, _, route) = form.busy.unwrap().recv_timeout(std::time::Duration::from_secs(15)).unwrap().unwrap();
+        ftp::disconnect(&site);
+        assert_eq!(site.host, form.host);
+        assert!(matches!(route, LiveRoute::Current));
+    }
+
+    #[test]
+    fn ultimate_tools_align_with_and_without_a_wake_address() {
+        let ctx = egui::Context::default();
+        let mut form = ConnectDialog::new();
+        form.set_ultimate();
+        form.selected = Some(0);
+        for mac in ["", "00:11:22:33:44:55"] {
+            form.wake_mac = mac.into();
+            let screen = Rect::from_min_size(pos2(0., 0.), vec2(1200., 720.));
+            let mut frame = |time| ctx.run_ui(egui::RawInput {
+                time: Some(time), screen_rect: Some(screen), ..Default::default()
+            }, |_| { form.show(&ctx, false, false, &[], 0); });
+            frame(0.).textures_delta.clear();
+            frame(0.3).textures_delta.clear();
+            let mut out = frame(0.6);
+            out.textures_delta.clear();
+            let center = |label: &str| out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    let bounds = t.visual_bounding_rect();
+                    assert!(screen.contains_rect(bounds) && s.clip_rect.contains_rect(bounds), "{label} {bounds:?}");
+                    Some(bounds.center())
+                }
+                _ => None,
+            }).unwrap_or_else(|| panic!("Missing {label}"));
+            let test = center(tr!("Проверить адреса", "Test connections"));
+            let find = center(tr!("Найти Ultimate", "Find Ultimate devices"));
+            let wake = center(tr!("Разбудить C64", "Wake C64"));
+            let connect = center(tr!("Разбудить и подключить", "Wake and Connect"));
+            assert!((test.x - wake.x).abs() < 4. && (find.x - connect.x).abs() < 4.,
+                "{test:?} {find:?} {wake:?} {connect:?}");
+            assert!(test.y < wake.y && wake.y < center(tr!("Подключить", "Connect")).y);
+            assert!(center(tr!("Удалить", "Delete")).x < center(tr!("Отмена", "Cancel")).x);
+        }
+    }
+
+    #[test]
+    fn saved_connection_delete_requires_an_explicit_second_click() {
+        let saved = [Connection { name: "Test profile".into(), url: "ftp://anonymous@localhost".into(), ..Default::default() }];
+        let mut form = ConnectDialog::new();
+        form.load(0, &saved[0]);
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut frame = |events, esc, enter| {
+            time += 0.25;
+            let mut result = Outcome::Open;
+            let mut out = ctx.run_ui(egui::RawInput {
+                events, time: Some(time), screen_rect: Some(Rect::from_min_size(pos2(0.,0.),vec2(1200.,800.))),
+                ..Default::default()
+            }, |_| { result = form.show(&ctx, esc, enter, &saved, 0); });
+            out.textures_delta.clear();
+            let labels = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.size()*0.5)),
+                _ => None,
+            }).collect::<Vec<_>>();
+            (result, labels)
+        };
+        let click = |pos, pressed| vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default(),
+        }];
+        for cancel in 0..3 {
+            frame(vec![],false,false);
+            let labels = frame(vec![],false,false).1;
+            let delete = labels.iter().find(|(s,_)| s == tr!("Удалить", "Delete")).unwrap().1;
+            for down in [true,false] {
+                assert!(matches!(frame(click(delete,down),false,false).0, Outcome::Open));
+            }
+            assert!(matches!(frame(vec![],false,true).0, Outcome::Open));
+            let labels = frame(vec![],false,false).1;
+            assert!(labels.iter().any(|(s,_)| s == "Test profile"));
+            if cancel == 0 {
+                assert!(matches!(frame(vec![],true,false).0, Outcome::Open));
+                continue;
+            }
+            let label = if cancel == 1 { tr!("Отмена","Cancel") } else { tr!("Удалить подключение","Delete connection") };
+            let pos = labels.iter().find(|(s,_)| s == label).unwrap().1;
+            frame(click(pos,true),false,false);
+            let outcome = frame(click(pos,false),false,false).0;
+            assert!(matches!((cancel,outcome), (1,Outcome::Open) | (2,Outcome::Delete(0))));
+        }
+    }
+
+    #[test]
+    fn discovery_updates_addresses_without_resetting_the_profile() {
+        let mut d = ConnectDialog::new();
+        d.set_ultimate();
+        d.selected = Some(2);
+        d.name = "Desk".into();
+        d.port = "2121".into();
+        d.http_port = "8080".into();
+        d.prefer_wifi = true;
+        d.fallback = false;
+        d.host = "192.0.2.2".into();
+        d.secret_from_store = true;
+        d.secret = "stored".into();
+        let wifi = Some("192.0.2.2".parse().unwrap());
+        d.apply_discovery(None, wifi, None);
+        assert!(d.host.is_empty() && d.secret.is_empty());
+        d.apply_discovery(Some("192.0.2.1".parse().unwrap()), wifi, Some("02:00:00:00:00:02".into()));
+        let mut restored = ConnectDialog::new();
+        restored.load(2, &d.profile().unwrap());
+        assert_eq!(restored.wake_mac, "02:00:00:00:00:02");
+        assert_eq!(d.host, "192.0.2.1");
+        assert_eq!(d.wifi, "192.0.2.2");
+        assert_eq!(d.selected, Some(2));
+        assert_eq!(d.name, "Desk");
+        assert_eq!(d.port, "2121");
+        assert_eq!(d.http_port, "8080");
+        assert!(d.prefer_wifi && !d.fallback);
+    }
 
     #[test]
     fn ultimate_profiles_restore_both_services_without_reusing_generic_ftp_secrets() {
