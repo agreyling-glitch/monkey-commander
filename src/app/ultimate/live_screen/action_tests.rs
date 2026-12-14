@@ -19,6 +19,8 @@ struct Viewer {
     turbo: bool,
     drive_reply: Option<&'static str>,
     swapped: bool,
+    music_only: bool,
+    capture: config::LiveCapture,
     labels: HashMap<String, egui::Pos2>,
     slider_tracks: Vec<Rect>,
     resize_started: bool,
@@ -58,6 +60,8 @@ impl Viewer {
             turbo: false,
             drive_reply: None,
             swapped: false,
+            music_only: false,
+            capture: Default::default(),
             labels: HashMap::new(),
             slider_tracks: vec![],
             resize_started: false,
@@ -73,6 +77,7 @@ impl Viewer {
         viewer.dialog.live_screen = Some(LiveScreen::open(
             viewer.dialog.targets[0].clone(),
             &viewer.ctx,
+            Default::default(),
             Default::default(),
         ));
         viewer.wait_for_running();
@@ -126,14 +131,35 @@ impl Viewer {
                 } else {
                     r#"{"errors":[],"U64 Specific Settings":{"Turbo Control":{"current":"Off","default":"Off","values":["Off","Manual"]},"CPU Speed":{"current":" 1","default":" 1","values":[" 1"," 4","64"]}}}"#
                 }
+            } else if route == "/v1/configs/Audio%20Mixer/*" {
+                if self.music_only {
+                    r#"{"errors":[],"Audio Mixer":{"Vol Drive 1":{"current":"OFF","default":"-4 dB","values":["OFF","-4 dB"]}}}"#
+                } else {
+                    r#"{"errors":[],"Audio Mixer":{"Vol Drive 1":{"current":"-4 dB","default":"-4 dB","values":["OFF","-4 dB"]}}}"#
+                }
+            } else if route.ends_with("/SID%20Player%20Autoconfig") {
+                r#"{"errors":[],"U64 Specific Settings":{"SID Player Autoconfig":{"current":"Enabled","values":["Disabled","Enabled"]}}}"#
             } else if route == "/v1/configs" {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 let body = String::from_utf8(body).unwrap();
+                if body.contains("Audio Mixer") {
+                    assert_eq!(body, r#"{"Audio Mixer":{"Vol Drive 1":"OFF"}}"#);
+                    self.music_only = true;
+                }
                 self.turbo = body.contains("Manual") && body.contains(r#"" 4""#);
                 r#"{"errors":[]}"#
             } else if route == "/v1/drives" && self.drive_reply.is_some() {
                 self.drive_reply.unwrap()
+            } else if route.ends_with("/System%20Mode") {
+                if request.starts_with("PUT ") {
+                    assert!(request.contains("?value=NTSC "));
+                    r#"{"errors":[]}"#
+                } else if self.count(route) == 1 {
+                    r#"{"errors":[],"U64 Specific Settings":{"System Mode":{"current":"PAL","values":["PAL","NTSC"]}}}"#
+                } else {
+                    r#"{"errors":[],"U64 Specific Settings":{"System Mode":{"current":"NTSC","values":["PAL","NTSC"]}}}"#
+                }
             } else if route.ends_with("/Joystick%20Swapper") {
                 if request.starts_with("PUT ") { self.swapped = request.contains("value=Swapped"); }
                 if self.swapped {
@@ -184,7 +210,7 @@ impl Viewer {
         let mut root_output = self.ctx.run_ui(egui::RawInput::default(), |_| {
             self.dialog.poll(&mut vec![]);
             if self.dialog.live_screen.is_some() {
-                self.dialog.live_window_ui(&self.ctx, false, &mut Default::default(), &mut self.ports);
+                self.dialog.live_window_ui(&self.ctx, false, &mut self.capture, &mut self.ports);
             }
         });
         root_output.textures_delta.clear();
@@ -279,6 +305,17 @@ fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
             assert!(body.contains(&format!(r#""transition":"{transition}""#)), "{body}");
         }
     }
+}
+
+#[test]
+fn menu_viewer_request_from_live_does_not_toggle_or_stop_stream() {
+    let mut v = Viewer::open();
+    v.menu_command("C64", tr!("Интерактивное меню Ultimate", "Interactive Ultimate Menu"));
+    v.wait(|v| v.dialog.menu_requested.is_some());
+    let target = v.dialog.menu_requested.take().unwrap();
+    assert!(Arc::ptr_eq(&target.client, &v.dialog.targets[0].client));
+    assert_eq!(v.count("/v1/machine:menu_button"), 0);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
 }
 
 #[test]
@@ -409,12 +446,28 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
     }
     std::fs::remove_file(local_sid).unwrap();
     app.sides[1].panel_mut().path = path;
+    app.active = 0;
+    let disks = vec![site.path("/Flash/html/Side B.d64"), site.path("/Flash/html/Side A.d64")];
+    let panel = app.sides[1].panel_mut();
+    panel.all = disks.iter().map(|disk| {
+        let name = disk.file_name().unwrap().to_string_lossy();
+        Entry::item(name.to_string(), &name, disk.clone(), Default::default())
+    }).collect();
+    panel.visible = vec![0, 1];
+    panel.marked = disks.iter().cloned().collect();
+    let badge = frame(&mut app, vec![]).into_iter().find(|(s, _)| s == "C64").unwrap().1;
+    for down in [true, false] { frame(&mut app, click(badge, down)); }
+    let create = frame(&mut app, vec![]).into_iter().find(|(s, _)| s == tr!("Создать набор дисков…", "Create disk set…")).unwrap().1;
+    for down in [true, false] { frame(&mut app, click(create, down)); }
+    assert_eq!(std::mem::take(&mut app.actions), vec![Action::UltimateDiskSet(disks)]);
+    app.sides[1].panel_mut().marked.clear();
     app.ultimate_sessions[0].wake = remote::WakeTarget::from_profile(&crate::config::Connection {
         url: site.url(), wake_mac: "02:00:00:00:00:01".into(), ..Default::default()
     });
     for (label, cmd) in [
         (tr!("Разбудить C64", "Wake C64"), PaneCommand::Wake),
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
+        (tr!("Интерактивное меню Ultimate", "Interactive Ultimate Menu"), PaneCommand::InteractiveMenu),
         (tr!("Снимок в CRT…", "Freeze to CRT…"), PaneCommand::FreezeCrt),
         (
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
@@ -457,7 +510,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
             std::mem::take(&mut app.actions),
             vec![Action::UltimatePane(site.clone(), cmd.clone())]
         );
-        if !matches!(cmd, PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt) {
+        if !matches!(cmd, PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt) {
             app.run_ultimate_pane(&ctx, &site, cmd.clone());
             let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
                 panic!("Missing Ultimate dialog")
@@ -497,7 +550,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::DrivePower(..) => unreachable!(),
+                PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DrivePower(..) => unreachable!(),
             }
         }
     }
@@ -656,6 +709,77 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
 }
 
 #[test]
+fn folder_picker_applies_only_the_requested_capture_action() {
+    use capture::FolderPurpose::{Recording, Replay, Screenshots};
+    let mut v = Viewer::open();
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    let size = [384, 272];
+    let old = config::LiveCapture { folder: Some(r"D:\Old".into()), ..Default::default() };
+    v.capture = old.clone();
+    for purpose in [Screenshots, Recording, Replay] {
+        screen.folder_picker = Some((purpose, FolderPicker::completed(Ok(None))));
+        screen.poll_capture_folder(&mut v.capture, size, true);
+        assert!(screen.folder_picker.is_none());
+        assert_eq!(v.capture, old);
+        assert!(screen.recording.is_none() && screen.replay.buffer.is_none());
+    }
+    let new = PathBuf::from(r"D:\New");
+    screen.folder_picker = Some((Recording, FolderPicker::completed(Ok(Some(new.clone())))));
+    screen.poll_capture_folder(&mut v.capture, size, false);
+    assert!(screen.recording.is_none());
+    assert_eq!(v.capture, old);
+    screen.folder_picker = Some((Screenshots, FolderPicker::completed(Ok(Some(new.clone())))));
+    screen.poll_capture_folder(&mut v.capture, size, false);
+    assert!(v.capture.enabled);
+    assert_eq!(v.capture.folder.as_ref(), Some(&new));
+    assert!(screen.replay.buffer.is_none());
+    screen.toggle_capture_folder(&v.ctx, &mut v.capture);
+    assert!(!v.capture.enabled && screen.folder_picker.is_none());
+    assert_eq!(v.capture.folder.as_ref(), Some(&new));
+
+    v.capture.folder = None;
+    screen.folder_picker = Some((Replay, FolderPicker::completed(Ok(Some(new.clone())))));
+    screen.poll_capture_folder(&mut v.capture, size, true);
+    assert!(v.capture.enabled && screen.replay.buffer.is_some());
+    assert_eq!(v.capture.folder, Some(new));
+    screen.disable_replay();
+}
+
+#[test]
+fn capture_menu_selects_independent_recording_sources_and_resolution() {
+    use monkey_commander_infra::ultimate::recording::{Options, Resolution};
+    let mut v = Viewer::open();
+    assert_eq!(v.capture.recording, Options::default());
+    v.click(tr!("Захват", "Capture"));
+    v.click(tr!("Параметры записи", "Recording settings"));
+    v.click(tr!("Как на экране", "As displayed"));
+    assert!(v.capture.recording.displayed && !v.capture.recording.heard);
+    v.click(tr!("Как на ПК", "As heard"));
+    v.click("1080p");
+    v.click(tr!("Сохранять стерео WAV без потерь", "Save lossless stereo WAV"));
+    assert_eq!(v.capture.recording, Options { displayed: true, heard: true, resolution: Resolution::FullHd });
+    assert!(v.capture.lossless_audio);
+}
+
+#[test]
+fn palette_selection_is_local_and_video_standard_is_verified() {
+    let mut v = Viewer::open();
+    let route = "/v1/configs/U64%20Specific%20Settings/System%20Mode";
+    v.click(tr!("Изображение", "Picture"));
+    v.click(tr!("Цветовая палитра", "Colour palette"));
+    v.click("Pepto");
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().picture.colours()[2], [0x68, 0x37, 0x2b]);
+    assert_eq!(v.count(route), 0);
+    v.click("C64");
+    v.click(tr!("Видеостандарт", "Video standard"));
+    v.wait(|v| v.labels.contains_key("NTSC"));
+    v.click("NTSC");
+    v.wait(|v| v.count(route) == 3 && v.dialog.pending.is_none());
+    assert!(v.dialog.error.is_none());
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+}
+
+#[test]
 fn stopped_viewer_picture_effects_toggle_independently_and_reset() {
     let mut v = Viewer::open();
     v.menu_command(tr!("Поток", "Stream"), tr!("Остановить поток", "Stop stream"));
@@ -685,12 +809,15 @@ fn stopped_viewer_picture_effects_toggle_independently_and_reset() {
     v.click(sharp);
     let settings = &v.dialog.live_screen.as_ref().unwrap().picture;
     assert!(!settings.sharp_bilinear && settings.crt);
-    assert_eq!(v.slider_tracks.len(), 3, "each slider paints a visible, unclipped track");
+    assert_eq!(v.slider_tracks.len(), 4, "each slider paints a visible, unclipped track");
     assert!(v.slider_tracks.iter().all(|r| (r.left() - v.slider_tracks[0].left()).abs() < 0.5), "{:?}", v.slider_tracks);
-    for (track, right) in v.slider_tracks.clone().iter().zip([false, true, false]) {
+    for (track, right) in v.slider_tracks.clone().iter().zip([true, false, true, false]) {
         v.click_at(pos2(if right { track.right() - 1. } else { track.left() + 1. }, track.center().y));
     }
     let picture = v.dialog.live_screen.as_ref().unwrap().picture;
+    assert_eq!(picture.scanlines, 100);
+    v.click(crt);
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().picture.scanlines, 100);
     assert_eq!((picture.brightness, picture.contrast, picture.saturation), (-100, 200, 0));
     v.click(tr!("Сбросить настройки изображения", "Reset picture"));
     assert_eq!(
@@ -812,7 +939,7 @@ fn joystick_bindings_restore_and_swap_indicator_follows_hardware() {
     use config::JoystickSource::*;
     let mut v = Viewer::new();
     v.ports = [Keys, Pad(0)];
-    v.dialog.live_screen = Some(LiveScreen::open(v.dialog.targets[0].clone(), &v.ctx, Default::default()));
+    v.dialog.live_screen = Some(LiveScreen::open(v.dialog.targets[0].clone(), &v.ctx, Default::default(), Default::default()));
     v.wait_for_running();
     v.wait(|v| v.labels.keys().any(|s| s.starts_with("P1: ") && s.contains("P2: XInput 1") && !s.ends_with('…')));
     assert!(!v.labels.contains_key(tr!("Поменять порты", "Swap ports")));
@@ -837,6 +964,9 @@ fn joystick_compact_panel_keeps_both_port_buttons_visible() {
     let mut v = Viewer::open();
     v.size = vec2(360., 320.);
     v.wait(|v| v.labels.keys().any(|s| s.starts_with("P1: ")));
+    for label in [tr!("Звук","Audio"), "C64"] {
+        assert!(v.labels[label].x < v.size.x - 12., "{label} at {:?}", v.labels[label]);
+    }
     v.click(tr!("Джойстик", "Joystick"));
     v.wait(|v|v.labels.contains_key(tr!("Клавиши","Keyboard keys")));
     v.frame(vec![]);
@@ -878,6 +1008,38 @@ fn performance_menu_changes_speed_and_restores_defaults_without_stopping_video()
 }
 
 #[test]
+fn drives_menu_shows_original_upload_name_and_ejects() {
+    let mut v = Viewer::open();
+    v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"temp001B","image_path":""}}],"errors":[]}"#);
+    v.dialog.start(&v.ctx, Request::Perform(
+        MediaAction::Mount { drive: Drive::A, mode: MountMode::ReadOnly },
+        MediaSource::Memory { path: "kdpics.d64".into(), bytes: std::sync::Arc::from([1u8, 8, 0]) },
+    ));
+    v.wait(|v| v.dialog.pending.is_none());
+    v.click(tr!("Диски", "Drives"));
+    v.wait(|v| v.labels.contains_key("kdpics.d64"));
+    assert!(!v.labels.contains_key("temp001B"));
+    assert!(v.labels.contains_key(tr!("при подключении", "at mount")));
+    assert!(v.labels.contains_key(drives::label(MountMode::ReadOnly)));
+    v.click(tr!("Извлечь", "Eject"));
+    v.wait(|v| v.count("/v1/drives/a:remove") == 1 && v.dialog.pending.is_none());
+}
+
+#[test]
+fn drives_menu_ejects_uploaded_image_without_a_device_path() {
+    let mut v = Viewer::open();
+    v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"temp0017","image_path":""}},{"b":{"enabled":false,"bus_id":9}}],"errors":[]}"#);
+    v.click(tr!("Диски", "Drives"));
+    v.wait(|v| v.labels.contains_key("temp0017"));
+    assert_eq!(v.count("/v1/drives/a:remove"), 0);
+    v.click(tr!("Извлечь", "Eject"));
+    v.wait(|v| v.count("/v1/drives/a:remove") == 1 && v.dialog.pending.is_none());
+    assert_eq!(v.count("/v1/drives/b:remove"), 0);
+    assert_eq!(v.count("/v1/drives/a:mount"), 0);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
 fn drives_menu_remounts_only_on_request_and_shows_last_mode() {
     let mut v = Viewer::open();
     v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"/SD/GEOS.d64","image_path":""}}],"errors":[]}"#);
@@ -914,9 +1076,7 @@ fn native_mouse_capture_drag_release_and_recapture() {
     v.click_at(pos2(v.labels[tr!("Порт 1", "Port 1")].x, y));
     v.wait(|v| v.ports == [Mouse(5), Keys]);
     v.click(tr!("Джойстик", "Joystick"));
-    v.dialog.live_screen.as_mut().unwrap().upload(&v.ctx, VideoFrame {
-        width: 384, height: 272, rgb: vec![0; 384 * 272 * 3],
-    });
+    v.dialog.live_screen.as_mut().unwrap().upload(&v.ctx, egui::ColorImage::filled([384, 272], Color32::BLACK));
     let active = |v: &Viewer| v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_active();
     v.wait(|v| v.labels.contains_key(tr!("Щёлкните по экрану для захвата", "Click picture to capture mouse")));
     v.frame(vec![]);
@@ -1015,15 +1175,61 @@ fn focus_captures_the_keyboard_and_escape_releases_it_until_the_next_visit() {
 }
 
 #[test]
+fn audio_menu_keeps_playback_local_and_verifies_mixer_changes() {
+    let mut v = Viewer::open();
+    let audio = tr!("Звук", "Audio");
+    v.click(audio);
+    v.wait(|v| v.slider_tracks.len() == 2);
+    let tracks = v.slider_tracks.clone();
+    v.click_at(pos2(tracks[0].left() + 1., tracks[0].center().y));
+    v.click_at(pos2(tracks[1].right() - 1., tracks[1].center().y));
+    v.click(tr!("Моно", "Mono playback"));
+    v.click(tr!("Поменять каналы местами", "Swap left/right channels"));
+    let playback = v.dialog.live_screen.as_ref().unwrap().playback;
+    assert!(playback.mono && playback.swap);
+    assert_eq!((playback.volume, playback.balance), (0, 100));
+    v.click(tr!("Сбросить настройки звука ПК", "Reset playback settings"));
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().playback, config::Playback::default());
+    assert_eq!(v.count("/v1/configs"), 0);
+    v.click(tr!("Аудиомикшер…", "Audio mixer…"));
+    let music = tr!("Только музыка", "Music only");
+    v.wait(|v| v.labels.contains_key(music));
+    v.click(music);
+    v.wait(|v| v.music_only && v.labels.contains_key("OFF"));
+    assert_eq!(v.count("/v1/configs/Audio%20Mixer/*"), 3);
+    assert_eq!(v.count("/v1/configs"), 1);
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+    v.click(tr!("Закрыть", "Close"));
+    v.wait(|v| !v.dialog.live_screen.as_ref().unwrap().sound_open());
+    v.menu_command(audio, tr!("Записать настройки во флеш-память…", "Save configuration to flash…"));
+    let save = tr!("Записать все настройки", "Save all settings to flash");
+    v.wait(|v| v.labels.contains_key(save));
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+    v.click(tr!("Закрыть", "Close"));
+    v.wait(|v| !v.dialog.live_screen.as_ref().unwrap().sound_open());
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+    v.menu_command(audio, tr!("Записать настройки во флеш-память…", "Save configuration to flash…"));
+    v.wait(|v| v.labels.contains_key(save));
+    v.click(save);
+    v.wait(|v| v.labels.contains_key(tr!("Настройки записаны.", "Configuration saved.")));
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 1);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
 fn escape_dismisses_a_live_menu_and_mute_keeps_the_stream_running() {
     let mut v = Viewer::open();
     let stream = tr!("Поток", "Stream");
     let mute = tr!("Без звука", "Mute");
-    assert!(!v.labels.contains_key(mute));
-    v.menu_command(stream, mute);
-    assert!(v.dialog.live_screen.as_ref().unwrap().muted);
+    let restart = tr!("Перезапустить звук", "Restart audio");
     v.click(stream);
-    v.wait(|v| v.labels.contains_key(mute));
+    v.wait(|v| v.labels.contains_key(tr!("Остановить поток", "Stop stream")));
+    assert!(!v.labels.contains_key(mute) && !v.labels.contains_key(restart));
+    v.click(stream);
+    v.click(tr!("Звук", "Audio"));
+    v.wait(|v| v.labels.contains_key(mute) && v.labels.contains_key(restart));
+    v.click(mute);
+    assert!(v.dialog.live_screen.as_ref().unwrap().playback.muted);
     for pressed in [true, false] {
         v.frame(vec![egui::Event::Key {
             key: Key::Escape, physical_key: Some(Key::Escape), pressed,

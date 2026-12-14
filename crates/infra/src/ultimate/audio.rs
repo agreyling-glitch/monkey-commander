@@ -76,7 +76,67 @@ pub enum AudioStatus {
     Failed(String),
 }
 
+/// Local monitoring only. Captures and meters use the original mixer samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Playback {
+    pub volume: u8,
+    pub balance: i8,
+    pub mono: bool,
+    pub swap: bool,
+    pub muted: bool,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Self { volume: 100, balance: 0, mono: false, swap: false, muted: false }
+    }
+}
+
+impl Playback {
+    pub(super) fn process(self, samples: &mut Samples) {
+        if self.muted { samples.fill([0,0]); return; }
+        if self == Self::default() { return; }
+        let balance = i32::from(self.balance.clamp(-100, 100));
+        let volume = i32::from(self.volume.min(100));
+        let left = volume * (100 - balance.max(0));
+        let right = volume * (100 + balance.min(0));
+        for frame in samples {
+            let [mut l, mut r] = frame.map(i32::from);
+            if self.mono {
+                l = (l + r) / 2;
+                r = l;
+            } else if self.swap {
+                std::mem::swap(&mut l, &mut r);
+            }
+            *frame = [(l * left / 10000) as i16, (r * right / 10000) as i16];
+        }
+    }
+}
+
+#[derive(Default)]
+struct Monitor {
+    playback: Playback,
+    power: [f32; 2],
+}
+
+impl Monitor {
+    fn measure(&mut self, samples: &Samples) {
+        // Smooth packet mean square with an approximately 100 ms time constant.
+        let mut sum = [0.0; 2];
+        for frame in samples {
+            for ch in 0..2 {
+                let x = f32::from(frame[ch]) / 32768.0;
+                sum[ch] += x * x;
+            }
+        }
+        for (power, sum) in self.power.iter_mut().zip(sum) {
+            *power += 0.04 * (sum / SAMPLES as f32 - *power);
+        }
+    }
+}
+
 struct Shared {
+    monitor: Mutex<Monitor>,
     replay: Mutex<Option<super::recording::Replay>>,
     recording: Mutex<Option<super::recording::Input>>,
     status: Mutex<AudioStatus>,
@@ -122,6 +182,7 @@ impl AudioReceiver {
     ) -> Result<Self, String> {
         let (socket, peer, destination) = super::stream_socket::bind(host, "audio", multicast)?;
         let shared = Arc::new(Shared {
+            monitor: Mutex::default(),
             status: Mutex::new(AudioStatus::Waiting),
             replay: Mutex::default(),
             recording: Mutex::default(),
@@ -171,6 +232,15 @@ impl AudioReceiver {
 
     pub fn status(&self) -> AudioStatus {
         self.shared.status.lock().unwrap().clone()
+    }
+
+    pub(super) fn set_playback(&self, settings: Playback) {
+        self.shared.monitor.lock().unwrap().playback = settings;
+    }
+
+    pub(super) fn levels(&self) -> [f32; 2] {
+        if self.status() != AudioStatus::Playing { return [0.; 2]; }
+        self.shared.monitor.lock().unwrap().power.map(f32::sqrt)
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -257,8 +327,19 @@ fn receive(
             Ok((length, from)) if from.ip() == peer => {
                 if queue.push(&datagram[..length], |samples| {
                     if let Some(replay) = state.replay.lock().unwrap().as_ref() { replay.audio(samples); }
-                    if let Some(input) = state.recording.lock().unwrap().as_ref() { input.audio(samples); }
-                    sink.push(samples)
+                    let settings = {
+                        let mut monitor = state.monitor.lock().unwrap();
+                        monitor.measure(samples);
+                        monitor.playback
+                    };
+                    if let Some(input) = state.recording.lock().unwrap().as_ref() { input.audio(samples, settings); }
+                    if settings == Playback::default() {
+                        sink.push(samples)
+                    } else {
+                        let mut local = *samples;
+                        settings.process(&mut local);
+                        sink.push(&local)
+                    }
                 })? {
                     last_valid = Instant::now();
                     state.report(AudioStatus::Playing);
@@ -291,6 +372,18 @@ mod tests {
             data.extend(value[1].to_le_bytes());
         }
         data
+    }
+
+    #[test]
+    fn playback_balances_swaps_and_downmixes_without_overflow() {
+        let mut samples = [[20000, -10000]; SAMPLES];
+        Playback { volume: 50, balance: 50, swap: true, ..Default::default() }.process(&mut samples);
+        assert_eq!(samples[0], [-2500, 10000]);
+        let mut samples = [[i16::MIN; 2]; SAMPLES];
+        samples[1] = [20000, -10000];
+        Playback { mono: true, balance: -100, ..Default::default() }.process(&mut samples);
+        assert_eq!(samples[0], [i16::MIN, 0]);
+        assert_eq!(samples[1], [5000, 0]);
     }
 
     #[test]
@@ -362,9 +455,14 @@ mod tests {
         );
         changed.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(receiver.status(), AudioStatus::Playing);
+        receiver.set_playback(Playback { balance: 100, swap: true, ..Default::default() });
+        sender.send_to(&packet(47, [20000, 0]), destination).unwrap();
+        assert_eq!(played.recv_timeout(Duration::from_secs(2)).unwrap(), [0, 20000]);
+        let levels = receiver.levels();
+        assert!(levels[0] > levels[1] && levels[1] > 0.);
         // Disconnect the sink while packets are still arriving.
         drop(played);
-        sender.send_to(&packet(47, [1, 2]), destination).unwrap();
+        sender.send_to(&packet(48, [1, 2]), destination).unwrap();
         changed.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(matches!(receiver.status(), AudioStatus::Failed(_)));
         drop(receiver);

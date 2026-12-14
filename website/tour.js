@@ -19,15 +19,34 @@ document.addEventListener("click", event => {
   if (!link || event.defaultPrevented || event.button !== 0 ||
       event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   showPreview(link.hash);
+  openGuide(link.hash);
   if (choices.includes(link)) {
     event.preventDefault();
     if (location.hash !== link.hash) history.pushState(null, "", link.hash);
     if (matchMedia("(max-width: 740px)").matches) document.querySelector(link.hash).scrollIntoView();
   }
 });
+function openGuide(hash) {
+  const target = document.getElementById(hash.slice(1));
+  if (target?.matches(".guide-steps details")) target.open = true;
+}
+
+openGuide(location.hash);
 window.addEventListener("hashchange", () => {
-  showPreview(choices.some(choice => choice.hash === location.hash) ? location.hash : choices[0].hash);
+  showPreview(location.hash || choices[0].hash);
+  openGuide(location.hash);
 });
+
+const demo = document.querySelector(".firmware-demo");
+const modes = demo.querySelector('[role="group"]');
+modes.hidden = false;
+const buttons = [...modes.querySelectorAll("button")];
+for (const button of buttons) {
+  button.addEventListener("click", () => {
+    demo.classList.toggle("modern", button === buttons[1]);
+    for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
+  });
+}
 
 async function checkVersion(installed) {
   const status = document.getElementById("update-status");

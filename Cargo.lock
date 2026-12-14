@@ -3242,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "monkey-commander"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "base64",
  "chrono",
@@ -3289,6 +3289,7 @@ dependencies = [
  "image",
  "libloading",
  "libunftp",
+ "md5",
  "monkey-commander-core",
  "monkey-commander-domain",
  "native-tls",
@@ -6022,8 +6023,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
 dependencies = [
  "base64",
+ "der",
  "log",
+ "native-tls",
  "percent-encoding",
+ "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
 ]

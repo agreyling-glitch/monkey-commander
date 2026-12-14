@@ -315,13 +315,8 @@ impl MonkeyCommanderApp {
             top_menu(ui, tr!("Сервис", "Tools"), 280.0, |ui| {
                 out.item(ui, Some(Glyph::Cloud), tr!("Подключение к серверу…", "Connect to a server…"), "Ctrl+K", true, Action::Connect);
                 out.item(ui, None, tr!("Отключиться от сервера", "Disconnect from server"), "", on_server, Action::Disconnect);
-                out.item(ui, Some(Glyph::Drive), "C64 Ultimate…", "", true, Action::Ultimate(None));
-                let panel = self.ap_ref();
-                if is_remote(&panel.path) && self.on_ultimate_site(&panel.path) {
-                    let images = selected_disk_set(&panel.path, &panel.all, &panel.marked);
-                    out.item(ui, Some(Glyph::Drive), tr!("Создать набор дисков…", "Create disk set…"), "",
-                        images.is_some(), Action::UltimateDiskSet(images.unwrap_or_default()));
-                }
+                out.item(ui, Some(Glyph::Cloud), "Assembly64…", "", true, Action::Assembly64);
+                out.item(ui, Some(Glyph::Music), tr!("Обновить длительности HVSC", "Update HVSC song lengths"), "", self.hvsc_update.is_none(), Action::UpdateHvsc);
                 menu_sep(ui);
                 if on_sftp {
                     out.item(ui, Some(Glyph::Terminal), tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)"), "Ctrl+Shift+P", true, Action::OpenTerminal);

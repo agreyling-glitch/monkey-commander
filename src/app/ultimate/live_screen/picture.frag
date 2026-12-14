@@ -17,6 +17,7 @@ uniform vec4 source_rect; // first pixel and visible size in texture pixels
 uniform vec2 output_size;
 uniform bool sharp_bilinear;
 uniform bool crt;
+uniform float scanlines;
 uniform vec3 adjustments; // brightness offset, contrast gain, saturation gain
 
 void main() {
@@ -39,10 +40,12 @@ void main() {
     }
     float luma = dot(color, vec3(0.2126, 0.7152, 0.0722));
     color = (mix(vec3(luma), color, adjustments.z) - 0.5) * adjustments.y + 0.5 + adjustments.x;
-    if (crt) {
+    if (scanlines > 0.0) {
         // Center each beam on a source row. Fade the pattern at small sizes to avoid moiré.
         float gap = 0.5 + 0.5 * cos(6.2831853 * pos.y);
-        color *= 1.0 - 0.23 * smoothstep(1.0, 2.5, scale.y) * gap;
+        color *= 1.0 - scanlines * smoothstep(1.0, 2.5, scale.y) * gap;
+    }
+    if (crt) {
         float stripe = mod(floor(uv.x * output_size.x), 3.0);
         vec3 mask = 1.0 - step(vec3(0.5), abs(stripe - vec3(0.0, 1.0, 2.0)));
         color *= mix(vec3(1.0), 0.92 + 0.08 * mask, smoothstep(2.0, 4.0, scale.x));

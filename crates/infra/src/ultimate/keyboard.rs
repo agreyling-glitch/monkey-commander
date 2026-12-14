@@ -71,7 +71,7 @@ impl KeyEvent {
         })
     }
 
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         let names = self.inputs();
         if names == ["restore"] {
             return matches!(self, Self::Tap(_));

@@ -2,6 +2,7 @@
 //! <https://1541u-documentation.readthedocs.io/en/latest/api/api_calls.html>
 
 pub mod audio;
+pub mod sound;
 mod disk_set;
 mod performance;
 pub use performance::{Performance, PerformanceChange, PerformanceOption};
@@ -10,7 +11,9 @@ pub mod wake;
 pub use discovery::{DiscoveredDevice, discover, discover_on_port};
 mod freeze;
 mod hucky;
+mod sid;
 pub mod keyboard;
+pub mod menu;
 pub mod live;
 mod mounted;
 mod playback;
@@ -142,6 +145,7 @@ pub enum MountMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaSource {
+    Memory { path: PathBuf, bytes: std::sync::Arc<[u8]> },
     Local(PathBuf),
     Device(String),
     FtpBin(PathBuf),
@@ -198,25 +202,72 @@ impl MediaAction {
     }
 }
 
+/// A recording and a video standard change must never overlap on this device.
+pub struct VideoStandardGuard(std::sync::Arc<AtomicBool>);
+
+impl Drop for VideoStandardGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+// Display metadata only. Never substitute an upload name for a device path.
+#[derive(Clone, PartialEq)]
+struct MountRecord {
+    source: String,
+    mode: MountMode,
+    pending_upload: Option<std::time::Instant>,
+    alias: Option<(String, String)>,
+}
+
+impl MountRecord {
+    fn matches(&self, disk: &DriveStatus) -> bool {
+        match &self.alias {
+            Some((path, file)) => disk.enabled && disk.image_path == *path && disk.image_file == *file,
+            None => disk.matches_mount_record(&self.source),
+        }
+    }
+
+    fn observe(&mut self, disk: &DriveStatus) -> bool {
+        // Only bind a generated filename on the first refresh after our own
+        // upload. A later disk change invalidates the association.
+        if let Some(start) = self.pending_upload.take()
+            && start.elapsed() < Duration::from_secs(30)
+            && disk.enabled
+            && disk.device_image().is_none()
+            && let Some(name) = disk.image_file.rsplit('/').next()
+            && let Some(number) = name.to_ascii_lowercase().strip_prefix("temp")
+            && number.len() == 4 && number.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            self.alias = Some((disk.image_path.clone(), disk.image_file.clone()));
+        }
+        self.matches(disk)
+    }
+}
+
 pub struct UltimateClient {
     agent: Agent,
     base: String,
     password: Option<HeaderValue>,
     mount_changes: Mutex<()>,
     // Firmware reports the mounted path but omits protection. Never infer it from saved preferences.
-    mount_history: Mutex<[Option<(String, MountMode)>; 2]>,
+    mount_history: Mutex<[Option<MountRecord>; 2]>,
     video_stream: Mutex<()>,
+    video_standard_busy: std::sync::Arc<AtomicBool>,
     joystick_held: Mutex<[u8; 2]>,
     mouse_attached: Mutex<bool>,
     keyboard_held: Mutex<Vec<&'static str>>,
     sid_loaded: AtomicBool,
+    subtunes: Mutex<Option<sid::Subtunes>>,
 }
 
 #[derive(Deserialize)]
-pub struct JoystickSetting {
+pub struct ChoiceSetting {
     pub current: String,
     pub values: Vec<String>,
 }
+
+pub type JoystickSetting = ChoiceSetting;
 
 impl UltimateClient {
     pub fn new(host: &str, http_port: u16, password: &str) -> Result<Self, String> {
@@ -263,10 +314,12 @@ impl UltimateClient {
             mount_changes: Mutex::new(()),
             mount_history: Mutex::default(),
             video_stream: Mutex::new(()),
+            video_standard_busy: Default::default(),
             joystick_held: Mutex::default(),
             mouse_attached: Mutex::default(),
             keyboard_held: Mutex::new(Vec::new()),
             sid_loaded: AtomicBool::new(false),
+            subtunes: Mutex::new(None),
         })
     }
 
@@ -306,6 +359,31 @@ impl UltimateClient {
         Ok((!current.is_empty()).then(|| current.to_owned()))
     }
 
+    const SYSTEM_MODE: &'static str = "configs/U64%20Specific%20Settings/System%20Mode";
+    pub const VIDEO_STANDARDS: [&'static str; 2] = ["PAL", "NTSC"];
+
+    pub fn video_standard(&self) -> Result<ChoiceSetting, String> {
+        let config: serde_json::Value = self.get(Self::SYSTEM_MODE)?;
+        serde_json::from_value(config["U64 Specific Settings"]["System Mode"].clone())
+            .map_err(|_| "Video standard settings are unavailable.".into())
+    }
+
+    pub fn video_standard_busy(&self) -> bool {
+        self.video_standard_busy.load(Ordering::Acquire)
+    }
+
+    pub fn hold_video_standard(&self) -> Result<VideoStandardGuard, String> {
+        self.video_standard_busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "Video standard is locked by a recording or a mode change.".to_string())?;
+        Ok(VideoStandardGuard(self.video_standard_busy.clone()))
+    }
+
+    pub fn set_video_standard(&self, mode: &str) -> Result<(), String> {
+        let _guard = self.hold_video_standard()?;
+        if !Self::VIDEO_STANDARDS.contains(&mode) { return Err("Unknown video standard.".into()); }
+        self.put_machine_or_drive_command(&format!("{}?value={mode}", Self::SYSTEM_MODE), false).map(|_| ())
+    }
+
     const JOYSTICK_SETTING: &'static str = "configs/U64%20Specific%20Settings/Joystick%20Swapper";
 
     pub const JOYSTICK_MODES: [&'static str; 4] = ["Normal", "Swapped", "WASD Port 1", "WASD Port 2"];
@@ -328,6 +406,8 @@ impl UltimateClient {
     }
 
     pub fn peripherals(&self) -> Result<PeripheralStatus, String> {
+        // A status request started before an upload cannot identify its new disk.
+        let before = self.mount_history.lock().unwrap().clone();
         let list: DriveList = self.get("drives")?;
         let mut result = PeripheralStatus::default();
         for slot in list.drives {
@@ -346,8 +426,9 @@ impl UltimateClient {
         let mut history = self.mount_history.lock().unwrap();
         for drive in [Drive::A, Drive::B] {
             let last = &mut history[drive as usize];
-            if let Some((path, _)) = last
-                && !result.drives.iter().any(|d| d.drive == drive && d.matches_mount_record(path)) {
+            if *last != before[drive as usize] { continue; }
+            if let Some(record) = last
+                && !result.drives.iter().any(|d| d.drive == drive && record.observe(d)) {
                 *last = None;
             }
         }
@@ -365,8 +446,14 @@ impl UltimateClient {
 
     pub fn last_mount_mode(&self, disk: &DriveStatus) -> Option<MountMode> {
         let history = self.mount_history.lock().unwrap();
-        let (image, mode) = history[disk.drive as usize].as_ref()?;
-        disk.matches_mount_record(image).then_some(*mode)
+        let record = history[disk.drive as usize].as_ref()?;
+        record.matches(disk).then_some(record.mode)
+    }
+
+    pub fn uploaded_disk_name(&self, disk: &DriveStatus) -> Option<String> {
+        let history = self.mount_history.lock().unwrap();
+        let record = history[disk.drive as usize].as_ref()?;
+        (record.alias.is_some() && record.matches(disk)).then(|| record.source.clone())
     }
 
     pub fn eject(&self, drive: Drive) -> Result<(), String> {
@@ -391,7 +478,7 @@ impl UltimateClient {
         };
         let reply = self.put_machine_or_drive_command(route, action == MachineAction::PowerOff)?;
         if matches!(action, MachineAction::Reset | MachineAction::Reboot | MachineAction::PowerOff) {
-            self.sid_loaded.store(false, Ordering::Relaxed);
+            self.clear_sid();
         }
         Ok(reply)
     }
@@ -420,12 +507,7 @@ impl UltimateClient {
     }
 
     pub fn perform(&self, action: MediaAction, source: &MediaSource) -> Result<(), String> {
-        let _guard = self.lock_mount_changes()?;
-        self.perform_media(action, source)?;
-        if !matches!(action, MediaAction::Mount { .. }) {
-            self.sid_loaded.store(action == MediaAction::PlaySid, Ordering::Relaxed);
-        }
-        Ok(())
+        self.perform_with_header(action, source, &[])
     }
 
     /// The REST API acknowledges launches but does not report the current SID.
@@ -457,7 +539,7 @@ impl UltimateClient {
             SidControl::FastForward => "arrow_left",
             SidControl::Stop => {
                 self.put_machine_or_drive_command("machine:reset", false)?;
-                self.sid_loaded.store(false, Ordering::Relaxed);
+                self.clear_sid();
                 return Ok(());
             }
         };
@@ -469,13 +551,52 @@ impl UltimateClient {
             404 => {} // Closed menu, or older firmware without menu_screen.
             _ => return read_response::<serde::de::IgnoredAny>(Ok(response)).map(|_| ()),
         }
+        if matches!(control, SidControl::Next | SidControl::Previous) {
+            return self.change_subtune(control, key);
+        }
         keyboard::post(self, &[keyboard::KeyEvent::Tap(vec![key])]).map_err(|e| e.message)
     }
 
+    /// Use a single immutable image for the mount and the DMA upload. Hold the
+    /// media lock across both commands so another local request cannot swap disks.
+    pub fn mount_and_run_d64(
+        &self, drive: Drive, path: &Path, bytes: std::sync::Arc<[u8]>, slot: Option<usize>,
+    ) -> Result<String, String> {
+        if crate::d64::DiskFormat::for_path(path) != Some(crate::d64::DiskFormat::D64) {
+            return Err("Select a D64 disk image.".into());
+        }
+        let directory = crate::d64::parse_directory(&bytes)?;
+        let entry = directory.entries.iter()
+            .find(|e| e.runnable_prg() && slot.is_none_or(|s| s == e.slot))
+            .ok_or("No readable PRG in this selection.")?;
+        let program = crate::d64::extract_file(&bytes, entry.slot)?;
+        let load = usize::from(u16::from_le_bytes([program[0], program[1]]));
+        if load + program.len() - 2 > 65536 {
+            return Err("The PRG extends beyond C64 memory.".into());
+        }
+        let _guard = self.lock_mount_changes()?;
+        if !self.drives()?.iter().any(|d| d.drive == drive && d.enabled) {
+            return Err("The selected Ultimate drive is disabled or unavailable.".into());
+        }
+        self.perform_media(
+            MediaAction::Mount { drive, mode: MountMode::ReadOnly },
+            &MediaSource::Memory { path: path.to_owned(), bytes },
+        )?;
+        self.perform_media(MediaAction::RunPrg, &MediaSource::Memory {
+            path: "program.prg".into(), bytes: program.into(),
+        }).map_err(|e| format!("Disk mounted, but could not run {}: {e}", entry.name))?;
+        self.clear_sid();
+        Ok(entry.name.clone())
+    }
+
     fn perform_media(&self, action: MediaAction, source: &MediaSource) -> Result<(), String> {
+        self.perform_media_with_song(action, source, None)
+    }
+
+    fn perform_media_with_song(&self, action: MediaAction, source: &MediaSource, song: Option<u16>) -> Result<(), String> {
         let path = match source {
             MediaSource::TapecartGame(_) => Path::new("tapecart.prg"),
-            MediaSource::Local(path) | MediaSource::FtpBin(path) => path.as_path(),
+            MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpBin(path) => path.as_path(),
             MediaSource::Device(path) => Path::new(path),
         };
         let extension = path
@@ -484,12 +605,17 @@ impl UltimateClient {
             .unwrap_or("")
             .to_ascii_lowercase();
         let mut query = Vec::new();
+        let number;
+        if let Some(song) = song {
+            number = song.to_string();
+            query.push(("songnr", number.as_str()));
+        }
         let route = match (action, MediaAction::for_path(path)) {
             (MediaAction::RunPrg, Some(MediaAction::RunPrg)) => "runners:run_prg".into(),
             (MediaAction::RunCrt, Some(MediaAction::RunCrt)) => "runners:run_crt".into(),
             (MediaAction::PlaySid, Some(MediaAction::PlaySid)) => "runners:sidplay".into(),
             (MediaAction::Mount { drive, mode }, Some(MediaAction::Mount { .. })) => {
-                if mode == MountMode::ReadWrite && matches!(source, MediaSource::Local(_)) {
+                if mode == MountMode::ReadWrite && matches!(source, MediaSource::Local(_) | MediaSource::Memory { .. }) {
                     return Err(
                         "Copy the image to device storage before mounting it read/write.".into(),
                     );
@@ -534,7 +660,7 @@ impl UltimateClient {
                     .query(key, path)
                     .send_empty()
             }
-            MediaSource::Local(path) | MediaSource::FtpBin(path) => {
+            MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpBin(path) => {
                 let request = self.headers(self.agent.post(&url)).query_pairs(query);
                 // A basename is enough for firmware to label the uploaded file.
                 let upload_path = if extension == "bin" { path.with_extension("crt") } else { path.clone() };
@@ -552,7 +678,13 @@ impl UltimateClient {
                         "Content-Disposition",
                         format!("attachment; filename=\"{filename}\""),
                     );
-                if matches!(source, MediaSource::FtpBin(_)) {
+                if let MediaSource::Memory { bytes, .. } = source {
+                    if extension == "bin" {
+                        request.send(hucky::cartridge(bytes.as_ref())?.as_slice())
+                    } else {
+                        request.send(bytes.as_ref())
+                    }
+                } else if matches!(source, MediaSource::FtpBin(_)) {
                     if extension != "bin" { return Err("Expected a cartridge BIN.".into()); }
                     let (bytes, total) = crate::xfer::read_limited(path, hucky::MAX_ROM_BYTES + 1)
                         .map_err(|e| format!("Cannot read the BIN over FTP: {e}"))?;
@@ -577,10 +709,16 @@ impl UltimateClient {
         if let MediaAction::Mount { drive, mode } = action {
             let image = match source {
                 MediaSource::Device(image) => Some(image.clone()),
-                MediaSource::Local(path) => path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+                MediaSource::Local(path) | MediaSource::Memory { path, .. } => path.file_name().and_then(|n| n.to_str()).map(str::to_owned),
                 _ => None,
             };
-            self.mount_history.lock().unwrap()[drive as usize] = image.map(|name| (name, mode));
+            self.mount_history.lock().unwrap()[drive as usize] = image.map(|source_name| MountRecord {
+                source: source_name,
+                mode,
+                pending_upload: matches!(source, MediaSource::Local(_) | MediaSource::Memory { .. })
+                    .then(std::time::Instant::now),
+                alias: None,
+            });
         }
         Ok(())
     }

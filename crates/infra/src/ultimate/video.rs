@@ -17,7 +17,8 @@ const HEADER: usize = 12;
 
 // The video packets carry color indices. Use the reference viewer's VIC palette.
 // https://github.com/GideonZ/1541ultimate/blob/master/python/grab.py
-const PALETTE: [[u8; 3]; 16] = [
+pub type Palette = [[u8; 3]; 16];
+pub const PALETTE: Palette = [
     [0x00, 0x00, 0x00],
     [0xef, 0xef, 0xef],
     [0x8d, 0x2f, 0x34],
@@ -60,7 +61,7 @@ impl Assembler {
         }
     }
 
-    fn push(&mut self, data: &[u8]) -> Option<VideoFrame> {
+    fn push(&mut self, data: &[u8]) -> Option<&[u8]> {
         // Raw 384-wide, four lines, 4 bpp, encoding 0. Ignore other stream formats.
         if data.len() != HEADER + PAYLOAD || data[6..12] != [0x80, 1, 4, 4, 0, 0] {
             return None;
@@ -101,25 +102,47 @@ impl Assembler {
         if self.received != (1_u128 << (height / LINES_PER_PACKET)) - 1 {
             return None;
         }
-        Some(unpack(&self.packed[..WIDTH * height / 2]))
+        Some(&self.packed[..WIDTH * height / 2])
     }
 }
 
 pub(super) fn unpack(packed: &[u8]) -> VideoFrame {
-        let height = packed.len() * 2 / WIDTH;
-        let mut rgb = Vec::with_capacity(packed.len() * 6);
-        for &pair in packed {
-            rgb.extend_from_slice(&PALETTE[usize::from(pair & 15)]);
-            rgb.extend_from_slice(&PALETTE[usize::from(pair >> 4)]);
+    let height = packed.len() * 2 / WIDTH;
+    let mut rgb = Vec::with_capacity(packed.len() * 6);
+    for &pair in packed {
+        rgb.extend_from_slice(&PALETTE[usize::from(pair & 15)]);
+        rgb.extend_from_slice(&PALETTE[usize::from(pair >> 4)]);
+    }
+    VideoFrame { width: WIDTH, height, rgb }
+}
+
+/// Retain VIC indices so a stopped picture can be recoloured without a new packet.
+pub struct IndexedFrame(Vec<u8>);
+
+impl IndexedFrame {
+    pub fn size(&self) -> [usize; 2] {
+        [WIDTH, self.0.len() * 2 / WIDTH]
+    }
+
+    pub fn pixels<T: Copy>(&self, palette: &[T; 16]) -> Vec<T> {
+        let mut pixels = Vec::with_capacity(self.0.len() * 2);
+        for &pair in &self.0 {
+            pixels.push(palette[usize::from(pair & 15)]);
+            pixels.push(palette[usize::from(pair >> 4)]);
         }
-        VideoFrame { width: WIDTH, height, rgb }
+        pixels
+    }
+
+    pub(super) fn rgb(self) -> VideoFrame {
+        unpack(&self.0)
+    }
 }
 
 #[derive(Default)]
 struct Output {
     replay: Option<super::recording::Replay>,
     recording: Option<super::recording::Input>,
-    frame: Option<VideoFrame>,
+    frame: Option<Vec<u8>>,
     error: Option<String>,
 }
 
@@ -178,11 +201,15 @@ impl VideoReceiver {
 
     /// Return the newest complete frame, or the terminal receive error.
     pub fn take_frame(&self) -> Result<Option<VideoFrame>, String> {
+        Ok(self.take_indexed_frame()?.map(IndexedFrame::rgb))
+    }
+
+    pub(super) fn take_indexed_frame(&self) -> Result<Option<IndexedFrame>, String> {
         let mut output = self.output.lock().unwrap();
         if let Some(error) = &output.error {
             return Err(error.clone());
         }
-        Ok(output.frame.take())
+        Ok(output.frame.take().map(IndexedFrame))
     }
 }
 
@@ -209,11 +236,11 @@ fn receive(
     while !stop.load(Ordering::Relaxed) {
         match socket.recv_from(&mut packet) {
             Ok((size, source)) if source.ip() == peer => {
-                if let Some(frame) = assembler.push(&packet[..size]) {
+                if let Some(packed) = assembler.push(&packet[..size]) {
                     let mut latest = output.lock().unwrap();
-                    if let Some(replay) = &latest.replay { replay.video(&assembler.packed[..frame.width * frame.height / 2]); }
-                    if let Some(input) = &latest.recording { input.video(&frame); }
-                    let wake = latest.frame.replace(frame).is_none();
+                    if let Some(replay) = &latest.replay { replay.video(packed); }
+                    if let Some(input) = &latest.recording { input.video(packed); }
+                    let wake = latest.frame.replace(packed.to_vec()).is_none();
                     drop(latest);
                     if wake {
                         waker.wake();
@@ -267,7 +294,7 @@ mod tests {
                 assert!(assembler.push(&row).is_none());
             }
             let top = packet(number, 0, height, 0xf6);
-            let frame = assembler.push(&top).unwrap();
+            let frame = unpack(assembler.push(&top).unwrap());
             assert_eq!((frame.width, frame.height), (WIDTH, height));
             assert_eq!(frame.rgb.len(), WIDTH * height * 3);
             assert_eq!(frame.rgb[..3], PALETTE[6]);
@@ -296,9 +323,9 @@ mod tests {
             assert!(assembler.push(&packet(2, line, NTSC_HEIGHT, 2)).is_none());
         }
         assert!(assembler.push(&first).is_none());
-        let frame = assembler
+        let frame = unpack(assembler
             .push(&packet(2, NTSC_HEIGHT - 4, NTSC_HEIGHT, 2))
-            .unwrap();
+            .unwrap());
         assert_eq!(frame.rgb[..3], PALETTE[2]);
     }
 
@@ -321,9 +348,12 @@ mod tests {
                 .unwrap();
         }
         rx.recv_timeout(Duration::from_secs(3)).unwrap();
-        let frame = receiver.take_frame().unwrap().unwrap();
-        assert_eq!(frame.height, NTSC_HEIGHT);
-        assert_eq!(frame.rgb[..3], PALETTE[3]);
+        let mut palette = PALETTE;
+        palette[3] = [1, 2, 3];
+        let frame = receiver.take_indexed_frame().unwrap().unwrap();
+        assert_eq!(frame.size(), [WIDTH, NTSC_HEIGHT]);
+        assert_eq!(frame.pixels(&palette)[..2], [palette[3], palette[10]]);
+        assert_eq!(frame.pixels(&PALETTE)[0], PALETTE[3]);
         assert!(receiver.take_frame().unwrap().is_none());
         drop(receiver);
         assert!(UdpSocket::bind(destination).is_ok());

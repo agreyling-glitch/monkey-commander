@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod storage;
+pub use monkey_commander_infra::ultimate::audio::Playback;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
@@ -102,9 +103,13 @@ impl JoystickSource {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveCapture {
     pub lossless_audio: bool,
+    pub recording: monkey_commander_infra::ultimate::recording::Options,
     pub folder: Option<PathBuf>,
     pub enabled: bool,
 }
+
+pub mod palette;
+use palette::ColourPalette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LivePicture {
@@ -112,6 +117,9 @@ pub struct LivePicture {
     pub hide_border: bool,
     pub sharp_bilinear: bool,
     pub crt: bool,
+    pub scanlines: i32,
+    pub palette: ColourPalette,
+    pub custom_palette: Option<monkey_commander_infra::ultimate::video::Palette>,
     pub brightness: i32,
     pub contrast: i32,
     pub saturation: i32,
@@ -119,13 +127,13 @@ pub struct LivePicture {
 
 impl Default for LivePicture {
     fn default() -> Self {
-        Self { monitor_frame: true, hide_border: false, sharp_bilinear: false, crt: false, brightness: 0, contrast: 100, saturation: 100 }
+        Self { monitor_frame: true, hide_border: false, sharp_bilinear: false, crt: false, scanlines: 0, palette: ColourPalette::Default, custom_palette: None, brightness: 0, contrast: 100, saturation: 100 }
     }
 }
 
 impl LivePicture {
     pub fn uses_shader(self) -> bool {
-        self.sharp_bilinear || self.crt || self.brightness != 0 || self.contrast != 100 || self.saturation != 100
+        self.sharp_bilinear || self.crt || self.scanlines > 0 || self.brightness != 0 || self.contrast != 100 || self.saturation != 100
     }
 }
 
@@ -150,6 +158,8 @@ pub struct Settings {
     pub col_widths: [[f32; COLUMN_COUNT - 1]; 2],
     pub columns: [ColumnLayout; 2],
     /// Recent name masks of the group rename (Ctrl+M), newest first.
+    pub assembly_searches: Vec<(String, String)>,
+    pub assembly_favourites: Vec<monkey_commander_infra::assembly64::Release>,
     pub rename_masks: Vec<String>,
     /// Reopen the tabs of the last session on start.
     pub restore_session: bool,
@@ -172,6 +182,7 @@ pub struct Settings {
     /// Font, corner rounding and colour theme.
     pub appearance: Appearance,
     pub live_capture: LiveCapture,
+    pub live_audio: Playback,
     pub live_picture: LivePicture,
     pub temporary_images: std::collections::BTreeSet<String>,
     pub writable_images: std::collections::BTreeSet<String>,
@@ -322,6 +333,8 @@ impl Default for Settings {
             find_texts: Vec::new(),
             col_widths: [DEFAULT_COL_WIDTHS; 2],
             columns: std::array::from_fn(|_| ColumnLayout::default()),
+            assembly_searches: Vec::new(),
+            assembly_favourites: Vec::new(),
             rename_masks: Vec::new(),
             restore_session: true,
             tray_icon: true,
@@ -333,6 +346,7 @@ impl Default for Settings {
             hotkeys: Default::default(),
             appearance: Appearance::default(),
             live_capture: LiveCapture::default(),
+            live_audio: Playback::default(),
             live_picture: LivePicture::default(),
             temporary_images: Default::default(),
             writable_images: Default::default(),
@@ -434,13 +448,35 @@ impl Settings {
                     s.live_capture.enabled = flag(enabled);
                     s.live_capture.folder = Some(unesc(path).into());
                 }
+                ["live_audio", volume, balance, mono, swap, muted] => {
+                    s.live_audio = Playback {
+                        volume: volume.parse::<u8>().unwrap_or(100).min(100),
+                        balance: balance.parse::<i8>().unwrap_or(0).clamp(-100, 100),
+                        mono: flag(mono), swap: flag(swap), muted: flag(muted),
+                    };
+                }
+                ["live_recording", displayed, heard, height] => {
+                    use monkey_commander_infra::ultimate::recording::{Options, Resolution};
+                    let resolution = Resolution::ALL.into_iter().find(|r|
+                        r.size().is_some_and(|size| Some(size[1]) == height.parse().ok())).unwrap_or_default();
+                    s.live_capture.recording = Options { displayed: flag(displayed), heard: flag(heard), resolution };
+                }
                 ["live_lossless_audio", v] => s.live_capture.lossless_audio = flag(v),
                 ["live_hide_border", v] => s.live_picture.hide_border = flag(v),
                 ["live_monitor_frame", "1" | "cyberpunk"] => s.live_picture.monitor_frame = true,
-                ["live_picture", sharp, crt, brightness, contrast, saturation] => {
+                ["live_palette", key, hex] => {
+                    s.live_picture.custom_palette = palette::decode(hex);
+                    s.live_picture.palette = ColourPalette::ALL.into_iter()
+                        .find(|p| p.key() == *key && (*p != ColourPalette::Custom || s.live_picture.custom_palette.is_some()))
+                        .unwrap_or_default();
+                }
+                ["live_picture", sharp, crt, brightness, contrast, saturation, extra @ ..] => {
                     s.live_picture = LivePicture {
                         sharp_bilinear: flag(sharp),
                         crt: flag(crt),
+                        // Before the slider, CRT included a fixed 23% scanline effect.
+                        scanlines: extra.first().and_then(|v| v.parse::<i32>().ok())
+                            .unwrap_or(if flag(crt) { 23 } else { 0 }).clamp(0, 100),
                         brightness: brightness.parse::<i32>().unwrap_or(0).clamp(-100, 100),
                         contrast: contrast.parse::<i32>().unwrap_or(100).clamp(0, 200),
                         saturation: saturation.parse::<i32>().unwrap_or(100).clamp(0, 200),
@@ -460,6 +496,14 @@ impl Settings {
                 ["theme", v] => s.appearance.theme = ThemeMode::from_key(v).unwrap_or_default(),
                 ["preset_light", v] => s.appearance.light_preset = ColorPreset::from_key(v).unwrap_or_default(),
                 ["preset_dark", v] => s.appearance.dark_preset = ColorPreset::from_key(v).unwrap_or_default(),
+                ["assembly_search", name, query] if !query.is_empty() => {
+                    s.assembly_searches.push((unesc(name), unesc(query)));
+                }
+                ["assembly64", v] => {
+                    if let Some(release) = monkey_commander_infra::assembly64::Release::decode(&unesc(v)) {
+                        s.assembly_favourites.push(release);
+                    }
+                }
                 ["rename_mask", v] if s.rename_masks.len() < HISTORY_LEN => s.rename_masks.push(unesc(v)),
                 ["session_active", v] => s.session.active = usize::from(*v == "1"),
                 [key @ ("session_tab_left" | "session_tab_right"), v] => {
@@ -586,6 +630,12 @@ language	{}
             self.appearance.light_preset.key(),
             self.appearance.dark_preset.key()
         ));
+        let audio = self.live_audio;
+        out.push_str(&format!("live_audio\t{}\t{}\t{}\t{}\t{}\n", audio.volume, audio.balance,
+            b(audio.mono), b(audio.swap), b(audio.muted)));
+        let movie = self.live_capture.recording;
+        out.push_str(&format!("live_recording\t{}\t{}\t{}\n", b(movie.displayed), b(movie.heard),
+            movie.resolution.size().map_or(0, |s| s[1])));
         if self.live_capture.lossless_audio { out.push_str("live_lossless_audio\t1\n"); }
         if let Some(folder) = &self.live_capture.folder {
             out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
@@ -599,11 +649,19 @@ language	{}
         let [first, second] = self.live_joysticks;
         out.push_str(&format!("live_joysticks\t{}\t{}\n", first.name(), second.name()));
         let picture = self.live_picture;
+        let hex: String = picture.custom_palette.iter().flatten().flatten().map(|b| format!("{b:02x}")).collect();
+        out.push_str(&format!("live_palette\t{}\t{}\n", picture.palette.key(), if hex.is_empty() { "-" } else { &hex }));
         let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
         out.push_str(&format!("live_monitor_frame\t{frame}\n"));
         out.push_str(&format!("live_hide_border\t{}\n", b(picture.hide_border)));
-        out.push_str(&format!("live_picture\t{}\t{}\t{}\t{}\t{}\n", b(picture.sharp_bilinear),
-            b(picture.crt), picture.brightness, picture.contrast, picture.saturation));
+        out.push_str(&format!("live_picture\t{}\t{}\t{}\t{}\t{}\t{}\n", b(picture.sharp_bilinear),
+            b(picture.crt), picture.brightness, picture.contrast, picture.saturation, picture.scanlines));
+        for (name, query) in &self.assembly_searches {
+            out.push_str(&format!("assembly_search\t{}\t{}\n", esc(name), esc(query)));
+        }
+        for release in &self.assembly_favourites {
+            out.push_str(&format!("assembly64\t{}\n", esc(&release.encode())));
+        }
         for m in &self.rename_masks {
             out.push_str(&format!("rename_mask	{}
 ", esc(m)));
@@ -821,18 +879,35 @@ mod tests {
     }
 
     #[test]
+    fn legacy_crt_and_independent_scanlines() {
+        let old = Settings::from_text("live_picture\t0\t1\t0\t100\t100").live_picture;
+        assert_eq!(old.scanlines, 23);
+        let only = Settings::from_text("live_picture\t0\t0\t0\t100\t100\t150").live_picture;
+        assert_eq!(only.scanlines, 100);
+        assert!(!only.crt && only.uses_shader());
+    }
+
+    #[test]
     fn window_options_and_session_round_trip() {
         let d = Settings::from_text("");
         assert!(d.restore_session && d.tray_icon && !d.close_to_tray && !d.multi_instance);
         let mut s = Settings::default();
         s.close_to_tray = true;
         s.live_capture.lossless_audio = true;
+        s.live_capture.recording = monkey_commander_infra::ultimate::recording::Options {
+            displayed: true, heard: true, resolution: monkey_commander_infra::ultimate::recording::Resolution::Uhd,
+        };
+        s.live_audio = Playback { volume: 42, balance: -50, mono: true, swap: false, muted: true };
         s.live_capture.folder = Some(PathBuf::from(r"C:\Screenshots"));
-        s.live_picture = LivePicture { monitor_frame: true, hide_border: true, sharp_bilinear: true, crt: true, brightness: -20, contrast: 145, saturation: 0 };
+        s.live_picture = LivePicture { monitor_frame: true, hide_border: true, sharp_bilinear: true, crt: true, scanlines: 37, palette: ColourPalette::Custom, custom_palette: Some([[1, 2, 255]; 16]), brightness: -20, contrast: 145, saturation: 0 };
         assert!(!Settings::from_text("live_monitor_frame\t0\n").live_picture.monitor_frame);
         assert!(Settings::from_text("live_monitor_frame\t1\n").live_picture.monitor_frame);
         s.multi_instance = true;
         s.tray_icon = false;
+        s.assembly_searches.push(("Games".into(), "category:games rating:>=8".into()));
+        s.assembly_favourites.push(monkey_commander_infra::assembly64::Release {
+            name: "A\tB".into(), id: "100".into(), category: 18, ..Default::default()
+        });
         s.rename_masks = vec!["[N]_[C]".into()];
         s.session = Session {
             tabs: [vec![PathBuf::from(r"C:\Users\a b"), PathBuf::new()], vec![PathBuf::from("D:\\")]],
@@ -841,9 +916,12 @@ mod tests {
         };
         let r = Settings::from_text(&s.to_text());
         assert_eq!(r.live_capture, s.live_capture);
+        assert_eq!(r.live_audio, s.live_audio);
         assert_eq!(r.live_picture, s.live_picture);
         assert_eq!(d.live_picture, LivePicture::default());
         assert_eq!(r.session, s.session);
+        assert_eq!(r.assembly_searches, s.assembly_searches);
+        assert_eq!(r.assembly_favourites, s.assembly_favourites);
         assert_eq!(r.rename_masks, s.rename_masks);
         assert!(r.close_to_tray && r.multi_instance && !r.tray_icon);
     }

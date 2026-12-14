@@ -68,12 +68,8 @@ impl Artwork {
 }
 
 pub(super) fn source_rect(native: [usize; 2], hide_border: bool) -> Rect {
-    // PAL boot frames have one fewer top border row than a centered crop.
-    match (hide_border, native) {
-        (true, [384, 272]) => Rect::from_min_size(pos2(32., 35.), vec2(320., 200.)),
-        (true, [384, 240]) => Rect::from_min_size(pos2(32., 20.), vec2(320., 200.)),
-        _ => Rect::from_min_size(egui::Pos2::ZERO, vec2(native[0] as f32, native[1] as f32)),
-    }
+    let [x,y,w,h] = monkey_commander_infra::ultimate::recording::visible_area(native, hide_border);
+    Rect::from_min_size(pos2(x as f32, y as f32), vec2(w as f32, h as f32))
 }
 
 pub(super) fn paint(

@@ -1,6 +1,6 @@
 //! Receive the Ultimate's video and stereo audio until the user leaves the preview.
-use super::audio::{AudioReceiver, AudioStatus};
-use super::video::{VideoFrame, VideoReceiver};
+use super::audio::{AudioReceiver, AudioStatus, Playback};
+use super::video::{IndexedFrame, VideoFrame, VideoReceiver};
 use super::{ReplyError, ReplyKind, UltimateClient, parse_response};
 use monkey_commander_core::Waker;
 use std::net::SocketAddrV4;
@@ -23,7 +23,7 @@ struct State {
     audio: Option<AudioReceiver>,
     audio_error: Option<String>,
     audio_connecting: bool,
-    muted: bool,
+    playback: Playback,
     ntsc: bool,
     replay: Option<super::recording::Replay>,
     recording: Option<super::recording::Input>,
@@ -73,7 +73,7 @@ impl LiveVideo {
             audio: None,
             audio_error: None,
             audio_connecting: true,
-            muted: false,
+            playback: Playback::default(),
             ntsc: false,
             replay: None,
             recording: None,
@@ -114,14 +114,18 @@ impl LiveVideo {
     }
 
     pub fn take_frame(&self) -> Option<VideoFrame> {
+        self.take_indexed_frame().map(IndexedFrame::rgb)
+    }
+
+    pub fn take_indexed_frame(&self) -> Option<IndexedFrame> {
         let mut state = self.state.lock().unwrap();
         if state.status != VideoStatus::Waiting {
             return None;
         }
-        match state.receiver.as_ref()?.take_frame() {
+        match state.receiver.as_ref()?.take_indexed_frame() {
             Ok(frame) => {
                 if let Some(frame) = &frame {
-                    let ntsc = frame.height == 240;
+                    let ntsc = frame.size()[1] == 240;
                     if state.ntsc != ntsc {
                         state.ntsc = ntsc;
                         if let Some(audio) = &state.audio {
@@ -139,9 +143,22 @@ impl LiveVideo {
         }
     }
 
+    pub fn set_playback(&self, settings: Playback) {
+        let mut state = self.state.lock().unwrap();
+        state.playback = settings;
+        if let Some(audio) = &state.audio {
+            audio.set_playback(settings);
+            audio.set_muted(settings.muted || state.status == VideoStatus::Stopping);
+        }
+    }
+
+    pub fn levels(&self) -> [f32; 2] {
+        self.state.lock().unwrap().audio.as_ref().map_or([0.; 2], AudioReceiver::levels)
+    }
+
     pub fn set_muted(&self, muted: bool) {
         let mut state = self.state.lock().unwrap();
-        state.muted = muted;
+        state.playback.muted = muted;
         if let Some(audio) = &state.audio {
             audio.set_muted(muted);
         }
@@ -158,12 +175,12 @@ impl LiveVideo {
         state.replay = replay;
     }
 
-    pub fn start_recording(&self, path: &std::path::Path, size: [usize; 2], lossless: bool) -> Result<super::recording::Recording, String> {
+    pub fn start_recording(&self, path: &std::path::Path, size: [usize; 2], lossless: bool, options: super::recording::Options, picture: super::recording::Picture) -> Result<super::recording::Recording, String> {
         let mut state = self.state.lock().unwrap();
         if state.status != VideoStatus::Waiting || state.audio_status() != AudioStatus::Playing {
             return Err("Waiting for live video and audio".into());
         }
-        let recording = super::recording::Recording::start(path, size, lossless)?;
+        let recording = super::recording::Recording::start(path, size, lossless, options, picture)?;
         let input = Some(recording.input.clone());
         state.receiver.as_ref().unwrap().set_recording(input.clone());
         state.audio.as_ref().unwrap().set_recording(input.clone());
@@ -261,7 +278,8 @@ fn run(
                 receiver.set_replay(state.replay.clone());
                 receiver.set_recording(state.recording.clone());
                 receiver.set_ntsc(state.ntsc);
-                receiver.set_muted(state.muted || state.status == VideoStatus::Stopping);
+                receiver.set_playback(state.playback);
+                receiver.set_muted(state.playback.muted || state.status == VideoStatus::Stopping);
                 state.audio = Some(receiver);
                 None
             }

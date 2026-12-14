@@ -42,7 +42,12 @@ fn sid_controls_follow_acknowledged_launches_on_their_own_connection() {
                 assert_eq!(respond(&server, "200 OK", r#"{"errors":[],"User Interface Settings":{"Interface Type":{"current":"Overlay on HDMI"}}}"#).line, settings);
             }
             assert_eq!(respond(&server, "404 Not Found", r#"{"errors":["Menu screen unavailable."]}"#).line, menu);
-            assert_event(respond(&server, "200 OK", OK), "tap", &[input]);
+            if matches!(input, "plus" | "minus") {
+                assert_event(respond(&server, "200 OK", OK), "press", &[input]);
+                assert_event(respond(&server, "200 OK", OK), "release", &[input]);
+            } else {
+                assert_event(respond(&server, "200 OK", OK), "tap", &[input]);
+            }
         }
         assert_eq!(respond(&server, "500 Internal Server Error", r#"{"errors":["reset failed"]}"#).line, reset);
         assert_eq!(respond(&server, "200 OK", OK).line, reset);
@@ -193,4 +198,121 @@ fn keyboard_recaptures_after_ambiguous_press_by_retrying_only_cleanup() {
     next.shutdown();
     assert_eq!(next.status(), KeyboardStatus::Stopped);
     server.join().unwrap();
+}
+
+#[test]
+fn numbered_subtunes_wrap_and_only_advance_on_success() {
+    let mut bytes = vec![0u8; 124];
+    bytes[..4].copy_from_slice(b"PSID");
+    bytes[15] = 20;
+    bytes[17] = 1;
+    for kind in ["memory", "local", "device"] {
+        let (client, server) = listener();
+        let expected = bytes.clone();
+        let worker = thread::spawn(move || {
+            for (song, fail) in [(0, false), (2, true), (2, false), (1, false), (20, false), (1, false)] {
+                let query = if song == 0 { String::new() } else {
+                    assert_eq!(respond(&server, "404 Not Found", OK).line, "GET /v1/machine:menu_screen HTTP/1.1");
+                    format!("?songnr={song}")
+                };
+                let request = if fail {
+                    respond(&server, "400 Bad Request", r#"{"errors":["Invalid Song Number Requested"]}"#)
+                } else { respond(&server, "200 OK", OK) };
+                if kind == "device" {
+                    let sep = if song == 0 { "?" } else { "&" };
+                    assert_eq!(request.line, format!("PUT /v1/runners:sidplay{query}{sep}file=%2FSD%2FGame.sid HTTP/1.1"));
+                } else {
+                    assert_eq!(request.line, format!("POST /v1/runners:sidplay{query} HTTP/1.1"));
+                    assert_eq!(request.body, expected);
+                }
+            }
+            assert_eq!(respond(&server, "200 OK", OK).line, "PUT /v1/machine:reset HTTP/1.1");
+        });
+        match kind {
+            "memory" => client.perform(MediaAction::PlaySid, &MediaSource::Memory {
+                path: "Game.sid".into(), bytes: bytes.clone().into(),
+            }).unwrap(),
+            "local" => {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("Game.sid");
+                std::fs::write(&path, &bytes).unwrap();
+                client.perform(MediaAction::PlaySid, &MediaSource::Local(path)).unwrap();
+            }
+            _ => client.play_device_sid("/SD/Game.sid", &bytes[..18]).unwrap(),
+        }
+        assert!(client.control_sid(SidControl::Next).is_err());
+        assert_eq!(client.sid_position(), Some((1, 20)));
+        for (action, song) in [(SidControl::Next, 2), (SidControl::Previous, 1), (SidControl::Previous, 20), (SidControl::Next, 1)] {
+            client.control_sid(action).unwrap();
+            assert_eq!(client.sid_position(), Some((song, 20)));
+        }
+        client.control_sid(SidControl::Stop).unwrap();
+        assert_eq!(client.sid_position(), None);
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn single_song_is_explained_instead_of_silently_restarting() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        respond(&server, "200 OK", OK);
+        respond(&server, "404 Not Found", OK);
+    });
+    let mut header = [0; 18];
+    header[..4].copy_from_slice(b"RSID");
+    header[15] = 1;
+    header[17] = 1;
+    client.play_device_sid("/SD/One.sid", &header).unwrap();
+    assert!(client.control_sid(SidControl::Next).unwrap_err().contains("only one"));
+    worker.join().unwrap();
+}
+
+#[test]
+fn matched_sid_sends_both_attachments_for_each_launch_and_subtune() {
+    let mut bytes = vec![0u8; 128];
+    bytes[..4].copy_from_slice(b"PSID");
+    bytes[15] = 3;
+    bytes[17] = 1;
+    bytes[22..30].copy_from_slice(b"MC HVSC!");
+    crate::hvsc::install_fixture(&bytes, vec![142000, 77000, 7000]);
+    for kind in ["local", "device", "memory"] {
+        let (client, server) = listener();
+        let expected = bytes.clone();
+        let worker = thread::spawn(move || {
+            for query in ["", "?songnr=2", "?songnr=1"] {
+                if !query.is_empty() {
+                    assert_eq!(respond(&server, "404 Not Found", OK).line, "GET /v1/machine:menu_screen HTTP/1.1");
+                }
+                let request = respond(&server, "200 OK", OK);
+                assert_eq!(request.line, format!("POST /v1/runners:sidplay{query} HTTP/1.1"));
+                assert_eq!(request.headers["x-password"], "test-password");
+                let boundary = request.headers["content-type"].strip_prefix("multipart/form-data; boundary=").unwrap();
+                let mut body = Vec::new();
+                for (name, ext, data) in [("file", "sid", &expected[..]), ("songlengths", "ssl", &[2, 0x22, 1, 0x17, 0, 7][..])] {
+                    body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"tune.{ext}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+                    body.extend_from_slice(data);
+                    body.extend_from_slice(b"\r\n");
+                }
+                body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                assert_eq!(request.body, body);
+            }
+        });
+        match kind {
+            "device" => client.play_device_sid("/SD/Game.sid", &bytes).unwrap(),
+            "memory" => client.perform(MediaAction::PlaySid, &MediaSource::Memory {
+                path: "game.sid".into(), bytes: bytes.clone().into(),
+            }).unwrap(),
+            _ => {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("game.sid");
+                std::fs::write(&path, &bytes).unwrap();
+                client.perform(MediaAction::PlaySid, &MediaSource::Local(path)).unwrap();
+            }
+        }
+        assert!(client.sid_has_lengths());
+        client.control_sid(SidControl::Next).unwrap();
+        client.control_sid(SidControl::Previous).unwrap();
+        worker.join().unwrap();
+    }
 }

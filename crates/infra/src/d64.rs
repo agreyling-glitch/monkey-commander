@@ -44,6 +44,11 @@ pub struct DirectoryEntry {
 }
 
 impl DirectoryEntry {
+    /// PRGs need a two-byte load address followed by at least one byte.
+    pub fn runnable_prg(&self) -> bool {
+        self.file_type == "PRG" && self.can_extract() && matches!(self.data_size, Some(3..=65538))
+    }
+
     /// REL entries expose their sequential record data. Their random-access
     /// side sectors are a drive index, not part of the payload.
     pub fn can_extract(&self) -> bool {

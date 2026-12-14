@@ -6,13 +6,16 @@ pub(in crate::app) fn button_fill(highlighted: bool) -> Color32 {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneCommand {
+    Eject(Drive),
     DrivePower(Drive, bool),
     Performance(PerformanceChange),
     Remount(Drive, String, MountMode),
     Wake,
     Live,
     FreezeCrt,
+    InteractiveMenu,
     Joystick(&'static str),
+    VideoStandard(&'static str),
     Machine(MachineAction),
     Sid(SidControl),
     Information,
@@ -23,7 +26,8 @@ pub(in crate::app) fn pane_menu(
     pane: usize,
     rect: Rect,
     target: &UltimateTarget,
-) -> Option<PaneCommand> {
+    panel: &Panel,
+) -> Option<Action> {
     let site = &target.site;
     let response = ui
         .interact(
@@ -71,18 +75,37 @@ pub(in crate::app) fn pane_menu(
     let mut selected = None;
     egui::Popup::menu(&response).show(|ui| {
         menu_style(ui, 186.0);
-        selected = command_rows(ui, target, true);
+        menu_scroll(ui, |ui| {
+            // The button belongs to this pane even when the other pane has focus.
+            let images = selected_disk_set(&panel.path, &panel.all, &panel.marked);
+            let label = tr!("Создать набор дисков…", "Create disk set…");
+            let row = menu_item_icon(ui, Some(Glyph::Drive), label, "", images.is_some(), false);
+            row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, images.is_some(), label));
+            if let Some(images) = images {
+                if row.clicked() {
+                    selected = Some(Action::UltimateDiskSet(images));
+                    ui.close();
+                }
+            } else if row.contains_pointer() {
+                row.on_hover_text(tr!("Отметьте не менее двух образов дисков в этой панели.",
+                    "Mark two or more disk images in this pane."));
+            }
+            menu_sep(ui);
+            if let Some(cmd) = command_rows(ui, target, true, true, true) {
+                selected = Some(Action::UltimatePane(site.clone(), cmd));
+            }
+        });
     });
     selected
 }
 
-fn submenu_icon(ui: &Ui, row: Response, icon: Glyph) {
+pub(super) fn submenu_icon(ui: &Ui, row: Response, icon: Glyph) {
     let center = pos2(row.rect.left() + MENU_ICON_X + 8.0, row.rect.center().y);
     icons::glyph(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), icon,
         ui.style().interact(&row).fg_stroke.color);
 }
 
-pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<PaneCommand> {
+pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, show_drives: bool, show_performance: bool) -> Option<PaneCommand> {
     let mut selected = None;
     use MachineAction::*;
     use PaneCommand::*;
@@ -94,6 +117,7 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) ->
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
             Glyph::Game,
         ),
+        (InteractiveMenu, menu_viewer::title(), Glyph::Desktop),
         (Machine(Pause), machine_label(Pause), Glyph::Pause),
         (Machine(Resume), machine_label(Resume), Glyph::Resume),
         (Machine(Reset), machine_label(Reset), Glyph::Refresh),
@@ -109,27 +133,40 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) ->
     ] {
         if cmd == Machine(Pause) {
             ui.add_enabled_ui(ready, |ui| {
-                let row = ui.menu_button(tr!("Производительность", "Performance"), |ui| {
-                    if let Some(cmd) = menu_scroll(ui, |ui| performance::menu(ui, target, ready)) {
-                        selected = Some(cmd);
-                        ui.close_kind(egui::UiKind::Menu);
-                    }
-                }).response;
-                submenu_icon(ui, row, Glyph::Performance);
-                let row = ui.menu_button(tr!("Диски", "Drives"), |ui| {
-                    if let Some(cmd) = menu_scroll(ui, |ui| drives::menu(ui, target, ready)) {
-                        selected = Some(cmd);
-                        ui.close_kind(egui::UiKind::Menu);
-                    }
-                }).response;
-                submenu_icon(ui, row, Glyph::Drive);
+                if show_performance {
+                    let row = ui.menu_button(tr!("Производительность", "Performance"), |ui| {
+                        if let Some(cmd) = menu_scroll(ui, |ui| performance::menu(ui, target, ready)) {
+                            selected = Some(cmd);
+                            ui.close_kind(egui::UiKind::Menu);
+                        }
+                    }).response;
+                    submenu_icon(ui, row, Glyph::Performance);
+                }
+                if show_drives {
+                    let row = ui.menu_button(tr!("Диски", "Drives"), |ui| {
+                        if let Some(cmd) = menu_scroll(ui, |ui| drives::menu(ui, target, ready)) {
+                            selected = Some(cmd);
+                            ui.close_kind(egui::UiKind::Menu);
+                        }
+                    }).response;
+                    submenu_icon(ui, row, Glyph::Drive);
+                }
                 let row = ui.menu_button(tr!("Порты джойстиков", "Swap joystick ports"), |ui| {
-                    if let Some(mode) = joystick_choices(ui, target) {
+                    if let Some(mode) = mode_choices(ui, target, false) {
                         selected = Some(Joystick(mode));
                         ui.close_kind(egui::UiKind::Menu);
                     }
                 }).response;
                 submenu_icon(ui, row, Glyph::Joystick);
+                ui.add_enabled_ui(!target.client.video_standard_busy(), |ui| {
+                    let row = ui.menu_button(tr!("Видеостандарт", "Video standard"), |ui| {
+                        if let Some(mode) = mode_choices(ui, target, true) {
+                            selected = Some(VideoStandard(mode));
+                            ui.close_kind(egui::UiKind::Menu);
+                        }
+                    }).response;
+                    submenu_icon(ui, row, Glyph::Video);
+                }).response.on_disabled_hover_text(tr!("Остановите запись перед сменой стандарта.", "Stop recording before changing video standard."));
             });
         }
         if matches!(cmd, Machine(Pause | Reset) | Sid(SidControl::Previous) | Information) {
@@ -157,11 +194,11 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool) ->
 }
 
 // Refresh on opening so changes made on the Ultimate are reflected here.
-fn joystick_choices(ui: &mut Ui, target: &UltimateTarget) -> Option<&'static str> {
+fn mode_choices(ui: &mut Ui, target: &UltimateTarget, video: bool) -> Option<&'static str> {
     menu_style(ui, 186.0);
     ui.set_width(186.0);
-    type Mode = std::sync::Arc<std::sync::OnceLock<Result<monkey_commander_infra::ultimate::JoystickSetting, String>>>;
-    let id = ui.make_persistent_id(("joystick-mode", &target.site, target.http_port));
+    type Mode = std::sync::Arc<std::sync::OnceLock<Result<monkey_commander_infra::ultimate::ChoiceSetting, String>>>;
+    let id = ui.make_persistent_id(("ultimate-mode", video, &target.site, target.http_port));
     let frame = ui.ctx().cumulative_frame_nr();
     let previous = ui.data(|d| d.get_temp::<(u64, Mode)>(id));
     let mode = match previous {
@@ -171,8 +208,8 @@ fn joystick_choices(ui: &mut Ui, target: &UltimateTarget) -> Option<&'static str
             let result = mode.clone();
             let client = target.client.clone();
             let ctx = ui.ctx().clone();
-            if let Err(error) = std::thread::Builder::new().name("ultimate-joystick-mode".into()).spawn(move || {
-                let _ = result.set(client.joystick_mode());
+            if let Err(error) = std::thread::Builder::new().name("ultimate-mode".into()).spawn(move || {
+                let _ = result.set(if video { client.video_standard() } else { client.joystick_mode() });
                 ctx.request_repaint();
             }) {
                 let _ = mode.set(Err(error.to_string()));
@@ -185,11 +222,17 @@ fn joystick_choices(ui: &mut Ui, target: &UltimateTarget) -> Option<&'static str
         None => { ui.spinner(); }
         Some(Err(error)) => { ui.weak(tr!("Недоступно", "Unavailable")).on_hover_text(error); }
         Some(Ok(setting)) => {
-            if !UltimateClient::JOYSTICK_MODES.contains(&setting.current.as_str()) { ui.label(&setting.current); }
-            for label in UltimateClient::JOYSTICK_MODES {
+            let (labels, icon): (&[&str], _) = if video {
+                ui.weak(tr!("Меняет частоту C64. Игра может прерваться.", "Changes C64 timing and may interrupt a running game."));
+                (&UltimateClient::VIDEO_STANDARDS, Glyph::Video)
+            } else {
+                (&UltimateClient::JOYSTICK_MODES, Glyph::Game)
+            };
+            if !labels.contains(&setting.current.as_str()) { ui.label(&setting.current); }
+            for &label in labels {
                 let supported = setting.values.iter().any(|v| v == label);
                 let current = setting.current == label;
-                if live_option(ui, Glyph::Game, label, current, supported, "").clicked() && supported && !current {
+                if live_option(ui, icon, label, current, supported, "").clicked() && supported && !current {
                     ui.data_mut(|d| d.remove::<(u64, Mode)>(id));
                     return Some(label);
                 }
@@ -214,6 +257,10 @@ impl MonkeyCommanderApp {
         else {
             return;
         };
+        if cmd == PaneCommand::InteractiveMenu {
+            self.open_menu_viewer(ctx, target);
+            return;
+        }
         let dialog = UltimateDialog::new(None, vec![target]);
         if cmd == PaneCommand::Information {
             self.show_ultimate_status(dialog);
@@ -250,8 +297,9 @@ impl MonkeyCommanderApp {
                         );
                         return;
                     }
-                    d.open_live(ctx, 0, self.settings.live_picture);
+                    d.open_live(ctx, 0, self.settings.live_picture, self.settings.live_audio);
                 }
+                PaneCommand::InteractiveMenu => unreachable!(),
                 PaneCommand::Machine(action) => {
                     d.command_only = !d.has_live_screen();
                     if !needs_confirmation(action) {
@@ -263,6 +311,10 @@ impl MonkeyCommanderApp {
                         d.release_keyboard();
                         ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
                     }
+                }
+                PaneCommand::Eject(drive) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::Eject(drive));
                 }
                 PaneCommand::DrivePower(drive, enabled) => {
                     d.command_only = !d.has_live_screen();
@@ -279,6 +331,10 @@ impl MonkeyCommanderApp {
                 PaneCommand::Wake => {
                     d.command_only = !d.has_live_screen();
                     d.start(ctx, Request::Wake);
+                }
+                PaneCommand::VideoStandard(mode) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::SetVideoStandard(mode));
                 }
                 PaneCommand::Joystick(mode) => {
                     d.command_only = !d.has_live_screen();

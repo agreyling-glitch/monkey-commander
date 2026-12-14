@@ -40,14 +40,8 @@ impl Drop for ReplayCapture {
 }
 
 impl LiveScreen {
-    pub(super) fn enable_replay(&mut self, prefs: &mut config::LiveCapture) {
-        if prefs.folder.is_none() {
-            self.release_keyboard();
-            Self::toggle_capture_folder(prefs);
-        }
-        if prefs.folder.is_some()
-            && let Ok(session) = &self.session
-        {
+    pub(super) fn enable_replay(&mut self) {
+        if let Ok(session) = &self.session {
             let buffer = Replay::default();
             session.set_replay(Some(buffer.clone()));
             self.replay.buffer = Some(buffer);

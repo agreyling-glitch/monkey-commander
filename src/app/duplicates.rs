@@ -42,6 +42,7 @@ struct Worker {
 pub(super) struct DuplicateDialog {
     root: PathBuf,
     root_text: String,
+    picker: Option<FolderPicker>,
     archive_name: String,
     photos: bool,
     videos: bool,
@@ -64,6 +65,7 @@ impl DuplicateDialog {
     pub(super) fn new(root: PathBuf, archive_name: String) -> Box<Self> {
         Box::new(Self {
             root_text: root.display().to_string(),
+            picker: None,
             root,
             archive_name,
             photos: true,
@@ -218,8 +220,22 @@ impl DuplicateDialog {
         false
     }
 
+    fn poll_folder(&mut self) {
+        let Some(result) = self.picker.as_ref().and_then(FolderPicker::poll) else { return };
+        self.picker = None;
+        match result {
+            Ok(Some(path)) if path != self.root => {
+                self.root_text = path.display().to_string();
+                self.root = path;
+                self.clear_results();
+            }
+            Ok(_) => {}
+            Err(error) => self.status = error,
+        }
+    }
+
     fn setup(&mut self, ui: &mut Ui, hwnd: isize) {
-        let idle = self.worker.is_none();
+        let idle = self.worker.is_none() && self.picker.is_none();
         ui.add_enabled_ui(idle, |ui| {
             ui.horizontal(|ui| {
                 ui.label(tr!("Папка", "Folder"));
@@ -235,17 +251,21 @@ impl DuplicateDialog {
                     self.root = PathBuf::from(self.root_text.trim());
                     self.clear_results();
                 }
-                if ui.button(tr!("Обзор…", "Browse…")).clicked()
-                    && let Some(path) = monkey_commander_infra::pick::folder(hwnd, &self.root, tr!("Выберите папку для поиска", "Choose a folder to scan"))
-                {
-                    self.root_text = path.display().to_string();
-                    self.root = path;
-                    self.clear_results();
+                if ui.button(tr!("Обзор…", "Browse…")).clicked() {
+                    self.picker = Some(FolderPicker::open(ui.ctx(), hwnd, &self.root,
+                        tr!("Выберите папку для поиска", "Choose a folder to scan")));
                 }
             });
         });
+        if self.picker.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(tr!("Выбор папки…", "Choosing folder…"));
+                if ui.button(tr!("Отмена", "Cancel")).clicked() { self.picker = None; }
+            });
+        }
         ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(idle, |ui| {
+            ui.add_enabled_ui(idle && self.picker.is_none(), |ui| {
                 let photos = ui.checkbox(&mut self.photos, tr!("Фото", "Photos")).changed();
                 let videos = ui.checkbox(&mut self.videos, tr!("Видео", "Videos")).changed();
                 if photos || videos {
@@ -436,7 +456,7 @@ impl DuplicateDialog {
                                 );
                             });
                         }
-                        ui.horizontal_wrapped(|ui| self.action_buttons(ui));
+                        ui.add_enabled_ui(self.picker.is_none(), |ui| ui.horizontal_wrapped(|ui| self.action_buttons(ui)));
                     });
                 let body_height = ui.available_height();
                 egui::ScrollArea::vertical()
@@ -454,7 +474,7 @@ impl DuplicateDialog {
                         if !self.groups.is_empty() {
                             ui.separator();
                             let available = body_height - (ui.cursor().top() - top) - ui.spacing().interact_size.y;
-                            self.results(ui, available.max(190.0));
+                            ui.add_enabled_ui(self.picker.is_none(), |ui| self.results(ui, available.max(190.0)));
                         }
                     });
             });
@@ -576,6 +596,7 @@ impl MonkeyCommanderApp {
         esc: bool,
         x_close: bool,
     ) -> bool {
+        d.poll_folder();
         if d.poll() {
             self.reload_all();
         }
@@ -635,6 +656,25 @@ impl MonkeyCommanderApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_picker_keeps_scan_on_cancel_and_clears_it_on_folder_change() {
+        let mut d = DuplicateDialog::new(r"D:\Photos".into(), "Duplicates".into());
+        d.issues.push("old result".into());
+        d.picker = Some(FolderPicker::completed(Ok(None)));
+        d.poll_folder();
+        assert_eq!(d.root_text, r"D:\Photos");
+        assert_eq!(d.issues.len(), 1);
+        d.picker = Some(FolderPicker::completed(Err("Unavailable".into())));
+        d.poll_folder();
+        assert_eq!(d.status, "Unavailable");
+        assert_eq!(d.issues.len(), 1);
+        d.picker = Some(FolderPicker::completed(Ok(Some(r"D:\Pictures".into()))));
+        d.poll_folder();
+        assert!(d.picker.is_none() && d.issues.is_empty());
+        assert_eq!(d.root_text, r"D:\Pictures");
+        assert_eq!(d.root, Path::new(r"D:\Pictures"));
+    }
 
     #[test]
     fn duplicate_results_resize_and_footer_stays_visible_while_scrolling() {

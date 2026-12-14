@@ -11,7 +11,7 @@ impl UltimateDialog {
         embedded_close: bool,
         prefs: &mut config::LiveCapture,
         ports: &mut [config::JoystickSource; 2],
-    ) -> Option<config::LivePicture> {
+    ) -> Option<(config::LivePicture, config::Playback)> {
         let mut screen = self.live_screen.take()?;
         screen.keyboard().restore_ports(*ports);
         let title = format!(
@@ -53,14 +53,14 @@ impl UltimateDialog {
                 self.live_information = !dismiss;
                 return true;
             }
-            if toggle_fullscreen && !close {
+            if toggle_fullscreen && !close && !screen.sound_open() {
                 screen.toggle_fullscreen(&ctx);
             }
             let menu_open = egui::Popup::is_any_open(&ctx);
             if (escape || keyboard_escape) && menu_open {
                 egui::Popup::close_all(&ctx);
             }
-            let close = close || (escape && !menu_open);
+            let close = close || (escape && !menu_open && !screen.sound_open());
             let powering_off = self
                 .pending
                 .as_ref()
@@ -70,10 +70,12 @@ impl UltimateDialog {
             match chosen {
                 Some(PaneCommand::Machine(action)) if !needs_confirmation(action) => request = Some(Request::Machine(action)),
                 Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
+                Some(PaneCommand::Eject(drive)) => request = Some(Request::Eject(drive)),
                 Some(PaneCommand::DrivePower(drive, enabled)) => request = Some(Request::DrivePower(drive, enabled)),
                 Some(PaneCommand::Performance(change)) => request = Some(Request::Performance(change)),
                 Some(PaneCommand::Remount(drive, image, mode)) => request = Some(Request::Remount(drive, image, mode)),
                 Some(PaneCommand::Wake) => request = Some(Request::Wake),
+                Some(PaneCommand::VideoStandard(mode)) => request = Some(Request::SetVideoStandard(mode)),
                 Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),
                 Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
                 Some(PaneCommand::FreezeCrt) => {
@@ -83,6 +85,10 @@ impl UltimateDialog {
                     #[cfg(not(windows))]
                     let owner = 0;
                     request = monkey_commander_infra::pick::freeze_crt_save(owner).map(Request::FreezeCrt);
+                }
+                Some(PaneCommand::InteractiveMenu) => {
+                    screen.release_keyboard();
+                    self.menu_requested = Some(screen.control_target.clone());
                 }
                 Some(PaneCommand::Information) => {
                     screen.release_keyboard();
@@ -96,7 +102,7 @@ impl UltimateDialog {
                 screen.release_keyboard();
             }
             if !ui.input(|i| i.pointer.primary_down()) || close {
-                save_picture = Some(screen.picture);
+                save_picture = Some((screen.picture, screen.playback()));
             }
             keep
         };

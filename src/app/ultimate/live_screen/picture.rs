@@ -10,7 +10,8 @@ fn cache_id() -> Id {
     Id::unique("ultimate-picture-shader")
 }
 
-pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) {
+pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) -> bool {
+    let mut import = false;
     menu_title(ui, tr!("Рамка монитора", "Monitor frame"));
     for (style, icon, label) in [
         (true, Glyph::Desktop, tr!("Киберпанк", "Cyberpunk")),
@@ -21,6 +22,30 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) {
         }
     }
     menu_sep(ui);
+    let row = ui.menu_button(tr!("Цветовая палитра", "Colour palette"), |ui| {
+        use config::palette::ColourPalette::*;
+        menu_style(ui, 224.);
+        for (palette, label) in [
+            (Default, tr!("По умолчанию", "Default")),
+            (Pepto, "Pepto"),
+            (Colodore, "Colodore"),
+            (Vice, "VICE"),
+            (Grayscale, tr!("Оттенки серого", "Grayscale")),
+            (Custom, tr!("Своя палитра", "Custom")),
+        ] {
+            if palette == Custom && settings.custom_palette.is_none() { continue; }
+            if live_option(ui, Glyph::Image, label, settings.palette == palette, true, "").clicked() {
+                settings.palette = palette;
+                ui.close();
+            }
+        }
+        menu_sep(ui);
+        if menu_item_icon(ui, Some(Glyph::Folder), tr!("Загрузить палитру…", "Load custom palette…"), "", true, false).clicked() {
+            import = true;
+            ui.close_kind(egui::UiKind::Menu);
+        }
+    }).response;
+    super::super::pane_menu::submenu_icon(ui, row, Glyph::Image);
     for (setting, icon, label) in [
         (&mut settings.hide_border, Glyph::Crop, tr!("Скрыть бордюр C64", "Hide C64 border")),
         (&mut settings.sharp_bilinear, Glyph::SharpPixels, tr!("Чёткая билинейная фильтрация", "Sharp bilinear")),
@@ -41,6 +66,7 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) {
         style.spacing.slider_width = 94.0;
         style.spacing.button_padding = vec2(3.0, 2.0);
         let adjustments = [
+            (&mut settings.scanlines, 0, 100, Glyph::Scanlines, tr!("Строки растра", "Scanlines")),
             (&mut settings.brightness, -100, 100, Glyph::Brightness, tr!("Яркость", "Brightness")),
             (&mut settings.contrast, 0, 200, Glyph::Contrast, tr!("Контрастность", "Contrast")),
             (&mut settings.saturation, 0, 200, Glyph::Saturation, tr!("Насыщенность", "Saturation")),
@@ -68,7 +94,7 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) {
     if menu_item_icon(ui, Some(Glyph::Refresh), tr!("Сбросить настройки изображения", "Reset picture"), "", true, false)
         .clicked()
     {
-        *settings = LivePicture::default();
+        *settings = LivePicture { custom_palette: settings.custom_palette, ..LivePicture::default() };
     }
     if settings.uses_shader()
         && let Some(cache) = ui.ctx().data(|d| d.get_temp::<ShaderCache>(cache_id()))
@@ -82,6 +108,7 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) {
             ),
         );
     }
+    import
 }
 
 pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: Rect, settings: LivePicture) {
@@ -209,6 +236,7 @@ struct PictureShader {
     adjustments: Option<glow::UniformLocation>,
     sharp: Option<glow::UniformLocation>,
     crt: Option<glow::UniformLocation>,
+    scanlines: Option<glow::UniformLocation>,
 }
 
 impl PictureShader {
@@ -297,6 +325,7 @@ void main() {
                 adjustments: uniform("adjustments"),
                 sharp: uniform("sharp_bilinear"),
                 crt: uniform("crt"),
+                scanlines: uniform("scanlines"),
             })
         }
     }
@@ -327,6 +356,7 @@ void main() {
             gl.uniform_2_f32(self.output_size.as_ref(), output.x, output.y);
             gl.uniform_1_i32(self.sharp.as_ref(), settings.sharp_bilinear.into());
             gl.uniform_1_i32(self.crt.as_ref(), settings.crt.into());
+            gl.uniform_1_f32(self.scanlines.as_ref(), settings.scanlines as f32 / 100.0);
             gl.uniform_3_f32(
                 self.adjustments.as_ref(),
                 settings.brightness as f32 / 100.0,

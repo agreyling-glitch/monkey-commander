@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.11.0] — 2026-12-14
+
+### Added
+
+- **Interactive Ultimate Menu** opens from the FTP pane or Live screen on Ultimate firmware 3.15+. View the firmware menu in a resizable Classic or Modern window, navigate with keyboard or mouse, search visible rows, copy text and optionally bring the viewer forward when the menu opens.
+- Click **Ultimate disconnected** in Assembly64 to connect to an Ultimate and resume the current search or release.
+- On the virtual C64 keyboard, left and right Shift preview and type the corresponding PETSCII graphics. **C=** selects Commodore for the next key. Physical Alt still works.
+- **Mount & Run** in Assembly64 and F3 D64 previews starts the first readable PRG or a selected directory entry on an Ultimate. The disk stays mounted read-only for subsequent loads.
+- **HVSC song lengths** appear in F3 and Assembly64 SID previews. Matched files from the PC, Assembly64 and Ultimate FTP include per-subtune timing data during playback and song changes. The database is cached locally and refreshed with **Tools → Update HVSC song lengths**.
+- **Tools → Assembly64…** searches the online catalogue by title or AQL, with source and type filters, paging and saved favourites. Preview release files, download to a folder or send programs, cartridges, music and read-only disk images directly to a connected Ultimate.
+- **Live screen → Capture → Recording settings** remembers independent video and audio sources, Native through 4K resolution and optional original stereo WAV. **As displayed** follows palette, border and picture adjustments. **As heard** follows PC playback settings, including mute. Native video and original stereo remain the defaults.
+- HD and 4K recordings preserve PAL or NTSC proportions and show encoding progress after capture stops. Both C64 menus disable video standard switching while recording.
+- **Live screen → Audio** remembers PC volume, balance, mute, mono playback and left/right swap. These local controls leave original stereo recordings and replays unchanged.
+- **Audio → Audio mixer** adds stereo meters, per-source volume, mute and panning, plus six mixer presets.
+- **Audio** adds UltiSID filter curves, resonance, combined waveforms and digital sample levels, SID addressing, automatic SID configuration and read-only socket information. Hardware changes are checked against the device. A separate confirmation saves the entire Ultimate configuration to flash.
+- **Live screen → Picture → Colour palette** offers Default, Pepto, Colodore, VICE, Grayscale and custom 16-colour VICE `.vpl` files. The viewer remembers the imported colours and uses them for screenshots.
+- **Picture → Scanlines** adjusts scanline intensity independently of the CRT shader. Existing CRT settings retain their 23% intensity.
+- **C64 → Video standard** shows the Ultimate’s current system mode and switches between supported PAL and NTSC modes without saving to flash.
+
+### Fixed
+
+- Assembly64 now shows a connection reminder when hovering over disabled Run, Play, Mount and Mount & Run controls.
+- The Interactive Ultimate Menu now tracks the foreground submenu and individual confirmation buttons. Mouse clicks outside a popup no longer target the background selection. Double-click activation checks the selected item and popup text.
+- Connecting through Assembly64 now opens the Ultimate FTP tab in the active pane so the main window shows the C64 controls and can disconnect from the device. Existing tabs stay open.
+- Fixed filename and protection mode tracking for hexadecimal Ultimate upload IDs such as `temp001B`.
+- **Drives** and the Ultimate dialog show the original filename for uploads matched to temporary firmware names in the current session. **Eject** uses the theme accent colour.
+- The Live screen and FTP pane **Drives** menus now show **Eject** beside each mounted drive, including Assembly64 uploads without a full image path.
+
+- **Previous subtune** and **Next subtune** now request the song number directly from the Ultimate for SID files with a readable header. The player reports the accepted selection, wraps at either end and explains when a file has just one tune.
+
+### Changed
+
+- Moved **Create disk set…** from Tools to the connected FTP pane’s purple **C64** dropdown and removed the duplicate **C64 Ultimate…** entry from Tools. File-specific right-click actions remain available.
+- The website tour now previews Assembly64 and the Interactive Ultimate Menu, with a Classic and Modern appearance switch and quick-start guides for disk launches, SID playback and recording.
+- **Live screen** and **Find duplicate media** now use the modern Windows Explorer folder picker used by Assembly64. Selecting a screenshot, recording, replay or scan folder opens in the background and can be cancelled without changing the destination.
+
+- **Assembly64** now has a responsive search toolbar, named searches, rating and date filters, a release table and a separate file view with per-file controls, a runnable filter and an image or text preview pane.
+- **Assembly64 → Download folder** opens the modern Windows folder picker in the background so the browser keeps responding while Windows loads folders. F5 uses the same picker when no destination is set.
+- **Live screen** now keeps **Mute** and **Restart audio** exclusively under **Audio**. Removed both duplicate entries from **Stream**.
+
 ## [0.10.1] — 2026-12-14
 
 ### Changed

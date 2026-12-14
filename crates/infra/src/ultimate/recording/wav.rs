@@ -81,7 +81,6 @@ fn header(bytes: u64, rate: u32) -> [u8; 80] {
 mod tests {
     use super::header;
     use crate::ultimate::recording::Recording;
-    use crate::ultimate::video::VideoFrame;
 
     #[test]
     fn long_recordings_use_rf64_sample_counts() {
@@ -103,15 +102,11 @@ mod tests {
             } else {
                 "capture.mkv"
             });
-            let recording = Recording::start(&path, [384, height], true).unwrap();
+            let recording = Recording::start(&path, [384, height], true, Default::default(), Default::default()).unwrap();
             let samples = std::array::from_fn(|i| [i16::MIN + i as i16, i16::MAX - i as i16]);
-            recording.input.video(&VideoFrame {
-                width: 384,
-                height,
-                rgb: vec![32; 384 * height * 3],
-            });
+            recording.input.video(&vec![0x22; 384 * height / 2]);
             for _ in 0..8 {
-                recording.input.audio(&samples);
+                recording.input.audio(&samples, Default::default());
             }
             recording.finish().unwrap();
             let wav = std::fs::read(path.with_extension("wav")).unwrap();

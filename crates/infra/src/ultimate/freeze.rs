@@ -283,7 +283,7 @@ impl UltimateClient {
         let wizball = heartbeat == 0xb1d0;
         let original = if wizball {
             let mode: serde_json::Value =
-                self.get("configs/U64%20Specific%20Settings/System%20Mode")?;
+                self.get(Self::SYSTEM_MODE)?;
             if mode
                 .pointer("/U64 Specific Settings/System Mode/current")
                 .and_then(|v| v.as_str())

@@ -1,4 +1,15 @@
-use super::video::VideoFrame;
+use super::audio::Playback;
+mod render;
+mod spool;
+pub use render::{Picture, Resolution, pixel_aspect, visible_area};
+use render::Format;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub resolution: Resolution,
+    pub displayed: bool,
+    pub heard: bool,
+}
 #[cfg(not(windows))]
 use image::codecs::jpeg::JpegEncoder;
 #[cfg(not(windows))]
@@ -15,18 +26,22 @@ mod wav;
 pub use replay::{Replay, ReplayClip};
 
 enum Packet {
-    Video(VideoFrame),
-    Audio([[i16; 2]; 192]),
+    Video(Vec<u8>, Picture),
+    Audio([[i16; 2]; 192], Playback),
 }
 
 type Sender = mpsc::SyncSender<(Instant, Packet)>;
 
 #[derive(Clone)]
-pub(super) struct Input(Arc<Mutex<Option<Sender>>>);
+pub(super) struct Input {
+    sender: Arc<Mutex<Option<Sender>>>,
+    picture: Arc<Mutex<Picture>>,
+    options: Options,
+}
 
 impl Input {
     fn send(&self, packet: impl FnOnce() -> Packet) {
-        let mut input = self.0.lock().unwrap();
+        let mut input = self.sender.lock().unwrap();
         if let Some(tx) = input.as_ref()
             && tx.try_send((Instant::now(), packet())).is_err()
         {
@@ -35,26 +50,35 @@ impl Input {
         }
     }
 
-    pub(super) fn video(&self, frame: &VideoFrame) {
-        self.send(|| Packet::Video(frame.clone()));
+    pub(super) fn video(&self, packed: &[u8]) {
+        self.send(|| Packet::Video(packed.to_vec(), *self.picture.lock().unwrap()));
     }
 
-    pub(super) fn audio(&self, samples: &[[i16; 2]; 192]) {
-        self.send(|| Packet::Audio(*samples));
+    pub(super) fn audio(&self, samples: &[[i16; 2]; 192], playback: Playback) {
+        self.send(|| Packet::Audio(*samples, if self.options.heard { playback } else { Playback::default() }));
     }
 }
 
 pub struct Recording {
     pub(super) input: Input,
+    stopped: bool,
+    progress: Option<Arc<std::sync::atomic::AtomicU8>>,
     worker: Option<JoinHandle<Result<(), String>>>,
 }
 
 impl Recording {
-    pub(super) fn start(path: &Path, size: [usize; 2], lossless: bool) -> Result<Self, String> {
-        Self::start_at(path, size, Instant::now(), lossless)
+    pub(super) fn start(path: &Path, size: [usize; 2], lossless: bool, options: Options, picture: Picture) -> Result<Self, String> {
+        Self::start_at(path, size, Instant::now(), lossless, options, picture)
     }
 
-    fn start_at(path: &Path, size: [usize; 2], start: Instant, lossless: bool) -> Result<Self, String> {
+    fn start_at(path: &Path, size: [usize; 2], start: Instant, lossless: bool, options: Options, picture: Picture) -> Result<Self, String> {
+        let picture = if options.displayed { picture } else { Picture::default() };
+        let format = Format::new(size, options.resolution, picture.hide_border);
+        let spool = if format.scaled {
+            let file = tempfile::tempfile_in(path.parent().ok_or("Missing recording folder")?).map_err(|e| e.to_string())?;
+            Some(spool::Buffer { file, progress: Default::default() })
+        } else { None };
+        let progress = spool.as_ref().map(|buffer| buffer.progress.clone());
         let rate = if size[1] == 240 {
             super::playback::NTSC_RATE
         } else {
@@ -73,34 +97,35 @@ impl Recording {
             .spawn(move || {
                 #[cfg(windows)]
                 {
-                    mp4::record(&path, size, rate, start, rx, ready, &mut wav)?;
+                    mp4::record(&path, format, rate, start, rx, ready, &mut wav, spool)?;
                 }
                 #[cfg(not(windows))]
                 {
                     let mut out = BufWriter::new(file);
-                    header(&mut out, size, rate).map_err(|e| e.to_string())?;
+                    header(&mut out, format.output, rate).map_err(|e| e.to_string())?;
                     let mut payload = Vec::new();
                     let mut audio_end = Duration::ZERO;
-                    for (time, packet) in rx {
+                    let mut pixels = Vec::new();
+                    for item in spool::packets(rx, spool, start, format.native)? {
+                        let (time, packet) = item?;
                         let elapsed = time.duration_since(start);
                         payload.clear();
                         let (track, timestamp) = match packet {
-                            Packet::Video(frame) => {
-                                if [frame.width, frame.height] != size {
-                                    return Err("Video standard changed during recording".into());
-                                }
+                            Packet::Video(frame, picture) => {
+                                render::render::<false>(format, &frame, picture, &mut pixels)?;
                                 JpegEncoder::new_with_quality(&mut payload, 90)
                                     .encode(
-                                        &frame.rgb,
-                                        frame.width as u32,
-                                        frame.height as u32,
+                                        &pixels,
+                                        format.output[0] as u32,
+                                        format.output[1] as u32,
                                         image::ExtendedColorType::Rgb8,
                                     )
                                     .map_err(|e| e.to_string())?;
                                 (1, elapsed)
                             }
-                            Packet::Audio(samples) => {
+                            Packet::Audio(mut samples, playback) => {
                                 if let Some(wav) = &mut wav { wav.push(&samples).map_err(|e| e.to_string())?; }
+                                playback.process(&mut samples);
                                 let duration =
                                     Duration::from_secs_f64(samples.len() as f64 / f64::from(rate));
                                 let arrival = elapsed.saturating_sub(duration);
@@ -131,18 +156,37 @@ impl Recording {
             .recv()
             .map_err(|_| "Recording worker stopped during setup")??;
         Ok(Self {
-            input: Input(Arc::new(Mutex::new(Some(tx)))),
+            stopped: false,
+            progress,
+            input: Input { sender: Arc::new(Mutex::new(Some(tx))), picture: Arc::new(Mutex::new(picture)), options },
             worker: Some(worker),
         })
     }
 
+    pub fn set_picture(&self, picture: Picture) {
+        if self.input.options.displayed { *self.input.picture.lock().unwrap() = picture; }
+    }
+
     pub fn ended(&self) -> bool {
         self.worker.as_ref().is_none_or(JoinHandle::is_finished)
-            || self.input.0.lock().unwrap().is_none()
+            || self.input.sender.lock().unwrap().is_none()
+    }
+
+    pub fn stop(&mut self) {
+        if self.input.sender.lock().unwrap().take().is_some() { self.stopped = true; }
+    }
+
+    pub fn progress(&self) -> Option<u8> {
+        self.progress.as_ref().map(|p| p.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    pub fn finalized(&self) -> bool {
+        self.worker.as_ref().is_none_or(JoinHandle::is_finished)
     }
 
     pub fn finish(mut self) -> Result<(), String> {
-        let overflow = self.input.0.lock().unwrap().take().is_none();
+        self.stop();
+        let overflow = !self.stopped;
         self.worker
             .take()
             .unwrap()
@@ -158,7 +202,7 @@ impl Recording {
 
 impl Drop for Recording {
     fn drop(&mut self) {
-        self.input.0.lock().unwrap().take();
+        self.input.sender.lock().unwrap().take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -245,4 +289,61 @@ fn block(out: &mut impl Write, track: u8, time: u64, data: &[u8]) -> io::Result<
     packet.extend_from_slice(data);
     element(&mut cluster, 0xa3, &packet)?;
     element(out, 0x1f43b675, &cluster)
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn audio_source_is_independent_of_video_and_preserves_raw_samples() {
+        for heard in [true, false] {
+            let (tx, rx) = mpsc::sync_channel(1);
+            let input = Input {
+                sender: Arc::new(Mutex::new(Some(tx))),
+                picture: Default::default(),
+                options: Options { heard, displayed: !heard, ..Default::default() },
+            };
+            let mut playback = Playback { swap: true, volume: 50, balance: -100, ..Default::default() };
+            for muted in [true,false] {
+                playback.muted = muted;
+                input.audio(&[[100,200];192],playback);
+                let (_,Packet::Audio(mut samples, settings)) = rx.recv().unwrap() else {panic!()};
+                assert_eq!(samples[0], [100,200]);
+                settings.process(&mut samples);
+                let expected = if !heard { [100,200] } else if muted { [0,0] } else { [100,0] };
+                assert_eq!(samples[0],expected);
+            }
+        }
+    }
+
+    #[test]
+    fn encode_each_scaled_resolution_with_original_wav() {
+        for resolution in Resolution::ALL {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(if cfg!(windows) { "movie.mp4" } else { "movie.mkv" });
+            let options = Options { resolution, displayed: true, heard: true };
+            let picture = Picture { hide_border: true, scanlines: 40, crt: true, sharp: true, ..Default::default() };
+            let mut rec = Recording::start(&path, [384,240], true, options, picture)
+                .unwrap_or_else(|e| panic!("{resolution:?}: {e}"));
+            rec.input.video(&vec![0x62; 384*240/2]);
+            for _ in 0..8 {
+                rec.input.audio(&[[1234,-4567];192], Playback { muted:true, ..Default::default() });
+            }
+            rec.stop();
+            rec.finish().unwrap_or_else(|e| panic!("{resolution:?}: {e}"));
+            assert!(path.metadata().unwrap().len() > 1000);
+            #[cfg(windows)]
+            {
+                let mp4 = std::fs::read(&path).unwrap();
+                let [w,h] = resolution.size().unwrap_or([320,200]);
+                assert!(mp4.windows(32).any(|entry| &entry[..4] == b"avc1"
+                    && entry[28..30] == (w as u16).to_be_bytes()
+                    && entry[30..32] == (h as u16).to_be_bytes()), "{resolution:?}");
+            }
+            let wav = std::fs::read(path.with_extension("wav")).unwrap();
+            assert_eq!(&wav[80..82], &1234i16.to_le_bytes());
+            assert_eq!(&wav[82..84], &(-4567i16).to_le_bytes());
+        }
+    }
 }

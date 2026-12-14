@@ -162,6 +162,12 @@ pub(super) fn show(ui: &Ui, rect: Rect, capture: Option<&KeyboardCapture>, menu_
                     Sense::click(),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let response = match key {
+                "commodore" => response.on_hover_text(tr!("Commodore (C=) для следующей клавиши", "Commodore (C=) for the next key")),
+                "left_shift" => response.on_hover_text(tr!("Левый символ PETSCII", "Left PETSCII graphic")),
+                "right_shift" => response.on_hover_text(tr!("Правый символ PETSCII", "Right PETSCII graphic")),
+                _ => response,
+            };
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, key));
             let selected = capture.is_some_and(|c| c.mouse_selected(key));
             if response.hovered() || selected || response.has_focus() {

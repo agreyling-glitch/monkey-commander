@@ -7,6 +7,11 @@ pub(in crate::app) fn load(
     path: &Path,
     cancel: &AtomicBool,
 ) -> Result<(Content, String), String> {
+    let (_, directory, info) = read(format, path, cancel)?;
+    Ok((Content::Text(directory_listing(&directory)), info))
+}
+
+fn read(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<(Vec<u8>, Directory, String), String> {
     // FTP servers can omit or round a byte count. One extra byte rules out an
     // oversized image even if its prefix happens to look like a valid disk image.
     let limit = format.max_bytes() + 1;
@@ -38,7 +43,98 @@ pub(in crate::app) fn load(
         directory.tracks,
         format_size(bytes.len() as u64)
     );
-    Ok((Content::Text(directory_listing(&directory)), info))
+    Ok((bytes, directory, info))
+}
+
+/// Retain the exact image used for the directory. Slot numbers only identify
+/// files within that snapshot, particularly on disks with duplicate names.
+pub(in crate::app) struct ProgramDisk {
+    pub(in crate::app) bytes: Arc<[u8]>,
+    directory: Directory,
+    selected: Option<usize>,
+}
+
+impl ProgramDisk {
+    pub(in crate::app) fn parse(bytes: Vec<u8>) -> Result<Self, String> {
+        let directory = DiskFormat::D64.directory(&bytes)?;
+        Ok(Self::new(bytes, directory))
+    }
+
+    fn new(bytes: Vec<u8>, directory: Directory) -> Self {
+        let selected = directory.entries.iter().find(|e| e.runnable_prg()).map(|e| e.slot);
+        Self { bytes: bytes.into(), directory, selected }
+    }
+
+    pub(super) fn load(path: &Path, cancel: &AtomicBool) -> Result<(Self, String), String> {
+        let (bytes, directory, info) = read(DiskFormat::D64, path, cancel)?;
+        Ok((Self::new(bytes, directory), info))
+    }
+
+    pub(in crate::app) fn show(&mut self, ui: &mut Ui, height: f32, connected: bool) -> Option<usize> {
+        let mut run = None;
+        let disk = &self.directory;
+        let start = ui.cursor().top();
+        let tip = if !connected {
+            tr!("Подключите Ultimate", "Connect an Ultimate first")
+        } else {
+            tr!("Подключить диск только для чтения и перезапустить C64 с выбранной программой",
+                "Mount read-only and reset the C64 to run the selected PRG")
+        };
+        ui.horizontal(|ui| {
+            let button = egui::Button::new(tr!("Подключить и запустить", "Mount & Run"));
+            if ui.add_enabled(connected && self.selected.is_some(), button)
+                .on_hover_text(tip)
+                .on_disabled_hover_text(if connected {
+                    tr!("Нет доступных программ", "No readable PRGs")
+                } else {
+                    tr!("Сначала подключитесь к Ultimate 64.", "Connect to your Ultimate 64 first.")
+                })
+                .clicked()
+            {
+                run = self.selected;
+            }
+            let label = format!("{}  {} {}", disk.title, disk.id, disk.dos_type);
+            ui.add(egui::Label::new(RichText::new(&label).font(disk_mono(13.))).truncate()).on_hover_text(label);
+        });
+        let available = (height - (ui.cursor().top() - start)).max(32.);
+        egui::ScrollArea::both().id_salt(("programs", self.bytes.as_ptr() as usize))
+            .min_scrolled_height(0.).max_height(available).auto_shrink([false, false]).show(ui, |ui| {
+                if self.selected.is_none() {
+                    ui.weak(tr!("Нет доступных программ", "No readable PRGs"));
+                }
+                ui.spacing_mut().item_spacing.y = 1.;
+                for entry in &disk.entries {
+                    let slot = entry.slot;
+                    let splat = if entry.splat { "*" } else { " " };
+                    let locked = if entry.locked { "<" } else { "" };
+                    let line = format!("{:>4}  {:<16} {splat}{}{locked}", entry.blocks, entry.name, entry.file_type);
+                    let text = RichText::new(line).font(disk_mono(13.));
+                    if !entry.runnable_prg() {
+                        ui.label(text.color(TEXT_SOFT()));
+                        continue;
+                    }
+                    let id = ui.scope_id().with((self.bytes.as_ptr() as usize, slot));
+                    let response = ui.selectable_label(self.selected == Some(slot), text).on_hover_text(tip);
+                    if response.clicked() || response.secondary_clicked() {
+                        self.selected = Some(slot);
+                    }
+                    if connected && row_double_clicked(&response, id) {
+                        run = Some(slot);
+                    }
+                    response.context_menu(|ui| {
+                        let button = egui::Button::new(tr!("Запустить на Ultimate", "Run on Ultimate"));
+                        if ui.add_enabled(connected, button).on_hover_text(tip).clicked() {
+                            run = Some(slot);
+                            ui.close();
+                        }
+                    });
+                }
+                if let Some(free) = disk.free_blocks {
+                    ui.label(RichText::new(trf!("Свободно блоков: {free}", "{free} BLOCKS FREE.")).font(disk_mono(13.)));
+                }
+            });
+        run
+    }
 }
 
 pub(super) fn load_tapecart(path: &Path) -> std::io::Result<(Content, String)> {
@@ -131,6 +227,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn program_disk_double_click_runs_the_second_entry_only_when_connected() {
+        let mut bytes = vec![0; 683 * 256];
+        let dir = 358 * 256;
+        bytes[dir - 256..dir - 253].copy_from_slice(&[18, 1, 0x41]);
+        bytes[dir + 1] = 255;
+        for (i, name) in [b"BOOT", b"GAME"].into_iter().enumerate() {
+            let s = dir + 32 * i;
+            bytes[s + 2] = 0x82;
+            bytes[s + 3] = 1;
+            bytes[s + 4] = i as u8;
+            bytes[s + 5..s + 21].fill(0xa0);
+            bytes[s + 5..s + 9].copy_from_slice(name);
+            bytes[s + 30] = 1;
+            bytes[i * 256 + 1..i * 256 + 5].copy_from_slice(&[4, 1, 8, 0]);
+        }
+        for connected in [false, true] {
+            let mut disk = ProgramDisk::parse(bytes.clone()).unwrap();
+            let first = disk.directory.entries[0].slot;
+            let second = disk.directory.entries[1].slot;
+            assert_eq!(disk.selected, Some(first));
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, &Default::default());
+            let mut pos = egui::Pos2::ZERO;
+            let mut runs = Vec::new();
+            for frame in 0..5 {
+                let mut input = egui::RawInput {
+                    time: Some(frame as f64 * 0.04),
+                    ..Default::default()
+                };
+                if frame > 0 {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos, button: egui::PointerButton::Primary,
+                        pressed: frame % 2 == 1, modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let mut out = ctx.run_ui(input, |ui| {
+                    begin_row_clicks(&ctx);
+                    runs.extend(disk.show(ui, 350., connected));
+                });
+                out.textures_delta.clear();
+                pos = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.job.text.contains("GAME") => Some(t.visual_bounding_rect().center()),
+                    _ => None,
+                }).unwrap();
+            }
+            assert_eq!(disk.selected, Some(second));
+            assert_eq!(runs, if connected { vec![second] } else { vec![] });
+        }
+    }
+
+    #[test]
     #[ignore = "requires OneLoad64 v5 volume 1"]
     fn f3_oneload_directory() {
         let path = PathBuf::from(std::env::var_os("MONKEY_TCRT_VOL1").unwrap());
@@ -189,7 +337,7 @@ mod tests {
             }
             assert!(viewer.error.is_none(), "{:?}", viewer.error);
             (
-                viewer.text.take().expect("disk directory"),
+                viewer.disk.as_ref().map(|d| directory_listing(&d.directory)).or_else(|| viewer.text.take()).expect("disk directory"),
                 viewer.info.clone(),
             )
         };

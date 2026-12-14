@@ -3,6 +3,7 @@
 //! (clipboard, drag and drop, icons) and engines with their own I/O (ZIP, search).
 
 pub mod archive;
+pub mod assembly64;
 pub mod clipboard;
 #[cfg(windows)]
 pub mod codec_preview;
@@ -14,6 +15,7 @@ pub mod creds;
 pub mod fsops;
 pub mod ftp;
 pub mod heif;
+pub mod hvsc;
 pub mod iconsrc;
 pub mod net;
 pub mod pick;

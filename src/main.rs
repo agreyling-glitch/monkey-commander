@@ -54,6 +54,7 @@ pub fn title() -> &'static str {
 }
 
 fn main() -> eframe::Result<()> {
+    monkey_commander_infra::hvsc::configure();
     #[cfg(windows)]
     if let Some(code) = live_firewall::handle_command() {
         std::process::exit(code);

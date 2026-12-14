@@ -38,7 +38,10 @@ fn video_type(codec: GUID, size: [usize; 2], fps: u32) -> Result<IMFMediaType> {
         t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1 << 32) | 1)?;
         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
         if codec == MFVideoFormat_H264 {
-            t.SetUINT32(&MF_MT_AVG_BITRATE, 4_000_000)?;
+            let bitrate = match size[1] {
+                2160 => 60_000_000, 1440 => 32_000_000, 1080 => 16_000_000, 720 => 9_000_000, _ => 4_000_000,
+            };
+            t.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
         }
         Ok(t)
     }
@@ -107,61 +110,63 @@ fn write(writer: &IMFSinkWriter, track: u32, bytes: &[u8], time: i64, duration: 
 
 pub(super) fn record(
     path: &Path,
-    size: [usize; 2],
+    format: super::Format,
     rate: u32,
     start: Instant,
     rx: mpsc::Receiver<(Instant, Packet)>,
     ready: mpsc::Sender<std::result::Result<(), String>>,
     wav: &mut Option<super::wav::StereoWav>,
+    spool: Option<super::spool::Buffer>,
 ) -> std::result::Result<(), String> {
-    let fps = if size[1] == 240 { 60 } else { 50 };
+    let fps = if format.native[1] == 240 { 60 } else { 50 };
     let setup =
-        Runtime::start().and_then(|runtime| open(path, size, fps).map(|writer| (runtime, writer)));
+        Runtime::start().and_then(|runtime| open(path, format.output, fps).map(|writer| (runtime, writer)));
     let _ = ready.send(setup.as_ref().map(|_| ()).map_err(|e| e.to_string()));
     let (_runtime, (writer, video, audio)) = setup.map_err(|e| e.to_string())?;
-    let mut data = Vec::new();
+    let mut audio_bytes = Vec::new();
+    let mut pixels = Vec::new();
+    let mut previous = None;
     let mut phase = 0;
     let mut audio_end = 0;
     const SECOND: i64 = 10_000_000;
     let result = (|| {
-        for (time, packet) in rx {
+        for item in super::spool::packets(rx, spool, start, format.native)? {
+            let (time, packet) = item?;
             let elapsed = (time.duration_since(start).as_nanos() / 100) as i64;
-            data.clear();
-            let (track, time, duration) = match packet {
-                Packet::Video(frame) => {
-                    if [frame.width, frame.height] != size {
-                        return Err("Video standard changed during recording".to_owned());
+            let (track, time, duration, data) = match packet {
+                Packet::Video(frame, picture) => {
+                    // A stationary VIC picture can span hundreds of identical video frames.
+                    let current = (frame, picture);
+                    if previous.as_ref() != Some(&current) {
+                        super::render::render::<true>(format, &current.0, picture, &mut pixels)?;
+                        previous = Some(current);
                     }
-                    // Media Foundation RGB32 uses bottom-up BGRX scanlines.
-                    for row in frame.rgb.chunks_exact(frame.width * 3).rev() {
-                        for rgb in row.chunks_exact(3) {
-                            data.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0]);
-                        }
-                    }
-                    (video, elapsed, SECOND / i64::from(fps))
+                    (video, elapsed, SECOND / i64::from(fps), &pixels)
                 }
-                Packet::Audio(samples) => {
+                Packet::Audio(mut samples, playback) => {
                     if let Some(wav) = wav { wav.push(&samples).map_err(|e| e.to_string())?; }
+                    playback.process(&mut samples);
+                    audio_bytes.clear();
                     // Convert the Ultimate's PAL/NTSC sample clock to AAC's 48 kHz clock.
                     for [left, right] in samples {
                         phase += 48_000;
                         while phase >= rate {
-                            data.extend_from_slice(&left.to_le_bytes());
-                            data.extend_from_slice(&right.to_le_bytes());
+                            audio_bytes.extend_from_slice(&left.to_le_bytes());
+                            audio_bytes.extend_from_slice(&right.to_le_bytes());
                             phase -= rate;
                         }
                     }
-                    let duration = (data.len() / 4) as i64 * SECOND / 48_000;
+                    let duration = (audio_bytes.len() / 4) as i64 * SECOND / 48_000;
                     let arrival = (elapsed - duration).max(0);
                     if audio_end == 0 || arrival > audio_end + SECOND / 50 {
                         audio_end = arrival;
                     }
                     let time = audio_end;
                     audio_end += duration;
-                    (audio, time, duration)
+                    (audio, time, duration, &audio_bytes)
                 }
             };
-            write(&writer, track, &data, time, duration).map_err(|e| e.to_string())?;
+            write(&writer, track, data, time, duration).map_err(|e| e.to_string())?;
         }
         Ok(())
     })();

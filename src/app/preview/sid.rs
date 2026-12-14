@@ -3,12 +3,18 @@ use super::*;
 use std::io;
 
 pub(super) fn load(path: &Path, cancel: &AtomicBool) -> io::Result<(String, String)> {
-    // Largest fixed header plus the optional two-byte C64 load address.
-    let (data, _) = if is_remote(path) {
-        monkey_commander_infra::xfer::read_limited(path, 126)?
+    // The modern HVSC hash covers the complete file, never a partial read.
+    let limit = monkey_commander_infra::hvsc::SID_LIMIT;
+    let (mut data, size) = if is_remote(path) {
+        monkey_commander_infra::xfer::read_limited(path, limit)?
     } else {
-        monkey_commander_infra::archive::read(path, 126, true, cancel)?
+        monkey_commander_infra::archive::read(path, limit, true, cancel)?
     };
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) { return Err(io::ErrorKind::Interrupted.into()); }
+    if data.len() as u64 != size {
+        data.truncate(126);
+        return describe_sid(&data, false);
+    }
     describe(&data)
 }
 
@@ -35,7 +41,11 @@ fn credit(field: &[u8]) -> String {
     }
 }
 
-fn describe(data: &[u8]) -> io::Result<(String, String)> {
+pub(in crate::app) fn describe(data: &[u8]) -> io::Result<(String, String)> {
+    describe_sid(data, true)
+}
+
+fn describe_sid(data: &[u8], complete: bool) -> io::Result<(String, String)> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -129,7 +139,7 @@ fn describe(data: &[u8]) -> io::Result<(String, String)> {
         addr(word(12))
     };
     let info = format!("{format} v{version}");
-    let text = format!(
+    let mut text = format!(
         "{}: {title}\n{}: {author}\n{}: {release}\n{}: {songs} ({}: {start})\n\n{}: {chips}\n{}: {clock}\n\n{}: {info}\n{}: {}\nInit: {init}\nPlay: {play}",
         tr!("Название", "Title"),
         tr!("Автор", "Author"),
@@ -142,6 +152,12 @@ fn describe(data: &[u8]) -> io::Result<(String, String)> {
         tr!("Адрес загрузки", "Load address"),
         addr(load)
     );
+    if complete && let Some(times) = monkey_commander_infra::hvsc::lookup(data) {
+        text.push_str(tr!("\n\nДлительность подмелодий (HVSC)\n", "\n\nSubtune lengths (HVSC)\n"));
+        text.push_str(&times.display());
+    } else {
+        text.push_str(tr!("\n\nДлительности HVSC недоступны", "\n\nHVSC timings unavailable"));
+    }
     Ok((text, info))
 }
 

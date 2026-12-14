@@ -40,6 +40,27 @@ const MODES: [MountMode; 3] = [
     MountMode::Temporary,
 ];
 
+fn eject_button() -> egui::Button<'static> {
+    let fill = BLUE();
+    let text = RichText::new(tr!("Извлечь", "Eject"))
+        .font(semibold(13.))
+        .color(crate::theme::on_accent(fill));
+    egui::Button::new(text).fill(fill).min_size(vec2(72., 28.))
+}
+
+fn image_label(ui: &mut Ui, target: &UltimateTarget, disk: &DriveStatus, compact: bool) {
+    let original = target.client.uploaded_disk_name(disk);
+    let fallback = if compact {
+        disk.image_file.rsplit('/').next().unwrap_or_default()
+    } else {
+        &disk.image_file
+    };
+    let name = original.as_deref().unwrap_or(fallback);
+    let path = disk.device_image().unwrap_or_else(|| disk.image_file.clone());
+    let tip = if original.is_some() { format!("{name}\nUltimate: {path}") } else { path };
+    ui.add(egui::Label::new(name).truncate()).on_hover_text(tip);
+}
+
 fn modes(ui: &mut Ui, mode: &mut MountMode) {
     let selected = MODES.iter().position(|m| m == mode).unwrap_or_default();
     if let Some(i) = segmented(ui, &MODES.map(label), selected) {
@@ -191,7 +212,7 @@ impl Options {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if disk.enabled && mounted {
-                    if ui.button(tr!("Извлечь", "Eject")).clicked() {
+                    if ui.add(eject_button()).clicked() {
                         request = Some(Request::Eject(drive));
                     }
                 } else if ui.button(power_label(disk.enabled)).clicked() {
@@ -204,8 +225,7 @@ impl Options {
         }
         if mounted {
             let path = disk.device_image();
-            ui.add(egui::Label::new(&disk.image_file).truncate())
-                .on_hover_text(path.as_deref().unwrap_or(&disk.image_file));
+            image_label(ui, target, disk, false);
             if target.client.last_mount_mode(disk) == Some(MountMode::Temporary) {
                 ui.colored_label(
                     BLUE(),
@@ -382,6 +402,14 @@ pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<
                             ui.weak(tr!("Отключён", "Disabled"));
                         } else if disk.image_file.is_empty() {
                             ui.weak(tr!("Пусто", "Empty"));
+                        } else {
+                            let eject = eject_button();
+                            if ui.add_enabled(ready, eject).on_hover_text(tr!(
+                                "Дождитесь завершения записи. Временные изменения будут потеряны.",
+                                "Wait for disk activity to stop. Ejecting discards temporary writes."
+                            )).clicked() {
+                                command = Some(PaneCommand::Eject(disk.drive));
+                            }
                         }
                     });
                     if !disk.enabled || disk.image_file.is_empty() {
@@ -395,9 +423,7 @@ pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<
                     }
                     let path = disk.device_image();
                     let mode = target.client.last_mount_mode(disk);
-                    let name = disk.image_file.rsplit('/').next().unwrap_or_default();
-                    ui.add(egui::Label::new(name).truncate())
-                        .on_hover_text(path.as_deref().unwrap_or(&disk.image_file));
+                    image_label(ui, target, disk, true);
                     badge(ui, mode);
                     if let Some(image) = path {
                         ui.horizontal(|ui| {

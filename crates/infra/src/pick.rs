@@ -45,79 +45,121 @@ pub fn key_file(_owner: isize, _start: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Explorer folder picker for a dedicated worker thread. Resolving the initial
+/// folder and loading shell extensions can both take time.
 #[cfg(windows)]
-pub fn folder(owner: isize, start: &Path, title: &str) -> Option<PathBuf> {
+pub fn explorer_folder(
+    owner: isize, start: &Path, title: &str, still_open: impl FnOnce() -> bool,
+) -> Result<Option<PathBuf>, String> {
     use std::ffi::OsString;
-    use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED};
-    use windows_sys::Win32::UI::{Shell::*, WindowsAndMessaging::SendMessageW};
-
-    unsafe extern "system" fn set_start(hwnd: HWND, message: u32, _param: isize, start: isize) -> i32 {
-        if message == BFFM_INITIALIZED && start != 0 {
-            unsafe { SendMessageW(hwnd, BFFM_SETSELECTIONW, 1, start) };
-        }
-        0
-    }
-
-    let title: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-    let start: Vec<u16> = start.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut display_name = [0u16; 260];
-    let initialized = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) } >= 0;
-    let info = BROWSEINFOW {
-        hwndOwner: owner as HWND,
-        pszDisplayName: display_name.as_mut_ptr(),
-        lpszTitle: title.as_ptr(),
-        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NONEWFOLDERBUTTON | BIF_EDITBOX |
-            if initialized { BIF_NEWDIALOGSTYLE } else { 0 },
-        lpfn: Some(set_start),
-        lParam: if start.len() > 1 { start.as_ptr() as isize } else { 0 },
-        ..Default::default()
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::{HRESULT, HSTRING};
+    use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
     };
-    let item = unsafe { SHBrowseForFolderW(&info) };
-    let mut path = vec![0u16; 32_768];
-    let selected = !item.is_null() && unsafe { SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, 0) } != 0;
-    unsafe {
-        CoTaskMemFree(item.cast());
-        if initialized { CoUninitialize(); }
+    use windows::Win32::UI::Shell::{
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog,
+        IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    };
+
+    fn choose(
+        owner: isize, start: &Path, title: &str, still_open: impl FnOnce() -> bool,
+    ) -> windows::core::Result<Option<PathBuf>> {
+        unsafe {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+                | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR)?;
+            dialog.SetTitle(&HSTRING::from(title))?;
+            if !start.as_os_str().is_empty() {
+                let item: windows::core::Result<IShellItem> =
+                    SHCreateItemFromParsingName(&HSTRING::from(start), None);
+                if let Ok(item) = item {
+                    // The folder may have disappeared since the browser opened.
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
+            // The user can cancel while the shell resolves the initial folder.
+            if !still_open() { return Ok(None); }
+            if let Err(e) = dialog.Show((owner != 0).then_some(HWND(owner as _))) {
+                if e.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                    return Ok(None);
+                }
+                return Err(e);
+            }
+            let name = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let path = OsString::from_wide(name.as_wide());
+            CoTaskMemFree(Some(name.0.cast()));
+            Ok(Some(path.into()))
+        }
     }
-    selected.then(|| {
-        let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-        PathBuf::from(OsString::from_wide(&path[..end]))
-    })
+
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(|e| e.to_string())?;
+        let result = choose(owner, start, title, still_open);
+        CoUninitialize();
+        result.map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(not(windows))]
-pub fn folder(_owner: isize, _start: &Path, _title: &str) -> Option<PathBuf> {
-    None
+pub fn explorer_folder(
+    owner: isize, start: &Path, title: &str, still_open: impl FnOnce() -> bool,
+) -> Result<Option<PathBuf>, String> {
+    let _ = (owner, start, title, still_open);
+    Ok(None)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn explorer_folder_can_cancel_before_showing() {
+    let start = std::env::current_dir().unwrap();
+    let mut resolved = false;
+    let path = explorer_folder(0, &start, "Assembly64", || {
+        resolved = true;
+        false
+    }).unwrap();
+    assert!(resolved && path.is_none());
 }
 
 /// Choose a Monkey Commander settings file to import.
 pub fn settings_open(owner: isize) -> Option<PathBuf> {
-    file_dialog(owner, false, false)
+    file_dialog(owner, Dialog::Import)
 }
 
 /// Choose where to export the settings; `.txt` is added when no extension is typed.
 pub fn settings_save(owner: isize) -> Option<PathBuf> {
-    file_dialog(owner, true, false)
+    file_dialog(owner, Dialog::Export)
 }
 
 pub fn freeze_crt_save(owner: isize) -> Option<PathBuf> {
-    file_dialog(owner, true, true)
+    file_dialog(owner, Dialog::Freeze)
 }
 
+pub fn palette_open(owner: isize) -> Option<PathBuf> {
+    file_dialog(owner, Dialog::Palette)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dialog { Import, Export, Freeze, Palette }
+
 #[cfg(windows)]
-fn file_dialog(owner: isize, save: bool, crt: bool) -> Option<PathBuf> {
+fn file_dialog(owner: isize, dialog: Dialog) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let filter: Vec<u16> = if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
+    let save = matches!(dialog, Dialog::Export | Dialog::Freeze);
+    let crt = dialog == Dialog::Freeze;
+    let filter: Vec<u16> = if dialog == Dialog::Palette { "VICE (*.vpl)\0*.vpl\0\0" } else if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
         "Настройки Monkey Commander (*.txt)\0*.txt\0Все файлы\0*.*\0\0",
         "Monkey Commander settings (*.txt)\0*.txt\0All files\0*.*\0\0"
     ) }
     .encode_utf16()
     .collect();
-    let title = if crt {
+    let title = if dialog == Dialog::Palette {
+        tr!("Загрузить палитру VICE\0", "Load VICE palette\0")
+    } else if crt {
         tr!("Сохранить снимок Wizball в CRT\0", "Freeze OneLoad64 Wizball to CRT\0")
     } else if save {
         tr!("Экспорт настроек Monkey Commander\0", "Export Monkey Commander settings\0")
@@ -125,7 +167,7 @@ fn file_dialog(owner: isize, save: bool, crt: bool) -> Option<PathBuf> {
         tr!("Импорт настроек Monkey Commander\0", "Import Monkey Commander settings\0")
     };
     let title: Vec<u16> = title.encode_utf16().collect();
-    let def_ext: Vec<u16> = if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
+    let def_ext: Vec<u16> = if dialog == Dialog::Palette { "vpl\0" } else if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
     let mut buf = vec![0u16; 32_768];
     if save {
         let name = if crt { "Wizball-freeze.crt" } else { "monkey-commander-settings.txt" };
@@ -163,6 +205,6 @@ fn file_dialog(owner: isize, save: bool, crt: bool) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn file_dialog(_owner: isize, _save: bool, _crt: bool) -> Option<PathBuf> {
+fn file_dialog(_owner: isize, _dialog: Dialog) -> Option<PathBuf> {
     None
 }

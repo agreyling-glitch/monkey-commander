@@ -59,6 +59,7 @@ enum AfterConnect {
     #[default]
     Browse,
     UltimateControls(Option<PathBuf>),
+    Assembly64,
 }
 
 enum WakeEvent {
@@ -668,7 +669,7 @@ impl ConnectDialog {
             after_connect: std::mem::take(&mut self.after_connect),
             ..ConnectDialog::new()
         };
-        if matches!(self.after_connect, AfterConnect::UltimateControls(_)) {
+        if matches!(self.after_connect, AfterConnect::UltimateControls(_) | AfterConnect::Assembly64) {
             self.set_ultimate();
         }
     }
@@ -770,9 +771,15 @@ impl ConnectDialog {
         let mut trust = false;
         let mut outcome = Outcome::Open;
 
+        let assembly = matches!(self.after_connect, AfterConnect::Assembly64);
         let width = 840.0_f32.min(ctx.content_rect().width() - 48.0);
         dialog(ctx, "server-connect", width, |ui| {
-            dialog_header(ui, Glyph::Cloud, BLUE(), tr!("Подключение к серверу", "Connect to a server"),
+            let title = if assembly {
+                tr!("Assembly64 · Подключение к Ultimate", "Assembly64 · Connect to Ultimate")
+            } else {
+                tr!("Подключение к серверу", "Connect to a server")
+            };
+            dialog_header(ui, Glyph::Cloud, BLUE(), title,
                 self.ultimate.then_some(tr!("Включите FTP и веб-управление в настройках сети Ultimate.",
                     "Enable FTP and web remote control in the Ultimate’s network settings.")));
 
@@ -815,10 +822,11 @@ impl ConnectDialog {
                     }
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical().id_salt("saved-connections").max_height(300.0).show(ui, |ui| {
-                        if saved.is_empty() {
+                        if !saved.iter().any(|c| !assembly || c.ultimate_http_port.is_some()) {
                             ui.label(RichText::new(tr!("Сохранённых пока нет", "Nothing saved yet")).color(MUTED()).size(13.0));
                         }
                         for (i, c) in saved.iter().enumerate() {
+                            if assembly && c.ultimate_http_port.is_none() { continue; }
                             match self.saved_row(ui, i, c, busy) {
                                 RowAction::None => {}
                                 RowAction::Select => self.load(i, c),
@@ -862,7 +870,9 @@ impl ConnectDialog {
                             labels.push("Ultimate");
                             let cur = if self.ultimate { Protocol::ALL.len() }
                                 else { Protocol::ALL.iter().position(|p| *p == self.protocol).unwrap_or(0) };
-                            if let Some(i) = segmented(ui, &labels, cur) {
+                            if assembly {
+                                ui.strong("Ultimate");
+                            } else if let Some(i) = segmented(ui, &labels, cur) {
                                 if let Some(&protocol) = Protocol::ALL.get(i) {
                                     self.set_protocol(protocol);
                                 } else if !self.ultimate {
@@ -1088,6 +1098,14 @@ impl MonkeyCommanderApp {
     }
 
     pub(super) fn open_ultimate_connect(&mut self, file: Option<PathBuf>) {
+        self.modal = Modal::Connect(self.ultimate_form(AfterConnect::UltimateControls(file)));
+    }
+
+    pub(super) fn assembly_connection(&self) -> Box<ConnectDialog> {
+        self.ultimate_form(AfterConnect::Assembly64)
+    }
+
+    fn ultimate_form(&self, after_connect: AfterConnect) -> Box<ConnectDialog> {
         let mut form = ConnectDialog::new();
         form.set_ultimate();
         // A single saved device can be offered without probing or connecting to it.
@@ -1095,12 +1113,8 @@ impl MonkeyCommanderApp {
         if let (Some((index, profile)), None) = (devices.next(), devices.next()) {
             form.load(index, profile);
         }
-        form.after_connect = AfterConnect::UltimateControls(file);
-        self.modal = Modal::Connect(Box::new(form));
-    }
-
-    pub(super) fn on_ultimate_site(&self, path: &std::path::Path) -> bool {
-        site_for(path).is_some_and(|site| self.ultimate_sessions.iter().any(|t| t.site == site))
+        form.after_connect = after_connect;
+        Box::new(form)
     }
 
     /// A file on a server belongs only to that device. Local files can be sent to any connected Ultimate.
@@ -1220,12 +1234,18 @@ impl MonkeyCommanderApp {
                         self.toast(e, true);
                     }
                 }
-                let r = if self.settings.dual && matches!(d.after_connect, AfterConnect::UltimateControls(Some(_))) && d.ultimate {
-                    self.sides[1 - self.active].panel_mut().navigate(folder)
+                if matches!(d.after_connect, AfterConnect::Assembly64) {
+                    // The pane toolbar and disconnect action use the selected tab's site.
+                    // Keep the previous folder available when the catalogue closes.
+                    self.open_in_new_tab(folder);
                 } else {
-                    self.ap().navigate(folder)
-                };
-                self.report(r);
+                    let r = if self.settings.dual && matches!(d.after_connect, AfterConnect::UltimateControls(Some(_))) && d.ultimate {
+                        self.sides[1 - self.active].panel_mut().navigate(folder)
+                    } else {
+                        self.ap().navigate(folder)
+                    };
+                    self.report(r);
+                }
                 self.toast(trf!("Подключено: {}", "Connected: {}", site.url()), false);
                 if let AfterConnect::UltimateControls(file) = std::mem::take(&mut d.after_connect) {
                     if d.ultimate {
@@ -1461,6 +1481,66 @@ mod tests {
             assert!(test.y < wake.y && wake.y < center(tr!("Подключить", "Connect")).y);
             assert!(center(tr!("Удалить", "Delete")).x < center(tr!("Отмена", "Cancel")).x);
         }
+    }
+
+    #[test]
+    fn assembly_connection_exposes_ultimate_in_a_tab_and_can_disconnect() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        settings.restore_session = false;
+        let mut app = MonkeyCommanderApp::with_settings(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            Some(std::env::current_dir().unwrap()),
+            settings,
+        );
+        let before = (app.ap_ref().path.clone(), app.other_path());
+        let mut form = app.assembly_connection();
+        form.reset();
+        assert!(form.ultimate);
+        form.host = "127.0.0.1".into();
+        form.port = port.to_string();
+        form.user = "anonymous".into();
+        let site = form.site().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            socket.write_all(b"220 Ready\r\n").unwrap();
+            for line in BufReader::new(socket.try_clone().unwrap()).lines() {
+                let line = line.unwrap();
+                let reply = match line.split_whitespace().next().unwrap() {
+                    "USER" => "230 Logged in",
+                    "PWD" => "257 \"/\"",
+                    "FEAT" => "500 Unsupported",
+                    "QUIT" => "221 Goodbye",
+                    _ => "200 OK",
+                };
+                write!(socket, "{reply}\r\n").unwrap();
+                if line == "QUIT" { break; }
+            }
+        });
+        form.start(None, waker(&ctx));
+        let mut open = true;
+        for _ in 0..200 {
+            ctx.run_ui(Default::default(), |_| {
+                if open { open = app.connect_ui(&ctx, &mut form, false, false); }
+            }).textures_delta.clear();
+            if !open || form.error.is_some() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!open, "{:?}", form.error);
+        assert_eq!(app.ultimate_targets(None)[0].site, site);
+        assert_eq!(app.ap_ref().path, site.path("/"));
+        assert_eq!(app.ultimate_targets(Some(&app.ap_ref().path))[0].site, site);
+        assert_eq!(before.1, app.other_path());
+        assert!(app.sides[app.active].tabs.iter().any(|tab| tab.path == before.0));
+        app.disconnect_current();
+        assert!(app.ultimate_targets(None).is_empty());
+        assert!(!ftp::is_connected(&site));
+        assert_eq!(before, (app.ap_ref().path.clone(), app.other_path()));
+        server.join().unwrap();
     }
 
     #[test]

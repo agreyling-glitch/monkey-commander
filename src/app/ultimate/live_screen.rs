@@ -1,5 +1,6 @@
 //! A native preview of the selected Ultimate's picture and stereo sound.
 mod capture;
+mod sound;
 mod replay;
 mod keycaps;
 mod monitor;
@@ -11,7 +12,7 @@ use super::*;
 use crate::config::LivePicture;
 use monkey_commander_infra::ultimate::audio::AudioStatus;
 use monkey_commander_infra::ultimate::live::{LiveVideo, VideoStatus};
-use monkey_commander_infra::ultimate::video::VideoFrame;
+use monkey_commander_infra::ultimate::video::IndexedFrame;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,10 @@ pub(super) struct LiveScreen {
     pub(super) control_target: UltimateTarget,
     session: Result<LiveVideo, String>,
     texture: Option<egui::TextureHandle>,
-    recording: Option<(PathBuf, monkey_commander_infra::ultimate::recording::Recording)>,
+    indices: Option<IndexedFrame>,
+    recording: Option<capture::Active>,
+    folder_picker: Option<(capture::FolderPurpose, FolderPicker)>,
+    finishing: Option<(PathBuf, monkey_commander_infra::ultimate::recording::Recording)>,
     replay: replay::ReplayCapture,
     screenshot_requested: bool,
     captured_image: Arc<Mutex<Option<(Option<PathBuf>, Result<egui::ColorImage, String>)>>>,
@@ -30,33 +34,33 @@ pub(super) struct LiveScreen {
     last_frame: Option<Instant>,
     closing: bool,
     pub(super) fullscreen: bool,
-    muted: bool,
+    playback: config::Playback,
+    sound: sound::Panel,
     pub(super) picture: LivePicture,
     keyboard: Arc<Mutex<KeyboardCapture>>,
     joystick_mode: joystick_mode::ModeStatus,
 }
 
 impl LiveScreen {
-    pub(super) fn open(target: UltimateTarget, ctx: &egui::Context, picture: LivePicture) -> Self {
-        Self::start(target, ctx, false, picture)
-    }
-
-    fn start(
+    pub(super) fn open(
         target: UltimateTarget,
         ctx: &egui::Context,
-        muted: bool,
         picture: LivePicture,
+        playback: config::Playback,
     ) -> Self {
         let session = LiveVideo::start(target.client.clone(), target.site.host.clone(), waker(ctx));
         if let Ok(session) = &session {
-            session.set_muted(muted);
+            session.set_playback(playback);
         }
         Self {
             control_target: target.clone(),
             target,
             session,
             texture: None,
+            indices: None,
             recording: None,
+            folder_picker: None,
+            finishing: None,
             replay: Default::default(),
             screenshot_requested: false,
             capture_message: None,
@@ -66,12 +70,17 @@ impl LiveScreen {
             last_frame: None,
             closing: false,
             fullscreen: false,
-            muted,
+            playback,
+            sound: Default::default(),
             picture,
             keyboard: KeyboardCapture::for_viewer(ctx),
             joystick_mode: Default::default(),
         }
     }
+
+    pub(super) fn playback(&self) -> config::Playback { self.playback }
+
+    pub(super) fn sound_open(&self) -> bool { self.sound.is_open() }
 
     pub(super) fn invalidate_joystick_mode(&mut self) {
         self.joystick_mode = Default::default();
@@ -82,6 +91,7 @@ impl LiveScreen {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.folder_picker = None;
         self.keyboard().shutdown();
         if let Ok(session) = &mut self.session {
             session.shutdown();
@@ -115,11 +125,12 @@ impl LiveScreen {
 
     /// Stop both feeds and release held keys before removing the window.
     pub(super) fn request_close(&mut self) -> bool {
+        self.folder_picker = None;
         self.release_keyboard();
         let finished = self.session.as_ref().map_or(true, |s| {
             matches!(s.status(), VideoStatus::Stopped | VideoStatus::Failed(_))
         });
-        if finished && self.keyboard().idle() {
+        if finished && self.keyboard().idle() && self.finishing.is_none() && self.recording.is_none() {
             return true;
         }
         self.closing = true;
@@ -130,6 +141,7 @@ impl LiveScreen {
     }
 
     pub(super) fn stop_for_power_off(&mut self) -> impl FnOnce() + Send + 'static {
+        self.folder_picker = None;
         let mut keyboard = std::mem::take(&mut *self.keyboard());
         keyboard.release();
         let stream = self
@@ -145,15 +157,13 @@ impl LiveScreen {
         }
     }
 
-    fn upload(&mut self, ctx: &egui::Context, frame: VideoFrame) {
-        let image = egui::ColorImage::from_rgb([frame.width, frame.height], &frame.rgb);
+    fn upload(&mut self, ctx: &egui::Context, image: egui::ColorImage) {
         let options = egui::TextureOptions::NEAREST;
         if let Some(texture) = &mut self.texture {
             texture.set(image, options);
         } else {
             self.texture = Some(ctx.load_texture("ultimate-vic-video", image, options));
         }
-        self.last_frame = Some(Instant::now());
     }
 
     pub(super) fn show(
@@ -171,9 +181,10 @@ impl LiveScreen {
             Err(error) => VideoStatus::Failed(error.clone()),
         };
         let finished = matches!(status, VideoStatus::Stopped | VideoStatus::Failed(_));
-        if self.recording.as_ref().is_some_and(|(_, rec)| rec.ended() || !matches!(status, VideoStatus::Waiting) || close || powering_off) {
+        if self.recording.as_ref().is_some_and(|active| active.recording.ended() || !matches!(status, VideoStatus::Waiting) || close || powering_off) {
             self.finish_recording();
         }
+        self.poll_recording();
         self.replay.poll(&mut self.capture_message);
         if !matches!(status, VideoStatus::Waiting) && self.replay.buffer.is_some() {
             self.disable_replay();
@@ -181,18 +192,27 @@ impl LiveScreen {
         if self.keyboard().poll() {
             self.closing = false;
         }
-        if matches!(status, VideoStatus::Waiting) && !self.closing && !close && !powering_off && !crate::tray::window_hidden() {
+        if self.folder_picker.is_none() && !self.sound_open() && matches!(status, VideoStatus::Waiting) && !self.closing && !close && !powering_off && !crate::tray::window_hidden() {
             self.keyboard().enable_for_stream(ui, &self.target.client);
         } else {
             self.release_keyboard();
         }
-        if let Ok(session) = &self.session
-            && let Some(frame) = session.take_frame()
-        {
-            self.upload(ui.ctx(), frame);
+        let incoming = self.session.as_ref().ok().and_then(LiveVideo::take_indexed_frame);
+        let fresh = incoming.is_some();
+        if fresh {
+            self.indices = incoming;
+            self.last_frame = Some(Instant::now());
         }
 
-        let native = self.texture.as_ref().map_or([384, 272], |t| t.size());
+        let native = self.indices.as_ref().map(IndexedFrame::size)
+            .or_else(|| self.texture.as_ref().map(|t| t.size())).unwrap_or([384, 272]);
+        if close || self.closing || powering_off {
+            self.folder_picker = None;
+        } else if self.folder_picker.is_some() {
+            let ready = machine_ready && matches!(status, VideoStatus::Waiting) && self.texture.is_some()
+                && self.session.as_ref().is_ok_and(|s| s.audio_status() == AudioStatus::Playing);
+            self.poll_capture_folder(prefs, native, ready);
+        }
         // Wait for the menu to close before reading the rendered viewport.
         if std::mem::take(&mut self.keyboard().screenshot) && self.texture.is_some() && !close && !self.closing {
             egui::Popup::close_all(ui.ctx());
@@ -202,7 +222,17 @@ impl LiveScreen {
         if machine_ready && !close && !self.closing && !powering_off && matches!(status, VideoStatus::Waiting) {
             self.joystick_mode.poll(ui.ctx(), &self.target.client);
         }
+        let previous = self.picture;
+        let prior_audio = self.playback;
         let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, machine_ready, chosen);
+        if previous != self.picture { self.update_recording_picture(); }
+        if prior_audio != self.playback && let Ok(session) = &self.session {
+            session.set_playback(self.playback);
+        }
+        if (fresh || previous.colours() != self.picture.colours()) && let Some(frame) = &self.indices {
+            let palette = self.picture.colours().map(|[r, g, b]| Color32::from_rgb(r, g, b));
+            self.upload(ui.ctx(), egui::ColorImage::new(frame.size(), frame.pixels(&palette)));
+        }
         if !self.fullscreen {
             let bar = egui::Panel::bottom("ultimate-live-status")
                 .resizable(false)
@@ -275,7 +305,12 @@ impl LiveScreen {
                 self.capture_message = Some(tr!("Размер монитора недоступен", "Monitor resolution unavailable").into());
             }
         }
-        let interactive = !self.closing
+        if self.sound_open() {
+            self.release_keyboard();
+            let levels = self.session.as_ref().map_or([0.; 2], LiveVideo::levels);
+            self.sound.show(ui.ctx(), &self.control_target.client, levels, machine_ready && !powering_off && !close);
+        }
+        let interactive = self.folder_picker.is_none() && !self.closing && !self.sound_open()
             && !close
             && !powering_off
             && ui.input(|i| i.focused);
@@ -297,18 +332,19 @@ impl LiveScreen {
         }
         if self.closing {
             match status {
-                VideoStatus::Stopped if self.keyboard().idle() => return false,
+                VideoStatus::Stopped if self.keyboard().idle() && self.finishing.is_none() => return false,
                 // Keep a stop failure visible so the user knows the device may still be sending.
                 VideoStatus::Failed(_) => self.closing = false,
                 _ => {}
             }
         } else if restart {
-            let mut next = Self::start(self.target.clone(), ui.ctx(), self.muted, self.picture);
+            let mut next = Self::open(self.target.clone(), ui.ctx(), self.picture, self.playback);
             next.control_target = self.control_target.clone();
+            next.finishing = self.finishing.take();
             next.keyboard().copy_ports(&self.keyboard());
             *self = next;
         }
-        if !finished || self.replay.worker.is_some() {
+        if !finished || self.replay.worker.is_some() || self.finishing.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         true
@@ -318,7 +354,7 @@ impl LiveScreen {
 // VIC pixels have different physical widths in the two television standards.
 // Ratios from the VIC-II pixel clocks, as used by VICE.
 fn display_size(height: usize, visible: egui::Vec2, available: egui::Vec2) -> egui::Vec2 {
-    let pixel_aspect = if height == 240 { 0.75 } else { 0.9365 };
+    let pixel_aspect = monkey_commander_infra::ultimate::recording::pixel_aspect(height);
     let size = vec2(visible.x * pixel_aspect, visible.y);
     size * (available.x / size.x).min(available.y / size.y)
 }
@@ -360,7 +396,10 @@ mod tests {
             target,
             session: Err("Stopped test source".into()),
             texture: None,
+            indices: None,
             recording: None,
+            folder_picker: None,
+            finishing: None,
             replay: Default::default(),
             screenshot_requested: false,
             capture_message: None,
@@ -370,7 +409,8 @@ mod tests {
             last_frame: None,
             closing: false,
             fullscreen: false,
-            muted: false,
+            playback: Default::default(),
+            sound: Default::default(),
             picture: LivePicture::default(),
             keyboard: KeyboardCapture::for_viewer(&ctx),
             joystick_mode: Default::default(),
@@ -396,11 +436,7 @@ mod tests {
         for (height, color) in [(272, [0x14, 0x6e, 0x81]), (240, [0xb9, 0x78, 0x4e])] {
             screen.upload(
                 &ctx,
-                VideoFrame {
-                    width: 384,
-                    height,
-                    rgb: color.repeat(384 * height),
-                },
+                egui::ColorImage::from_rgb([384, height], &color.repeat(384 * height)),
             );
             let mut output = render(&mut screen, normal);
             let id = screen.texture.as_ref().unwrap().id();
@@ -440,9 +476,10 @@ mod tests {
                 assert!(window.contains_rect(bounds));
                 assert!(clip.contains_rect(label) && window.contains_rect(label));
                 assert!(label.bottom() <= bounds.top());
-                let compact = viewport.x < 470.;
+                let compact = viewport.x < 535.;
                 let mut menus = vec![
                     tr!("Захват", "Capture"),
+                    tr!("Звук", "Audio"),
                     if compact { tr!("Вид", "View") } else { tr!("Изображение", "Picture") },
                     if compact { tr!("Клав.", "Keys") } else { tr!("Клавиатура", "Keyboard") },
                     tr!("Джойстик", "Joystick"),
@@ -453,7 +490,7 @@ mod tests {
                 for menu in menus {
                     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
                         if t.galley.job.text == menu && window.contains_rect(t.visual_bounding_rect())
-                        && t.visual_bounding_rect().bottom() <= bounds.top())), "Menu outside the bar: {menu}");
+                        && t.visual_bounding_rect().bottom() <= bounds.top())), "Menu outside the bar at {viewport:?}: {menu}");
                 }
                 let expected = display_size(height, vec2(384., height as f32), viewport);
                 assert!((bounds.aspect_ratio() - expected.x / expected.y).abs() < 0.001);
@@ -464,7 +501,7 @@ mod tests {
             picture(&mut render(&mut screen, minimum), minimum);
             let larger = picture(&mut render(&mut screen, maximized), maximized);
             assert!(larger.width() > initial.width() && larger.height() > initial.height());
-            for viewport in [minimum, vec2(540., 400.), vec2(tr!(760., 650.), 450.), vec2(tr!(860., 740.), 480.), vec2(tr!(950., 840.), 480.), normal, maximized] {
+            for viewport in [minimum, vec2(535., 400.), vec2(540., 400.), vec2(tr!(950.,830.),480.), vec2(tr!(1040.,940.),480.), vec2(tr!(760., 650.), 450.), vec2(tr!(860., 740.), 480.), vec2(tr!(950., 840.), 480.), normal, maximized] {
                 picture(&mut render(&mut screen, viewport), viewport);
             }
             screen.picture.monitor_frame = false;

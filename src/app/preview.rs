@@ -1,7 +1,7 @@
 //! Background viewer for text, photos, and Commodore cartridges, including ZIP members.
 mod crt;
 mod hex;
-mod sid;
+pub(super) mod sid;
 pub(super) mod disk;
 use monkey_commander_infra::d64::DiskFormat;
 
@@ -50,6 +50,7 @@ enum Document {
     File(Content),
     Hex(Vec<u8>),
     Cartridge(crt::Cartridge),
+    Disk(disk::ProgramDisk),
 }
 
 fn load_document(
@@ -70,6 +71,10 @@ fn load_document(
         let cart = crt::load(path, cancel)?;
         let info = format!("{} · CRT · {}", cart.machine, format_size(cart.file_size));
         return Ok((Document::Cartridge(cart), info));
+    }
+    if DiskFormat::for_path(path) == Some(DiskFormat::D64) {
+        let (disk, info) = disk::ProgramDisk::load(path, cancel)?;
+        return Ok((Document::Disk(disk), info));
     }
     let (content, info) = if let Some(format) = DiskFormat::for_path(path) {
         disk::load(format, path, cancel)?
@@ -104,6 +109,10 @@ fn disk_member_preview(bytes: Vec<u8>, total: u64) -> (Document, String) {
 pub(super) struct Preview {
     path: PathBuf,
     rx: Receiver<Result<(Document, String), String>>,
+    disk: Option<disk::ProgramDisk>,
+    target: usize,
+    drive_b: bool,
+    run_slot: Option<usize>,
     cartridge: Option<crt::Cartridge>,
     hex: Option<Vec<u8>>,
     hex_navigation: hex::Navigation,
@@ -115,6 +124,21 @@ pub(super) struct Preview {
     error: Option<String>,
     fit: bool,
     zoom: f32,
+}
+
+impl MonkeyCommanderApp {
+    pub(super) fn preview_ui(&mut self, ctx: &egui::Context, viewer: &mut Preview, esc: bool) -> bool {
+        let targets = self.ultimate_targets(None);
+        let keep = viewer.show_with_targets(ctx, esc, &targets);
+        if keep && let (Some(slot), Some(disk), Some(target)) =
+            (viewer.run_slot.take(), &viewer.disk, targets.get(viewer.target))
+        {
+            use monkey_commander_infra::ultimate::Drive;
+            let drive = if viewer.drive_b { Drive::B } else { Drive::A };
+            self.launch_d64(ctx, target.clone(), drive, viewer.path.clone(), disk.bytes.clone(), Some(slot));
+        }
+        keep
+    }
 }
 
 impl Drop for Preview {
@@ -152,6 +176,7 @@ impl Preview {
             rx,
             cancel,
             text: None,
+            disk: None, target: 0, drive_b: false, run_slot: None,
             cartridge: None,
             hex: None,
             hex_navigation: hex::Navigation::default(),
@@ -165,11 +190,16 @@ impl Preview {
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, esc: bool) -> bool {
+        self.show_with_targets(ctx, esc, &[])
+    }
+
+    fn show_with_targets(&mut self, ctx: &egui::Context, esc: bool, targets: &[remote::UltimateTarget]) -> bool {
         if self.loading {
             match self.rx.try_recv() {
                 Ok(Ok((content, info))) => {
                     self.info = info;
                     match content {
+                        Document::Disk(disk) => self.disk = Some(disk),
                         Document::Hex(bytes) => self.hex = Some(bytes),
                         Document::Cartridge(cart) => self.cartridge = Some(cart),
                         Document::File(Content::Text(text)) => self.text = Some(text),
@@ -210,6 +240,23 @@ impl Preview {
                 ui.add_space(80.0);
             } else if let Some(error) = &self.error {
                 ui.colored_label(RED, error);
+            } else if let Some(disk) = &mut self.disk {
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(target) = targets.get(self.target) {
+                        egui::ComboBox::from_id_salt("disk-target").selected_text(ultimate::target_label(target))
+                            .show_ui(ui, |ui| {
+                                for (i, item) in targets.iter().enumerate() {
+                                    ui.selectable_value(&mut self.target, i, ultimate::target_label(item));
+                                }
+                            });
+                        ui.selectable_value(&mut self.drive_b, false, tr!("Диск A", "Drive A"));
+                        ui.selectable_value(&mut self.drive_b, true, tr!("Диск B", "Drive B"));
+                        ui.weak(tr!("Только чтение", "Read-only"));
+                    } else {
+                        ui.weak(tr!("Подключите Ultimate для запуска программ.", "Connect an Ultimate to run programs."));
+                    }
+                });
+                self.run_slot = disk.show(ui, screen.height() * 0.56, targets.get(self.target).is_some());
             } else if let Some(bytes) = &self.hex {
                 let prg = self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prg"));
                 hex::show(ui, bytes, prg, &mut self.hex_navigation, screen.height() * 0.62);
@@ -390,7 +437,7 @@ fn load_inner(
     }
 }
 
-fn decode_photo(ext: &str, data: Vec<u8>) -> image::ImageResult<image::DynamicImage> {
+pub(super) fn decode_photo(ext: &str, data: Vec<u8>) -> image::ImageResult<image::DynamicImage> {
     use image::ImageDecoder;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);

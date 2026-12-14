@@ -592,6 +592,37 @@ fn peripherals_read_retail_and_legacy_reports_without_losing_floppy_drives() {
 }
 
 #[test]
+fn recording_guard_blocks_standard_changes_and_releases_on_drop() {
+    let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+    let lock = client.hold_video_standard().unwrap();
+    assert!(client.video_standard_busy());
+    assert!(client.set_video_standard("PAL").unwrap_err().contains("locked"));
+    drop(lock);
+    assert!(!client.video_standard_busy());
+    client.set_video_standard("NTSC").unwrap();
+    assert!(server.join().unwrap().line.contains("System%20Mode?value=NTSC"));
+}
+
+#[test]
+fn sid_settings_verify_changes_and_reject_socket_writes() {
+    use sound::{Changes, Section};
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        let reply = r#"{"errors":[],"UltiSID Configuration":{"UltiSID 2 Digis Level":{"current":"Low","values":["Low","High"]}}}"#;
+        let route = "GET /v1/configs/UltiSID%20Configuration/* HTTP/1.1";
+        assert_eq!(respond(&server, "200 OK", reply).line, route);
+        let post = respond(&server, "200 OK", r#"{"errors":[]}"#);
+        assert_eq!(post.line, "POST /v1/configs HTTP/1.1");
+        assert_eq!(post.body, br#"{"UltiSID Configuration":{"UltiSID 2 Digis Level":"High"}}"#);
+        assert_eq!(respond(&server, "200 OK", reply).line, route);
+    });
+    let changes = Changes::from([("UltiSID 2 Digis Level".into(), "High".into())]);
+    assert!(client.change_sound(Section::Sockets, &changes).unwrap_err().contains("read-only"));
+    assert!(client.change_sound(Section::UltiSid, &changes).unwrap_err().contains("verify"));
+    worker.join().unwrap();
+}
+
+#[test]
 fn joystick_mode_and_explicit_assignments() {
     let (client, server) = mock("200 OK", r#"{"U64 Specific Settings":{"Joystick Swapper":{"current":"WASD Port 2","values":["Normal","Swapped","WASD Port 2","WASD Port 1"]}},"errors":[]}"#);
     assert_eq!(client.joystick_mode().unwrap().current, "WASD Port 2");
@@ -851,6 +882,52 @@ fn temporary_writes_use_unlinked_for_local_and_device_images() {
         client.perform(MediaAction::Mount {drive:Drive::A,mode:MountMode::Temporary}, &source).unwrap();
         let request = server.join().unwrap();
         assert!(request.line.contains("/v1/drives/a:mount?type=d64&mode=unlinked"));
+    }
+}
+
+#[test]
+fn uploaded_disk_name_tracks_the_first_temp_id_only() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        respond(&server, "200 OK", r#"{"errors":[]}"#);
+        for file in ["temp0017", "temp0017", "temp0018", "temp0017"] {
+            let report = format!(r#"{{"drives":[{{"a":{{"enabled":true,"image_file":"{file}","image_path":""}}}},{{"b":{{"enabled":true,"image_file":"temp0017"}}}}],"errors":[]}}"#);
+            respond(&server, "200 OK", &report);
+        }
+    });
+    let source = MediaSource::Memory {
+        path: "collection/KdPics.d64".into(),
+        bytes: std::sync::Arc::from([1u8, 8, 255]),
+    };
+    client.perform(MediaAction::Mount { drive: Drive::A, mode: MountMode::ReadOnly }, &source).unwrap();
+    for expected in [Some("KdPics.d64"), Some("KdPics.d64"), None, None] {
+        let drives = client.drives().unwrap();
+        assert_eq!(client.uploaded_disk_name(&drives[0]).as_deref(), expected);
+        assert_eq!(client.last_mount_mode(&drives[0]), expected.map(|_| MountMode::ReadOnly));
+        assert_eq!(client.uploaded_disk_name(&drives[1]), None);
+        assert!(drives[0].device_image().is_none());
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn assembly64_sends_memory_directly_and_refuses_persistent_mounts() {
+    for (name, route) in [
+        ("Demo.prg", "/v1/runners:run_prg"),
+        ("Disk.d64", "/v1/drives/a:mount?type=d64&mode=readonly"),
+    ] {
+        let path = PathBuf::from(name);
+        let action = MediaAction::for_path(&path).unwrap();
+        let source = MediaSource::Memory { path, bytes: std::sync::Arc::from([1u8, 8, 255]) };
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        client.perform(action, &source).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(request.line, format!("POST {route} HTTP/1.1"));
+        assert_eq!(request.body, [1, 8, 255]);
+        let invalid = MediaSource::Memory { path: "bad.bin".into(), bytes: std::sync::Arc::from([0u8]) };
+        assert!(client.perform(MediaAction::RunCrt, &invalid).unwrap_err().contains("OneLoad64"));
+        assert_eq!(request.headers["content-disposition"], format!("attachment; filename=\"{name}\""));
+        assert!(client.perform(MediaAction::Mount { drive: Drive::A, mode: MountMode::ReadWrite }, &source).is_err());
     }
 }
 
@@ -1116,4 +1193,54 @@ fn verify_bin_upload(source: MediaSource) {
         assert_eq!(&chip[..16], &[67,72,73,80,0,0,32,16,0,0,0,bank as u8,128,0,32,0]);
         assert_eq!(&chip[16..], &reference[bank*8192..(bank+1)*8192]);
     }
+}
+
+#[test]
+fn mount_and_run_d64_uses_disk_order_and_selected_slot_and_stops_on_failure() {
+    use crate::d64::{ImportFile, ImportType, create_blank, import_files, parse_directory};
+    let temp = tempfile::tempdir().unwrap();
+    let path = create_blank(temp.path(), "Programs.d64", "GAMES", "MC").unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let first = [1, 8, 10, 0, 0];
+    let second = [1, 8, 20, 0, 0];
+    let files = [
+        ImportFile { name: "READ ME", file_type: ImportType::Seq, data: b"notes" },
+        ImportFile { name: "START", file_type: ImportType::Prg, data: &first },
+        ImportFile { name: "GAME", file_type: ImportType::Prg, data: &second },
+    ];
+    let mut image = import_files(&original, &files, false).unwrap().image;
+    // Make the PRG names identical. A name lookup would launch the wrong program.
+    let name = 358 * 256 + 5;
+    image.copy_within(name + 32..name + 48, name + 64);
+    let dir = parse_directory(&image).unwrap();
+    assert_eq!(dir.entries[1].name, dir.entries[2].name);
+    let image: std::sync::Arc<[u8]> = image.into();
+    const OK: &str = r#"{"errors":[]}"#;
+    const DRIVE: &str = r#"{"drives":[{"b":{"enabled":true,"bus_id":9}}],"errors":[]}"#;
+    for (slot, expected) in [(None, first), (Some(dir.entries[2].slot), second)] {
+        let (client, server) = listener();
+        let disk = image.clone();
+        let worker = thread::spawn(move || {
+            assert_eq!(respond(&server, "200 OK", DRIVE).line, "GET /v1/drives HTTP/1.1");
+            let mount = respond(&server, "200 OK", OK);
+            assert_eq!(mount.line, "POST /v1/drives/b:mount?type=d64&mode=readonly HTTP/1.1");
+            assert_eq!(mount.body, disk.as_ref());
+            let run = respond(&server, "200 OK", OK);
+            assert_eq!(run.line, "POST /v1/runners:run_prg HTTP/1.1");
+            assert_eq!(run.body, expected);
+        });
+        client.mount_and_run_d64(Drive::B, &path, image.clone(), slot).unwrap();
+        worker.join().unwrap();
+    }
+
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        respond(&server, "200 OK", DRIVE);
+        respond(&server, "400 Bad Request", r#"{"errors":["Mount refused"]}"#);
+    });
+    for slot in [dir.entries[0].slot, 999] {
+        assert!(client.mount_and_run_d64(Drive::B, &path, image.clone(), Some(slot)).is_err());
+    }
+    assert!(client.mount_and_run_d64(Drive::B, &path, image, None).unwrap_err().contains("Mount refused"));
+    worker.join().unwrap();
 }

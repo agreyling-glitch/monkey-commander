@@ -206,7 +206,20 @@ impl KeyboardCapture {
         self.mouse_modifiers.clear();
     }
 
+    // The C64 uses Commodore for left graphics and Shift for right graphics.
+    // Remap only a lone virtual left Shift on keys with a left graphic.
+    fn left_graphic(&self, key: &str) -> Option<char> {
+        if self.mouse_modifiers.as_slice() == ["left_shift"] {
+            petscii::legend(key, false, true)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn graphic_legend(&self, key: &str) -> Option<char> {
+        if let Some(glyph) = self.left_graphic(key) {
+            return Some(glyph);
+        }
         if self.mouse_selected("ctrl") {
             return None;
         }
@@ -228,6 +241,9 @@ impl KeyboardCapture {
             if self.mouse_selected(key) {
                 self.mouse_modifiers.retain(|&m| m != key);
             } else {
+                if matches!(key, "left_shift" | "right_shift") {
+                    self.mouse_modifiers.retain(|&m| !matches!(m, "left_shift" | "right_shift"));
+                }
                 self.mouse_modifiers.push(key);
             }
             return;
@@ -237,6 +253,10 @@ impl KeyboardCapture {
     }
 
     fn click_chord(&mut self, key: &'static str) -> Chord {
+        if self.left_graphic(key).is_some() {
+            self.mouse_modifiers.clear();
+            return vec!["commodore", key];
+        }
         let mut chord = Vec::new();
         for &modifier in &self.mouse_modifiers {
             let matrix_key = if modifier == "shift_lock" {
@@ -510,7 +530,7 @@ impl KeyMap {
     }
 }
 
-fn host_chord(key: Key, text: Option<&str>, modifiers: Modifiers) -> Option<Chord> {
+pub(super) fn host_chord(key: Key, text: Option<&str>, modifiers: Modifiers) -> Option<Chord> {
     use Key::*;
     let pair = match key {
         Enter => ("return", false),
@@ -622,6 +642,28 @@ fn char_chord(ch: char, shift_letter: bool) -> Option<Chord> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn virtual_shifts_preview_and_send_the_matching_graphic() {
+        let mut keyboard = KeyboardCapture::default();
+        for (modifier, matrix, glyph) in [
+            ("left_shift", "commodore", petscii::legend("s", false, true).unwrap()),
+            ("right_shift", "right_shift", '♥'),
+            ("commodore", "commodore", petscii::legend("s", false, true).unwrap()),
+        ] {
+            keyboard.mouse_modifiers.push(modifier);
+            assert_eq!(keyboard.graphic_legend("s"), Some(glyph));
+            assert_eq!(keyboard.click_chord("s"), [matrix, "s"]);
+            assert_eq!(keyboard.click_chord("s"), ["s"]);
+        }
+        keyboard.mouse_modifiers.push("left_shift");
+        assert_eq!(keyboard.click_chord("1"), ["left_shift", "1"]);
+        keyboard.mouse_modifiers.push("commodore");
+        assert_eq!(keyboard.click_chord("1"), ["commodore", "1"]);
+        keyboard.mouse_modifiers.push("shift_lock");
+        assert_eq!(keyboard.click_chord("s"), [SHIFT, "s"]);
+        assert_eq!(keyboard.click_chord("s"), [SHIFT, "s"]);
+    }
+
     #[test]
     fn visual_function_keys_send_the_c64_matrix_chords() {
         let mut keyboard = KeyboardCapture::default();

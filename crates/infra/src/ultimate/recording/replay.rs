@@ -1,5 +1,4 @@
 use super::{Packet, Recording};
-use crate::ultimate::video::unpack;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -108,12 +107,12 @@ impl ReplayClip {
                 _ => None,
             })
             .ok_or("Replay contains no frames")?;
-        let recording = Recording::start_at(&staged, size, self.entries[0].0, lossless)?;
-        let sender = recording.input.0.lock().unwrap().as_ref().unwrap().clone();
+        let recording = Recording::start_at(&staged, size, self.entries[0].0, lossless, Default::default(), Default::default())?;
+        let sender = recording.input.sender.lock().unwrap().as_ref().unwrap().clone();
         for (time, media) in self.entries {
             let packet = match media.as_ref() {
-                Media::Pixels(p) => Packet::Video(unpack(p)),
-                Media::Samples(s) => Packet::Audio(**s),
+                Media::Pixels(p) => Packet::Video(p.to_vec(), Default::default()),
+                Media::Samples(s) => Packet::Audio(**s, Default::default()),
             };
             if sender.send((time, packet)).is_err() {
                 break;

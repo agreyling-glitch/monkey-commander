@@ -30,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 mod drag;
 mod duplicates;
+mod folder_picker;
+use folder_picker::FolderPicker;
 mod find;
 mod menubar;
 mod rename;
@@ -40,6 +42,7 @@ use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat, ArchivePass
 mod columns;
 mod remote;
 mod ultimate;
+mod assembly64;
 mod blank_d64;
 mod convert;
 mod hotkeys;
@@ -198,6 +201,8 @@ pub enum Action {
     CalculateAllSizes,
     CancelSizes,
     Connect,
+    Assembly64,
+    UpdateHvsc,
     Ultimate(Option<PathBuf>),
     RunPrg(monkey_commander_domain::remote::Site, PathBuf),
     RunCart(monkey_commander_domain::remote::Site, PathBuf),
@@ -292,6 +297,7 @@ enum Modal {
     Duplicates(Box<duplicates::DuplicateDialog>),
     MultiRename(Box<rename::RenameDialog>),
     Connect(Box<remote::ConnectDialog>),
+    Assembly64(Box<assembly64::Browser>),
     Ultimate(Box<ultimate::UltimateDialog>),
     CreateBlankD64(Box<blank_d64::BlankDialog>),
     Convert(Box<convert::ConvertDialog>),
@@ -553,6 +559,7 @@ pub struct MonkeyCommanderApp {
     ultimate_disk_sets: Vec<ultimate::DiskSet>,
     /// Keeps the native viewer and its device commands alive while the panes are in use.
     detached_ultimate: Option<Box<ultimate::UltimateDialog>>,
+    ultimate_menu: Option<ultimate::MenuViewer>,
     drives: Vec<PathBuf>,
     /// Kind, label and (total, free) bytes per drive, read in the background for the
     /// sidebar (a disconnected network drive can take seconds to answer).
@@ -574,6 +581,8 @@ pub struct MonkeyCommanderApp {
     icon_cache: IconCache,
     file_icons: crate::file_icons::FileIcons,
     /// Last file search (Alt+F7): kept with its results while the dialog is closed.
+    assembly_browser: Option<Box<assembly64::Browser>>,
+    hvsc_update: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     find: Option<Box<find::FindDialog>>,
     /// Reopen the search dialog once the dialog shown on top of it (viewer) closes.
     resume_find: bool,
@@ -787,6 +796,7 @@ impl MonkeyCommanderApp {
             ultimate_sessions: Vec::new(),
             ultimate_disk_sets: Vec::new(),
             detached_ultimate: None,
+            ultimate_menu: None,
             quitting: false,
             allow_close: false,
             #[cfg(windows)]
@@ -811,6 +821,8 @@ impl MonkeyCommanderApp {
             side_drag: None,
             icon_cache: IconCache::new(),
             file_icons: crate::file_icons::FileIcons::new(&cc.egui_ctx),
+            assembly_browser: None,
+            hvsc_update: None,
             find: None,
             resume_find: false,
             file_drag: None,
@@ -1113,6 +1125,7 @@ impl MonkeyCommanderApp {
             self.toast(trf!("Не удалось загрузить настройки: {e}", "Failed to load settings: {e}"), true);
             return false;
         }
+        self.assembly_browser = None;
         let n = self.settings.connections.len();
         let message = if n > 0 {
             trf!(
@@ -1363,6 +1376,18 @@ impl MonkeyCommanderApp {
                 self.open_connect(server.as_deref());
             }
             Action::Disconnect => self.disconnect_current(),
+            Action::Assembly64 => self.open_assembly(),
+            Action::UpdateHvsc => {
+                if self.hvsc_update.is_some() { return; }
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.hvsc_update = Some(rx);
+                self.toast(tr!("Обновление длительностей HVSC…", "Updating HVSC song lengths…"), false);
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(monkey_commander_infra::hvsc::update());
+                    ctx.request_repaint();
+                });
+            }
             Action::Ultimate(source) => self.open_ultimate(source),
             Action::RunPrg(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunPrg),
             Action::RunCart(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunCrt),
@@ -3320,7 +3345,7 @@ impl MonkeyCommanderApp {
                 }
             }
             Modal::Checksum(calculator) => calculator.show(ctx, esc),
-            Modal::Preview(viewer) => viewer.show(ctx, esc),
+            Modal::Preview(viewer) => self.preview_ui(ctx, viewer, esc),
             Modal::SavingArchiveText { job, path, text, original, close } => {
                 job.poll();
                 if let Some(result) = job.finished.take() {
@@ -3508,6 +3533,7 @@ impl MonkeyCommanderApp {
             Modal::Duplicates(d) => self.duplicates_ui(ctx, d, esc, x_close),
             Modal::MultiRename(d) => self.multi_rename_ui(ctx, d, esc, enter),
             Modal::Connect(d) => self.connect_ui(ctx, d, esc, enter),
+            Modal::Assembly64(d) => self.assembly_ui(ctx, d, esc, enter),
             Modal::Ultimate(d) => self.ultimate_ui(ctx, d, esc),
             Modal::CreateBlankD64(d) => self.blank_d64_ui(ctx, d, esc, enter),
             Modal::Convert(d) => self.convert_ui(ctx, d, esc, enter),
@@ -3528,6 +3554,8 @@ impl MonkeyCommanderApp {
         };
         if keep && matches!(self.modal, Modal::None) {
             self.modal = modal;
+        } else if let Modal::Assembly64(d) = modal {
+            self.assembly_browser = Some(d);
         } else if let Modal::Find(fd) = modal {
             self.find = Some(fd);
         } else if let Modal::Ultimate(d) = modal && d.has_live_screen() {
@@ -3717,6 +3745,21 @@ impl eframe::App for MonkeyCommanderApp {
         }
         #[cfg(windows)]
         self.poll_update(ctx);
+        if let Some(rx) = &self.hvsc_update {
+            use std::sync::mpsc::TryRecvError;
+            let result = match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some(Err("HVSC worker stopped".into())),
+            };
+            if let Some(result) = result {
+                self.hvsc_update = None;
+                match result {
+                    Ok(n) => self.toast(trf!("HVSC обновлено. Файлов SID: {n}", "HVSC song lengths updated for {n} SID files."), false),
+                    Err(e) => self.toast(trf!("Ошибка обновления HVSC: {e}", "HVSC update failed: {e}"), true),
+                }
+            }
+        }
         self.poll_queue(ctx);
         self.poll_archive_edits();
         self.poll_drives();
@@ -3754,6 +3797,7 @@ impl eframe::App for MonkeyCommanderApp {
         self.central(ui);
         self.drag_and_drop(ctx);
         self.detached_ultimate_ui(ctx);
+        self.ultimate_menu_ui(ctx);
         self.modal_ui(ctx);
         self.queue_ui(ctx);
         self.toast_ui(ctx);
@@ -4090,8 +4134,8 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Opt
     let mut right = rect.right() - 10.0;
     if let Some(target) = ultimate {
         let button = Rect::from_min_size(pos2(right - 66.0, cy - b / 2.0), vec2(66.0, b));
-        if let Some(cmd) = ultimate::pane_menu(ui, idx, button, target) {
-            out.actions.push(Action::UltimatePane(target.site.clone(), cmd));
+        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel) {
+            out.actions.push(action);
         }
         right = button.left() - 8.0;
     }

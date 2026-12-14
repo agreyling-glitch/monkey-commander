@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#151619">
   <title>Monkey Commander — Windows file manager for the C64 Ultimate</title>
-  <meta name="description" content="Manage files and disk images on Windows, stream your C64 Ultimate, and use Xbox controller support, a GEOS mouse, drive controls and CPU speed settings.">
+  <meta name="description" content="Manage C64 files on Windows and stream your C64 Ultimate. Explore Assembly64 search, SID timings, the interactive menu and new recording controls.">
   <link rel="canonical" href="https://commander.monkeytactics.com/">
   <meta property="og:title" content="Monkey Commander">
-  <meta property="og:description" content="Explore Live View for the C64 Ultimate and use gamepad, 1351 mouse, disk and turbo controls.">
+  <meta property="og:description" content="Explore Live View, Assembly64, Mount &amp; Run, the Interactive Ultimate Menu and 4K capture.">
   <meta property="og:image" content="https://commander.monkeytactics.com/assets/c64-studio.png">
   <link rel="icon" href="assets/monkey-commander.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -47,7 +47,7 @@
             </details>
           </div>
           <p class="meta">Windows x64 <b>·</b> MIT licensed</p>
-          <a class="preview-link" href="#ultimate-preview">Explore new C64 Ultimate controls <span aria-hidden="true">↓</span></a>
+          <a class="preview-link" href="#ultimate-preview">Explore C64 Ultimate controls <span aria-hidden="true">↓</span></a>
         </div>
         <img class="hero-art" src="assets/c64-studio.png" alt="Pixel art of a Commodore keyboard and CRT displaying an amber mountain sunset." width="1536" height="1024" fetchpriority="high">
       </div>
@@ -59,12 +59,15 @@
       <div class="wrap">
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Features</p>
         <h2>Inside the file manager<span>.</span></h2>
+        <p class="tour-note">New in <strong>0.11.0</strong> · Browse Assembly64, run programs from disk images and control the Ultimate menu with your mouse. <a href="changelog.html">Read the release notes</a>.</p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
             <a href="#archives" class="tour-choice"><span class="feature-icon archive-icon" aria-hidden="true"></span>Archive files</a>
             <a href="#disk-images" class="tour-choice"><span class="feature-icon disk-icon" aria-hidden="true"></span>Commodore disks and Tapecart</a>
             <a href="#c64-ultimate" class="tour-choice"><span class="feature-icon crt-icon" aria-hidden="true"></span>C64 Ultimate live view</a>
+            <a href="#assembly64" class="tour-choice"><span class="feature-icon catalogue-icon" aria-hidden="true"></span>Assembly64 <small>New</small></a>
+            <a href="#interactive-menu" class="tour-choice"><span class="feature-icon menu-icon" aria-hidden="true"></span>Interactive Ultimate Menu <small>New</small></a>
           </div>
           <article class="preview" id="file-panes">
             <div class="demo" aria-label="Illustrated file pane example">
@@ -131,7 +134,8 @@
             </div>
             <p>Choose <strong>File → Create Tapecart volume…</strong> in a local folder or on the connected Ultimate. Open the new volume in one pane, select PRG files in the other, and press <kbd>F5</kbd> to add them.</p>
             <p>Open a OneLoad64 <code>.tcrt</code> volume with <kbd>Enter</kbd> to browse its games as PRG files. With your C64 Ultimate connected, right-click a game and choose <strong>Run on C64 Ultimate</strong>. To copy the game to the other pane, press <kbd>F5</kbd>.</p>
-            <p>Eject a D64 mounted on the Ultimate before adding files with <kbd>F5</kbd>. To build a disk set, select images in the Ultimate’s FTP pane.</p>
+            <p>Eject a mounted D64 before adding files with <kbd>F5</kbd>. For a multi-disk game, mark at least two images in the Ultimate’s FTP pane and right-click one to choose <strong>Create disk set…</strong>.</p>
+            <p><strong>Mount &amp; Run</strong> lets you start a PRG directly from the <kbd>F3</kbd> D64 directory. <a href="#run-disk">See how to select a program</a>.</p>
             <p>To start a cartridge on your C64 Ultimate, right-click a <code>.crt</code> file in a folder on your PC and choose <strong>Run Cart</strong>. If the cartridge is already on the Ultimate’s storage, open its FTP pane and use <strong>Run Cart</strong> there. Starting the cartridge replaces the program running on that C64.</p>
           </article>
           <article class="preview" id="c64-ultimate">
@@ -140,17 +144,51 @@
             </div>
             <h3>Watch and record your C64</h3>
             <p>Stream picture and stereo sound from your Ultimate over Ethernet. Use your PC keyboard or click PETSCII keys in the viewer. Your file panes stay available during playback.</p>
-            <p><a href="#ultimate-preview">Explore the new Live View menus</a> for gamepads, a 1351 mouse, disk drives and CPU speed.</p>
+            <p><a href="#ultimate-preview">Explore Live View controls</a> for gamepads, a 1351 mouse, disk drives and CPU speed.</p>
             <p>Choose <strong>Capture → Start recording…</strong> to record an MP4 with stereo sound. Choose <strong>Stop recording</strong> to finish. For a separate copy of the original 16-bit audio, enable <strong>Save lossless stereo WAV</strong> before recording.</p>
+            <p><strong>Recording settings</strong> let you choose native resolution through 4K and mix original video or sound with your playback settings. <a href="#recording">Compare capture options</a>.</p>
             <p>To catch a moment after it happens, turn on <strong>Capture → Keep last 30 seconds</strong>. Press <kbd>Alt+F3</kbd> to save the replay and a matching PNG screenshot in your capture folder.</p>
             <p>Press <kbd>Alt+F2</kbd> to copy the C64 picture to the clipboard with your current border, filter, and CRT shader settings. Turn on <strong>Capture → Capture to folder</strong> to also save each screenshot as a PNG.</p>
+          </article>
+          <article class="preview" id="assembly64">
+            <div class="demo catalogue-demo" role="img" aria-label="Assembly64 example with a disk image and a preview of its directory">
+              <div class="demo-title">Assembly64 <span>● Connected</span></div>
+              <div class="panes">
+                <div><strong>Release files</strong><code class="selected">DEMO.D64</code><code>THEME.SID</code><code>README.TXT</code></div>
+                <div><strong>Mount &amp; Run</strong><code class="selected">START&nbsp; PRG</code><code>PART2&nbsp; PRG</code><code>PART3&nbsp; PRG</code></div>
+              </div>
+            </div>
+            <h3>Find a release and play it on your C64</h3>
+            <p>Open <strong>Tools → Assembly64…</strong> to search by title or try <code>year:1987 category:games</code>. Narrow the results by source, rating or date. Save a search to run it again, or star individual releases.</p>
+            <p>Open a release and press <kbd>F3</kbd> to preview a file. Press <kbd>F5</kbd> to download it. With an Ultimate connected you can also run a program, start a cartridge, play a SID or mount a disk directly from the catalogue.</p>
+            <p>Click <strong>Ultimate disconnected</strong> to connect without losing your place. The main window opens an FTP tab with the purple <strong>C64</strong> menu and keeps your previous tab available.</p>
+            <p><a href="#run-disk">Launch a program from a D64</a> or <a href="#sid-lengths">check SID subtune lengths</a>.</p>
+          </article>
+          <article class="preview" id="interactive-menu">
+            <div class="demo firmware-demo">
+              <div class="demo-title">Menu preview
+                <div role="group" aria-label="Preview appearance" hidden>
+                  <button type="button" aria-pressed="true">Classic</button>
+                  <button type="button" aria-pressed="false">Modern</button>
+                </div>
+              </div>
+              <div class="firmware-screen" role="img" aria-label="Illustration of the Ultimate file browser with a disk image selected">
+                <div>COMMODORE 64<br>ULTIMATE</div>
+                <div class="firmware-list"><span>Games</span><span>Music</span><span>DEMO.D64</span></div>
+                <div>/SD/ <span>F7=Help</span></div>
+              </div>
+            </div>
+            <h3>Navigate the Ultimate menu from Windows</h3>
+            <p>Choose <strong>C64 ▾ → Interactive Ultimate Menu</strong> in a connected FTP pane or the Live screen. The resizable viewer follows your device’s menu, even when video streaming is off. It requires firmware 3.15 or later.</p>
+            <p>Switch between <strong>Classic</strong> bitmap text and the <strong>Modern</strong> app theme. Use <kbd>Ctrl+F</kbd> to highlight matching rows and <strong>Copy screen</strong> to copy the visible text.</p>
+            <p><a href="#menu-controls">Learn the mouse and keyboard controls</a>.</p>
           </article>
         </div>
       </div>
     </section>
     <section id="ultimate-preview" class="ultimate-preview" aria-labelledby="ultimate-heading">
       <div class="wrap">
-        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> C64 Ultimate · New in v0.10.0</p>
+        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> C64 Ultimate · Live View</p>
         <h2 id="ultimate-heading">From games to GEOS<span>.</span></h2>
         <p class="preview-intro">Use your Windows mouse and gamepad in Live View, manage disks and adjust CPU speed while you play.</p>
         <div class="ultimate-grid">
@@ -185,14 +223,14 @@
             <p>Pause the C64 CPU from either C64 menu while the stream stays open. Hardware timers keep running. Drag the dotted corner to resize Live View, or use the status bar to check port assignments and swap status.</p>
           </article>
         </div>
-        <a class="preview-link" href="#ultimate-setup">See the setup guides <span aria-hidden="true">↓</span></a>
+        <a class="preview-link" href="#quick-start">See the setup guides <span aria-hidden="true">↓</span></a>
       </div>
     </section>
     <section id="quick-start" class="guide"><div class="wrap guide-inner">
       <div><p class="eyebrow"><span class="bars" aria-hidden="true"></span> Quick start</p><h2>Get up<br> and running<span>.</span></h2></div>
       <div class="guide-steps">
         <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p></details>
-        <details><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>Tools → C64 Ultimate → Live screen</strong> for video and sound. To allow the two streams through Windows Firewall, select the optional firewall step in the installer or choose <strong>Stream → Configure firewall</strong> in the viewer.</p></details>
+        <details><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>C64 ▾ → Live View</strong> for video and sound. To allow the two streams through Windows Firewall, select the optional firewall step in the installer or choose <strong>Stream → Configure firewall</strong> in the viewer.</p></details>
         <details id="ultimate-setup">
           <summary>Set up Wi-Fi wake</summary>
           <p>Enable <strong>Wake On Wi-Fi</strong> on the Ultimate. While it’s online, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate → Find Ultimate devices</strong> and select <strong>Use this device</strong>. Check the addresses with <strong>Test connections</strong> and save the profile. Leave the C64 connected to power. Next time, choose <strong>Wake and Connect</strong>.</p>
@@ -200,14 +238,48 @@
         <details>
           <summary>Assign a gamepad or mouse</summary>
           <p>In <strong>Live View → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
-          <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd> and select <strong>COMM 1351</strong> using the joystick. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
+          <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd>, use the cursor keys to select <strong>COMM 1351</strong> and press <kbd>Return</kbd>. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
         </details>
         <details>
           <summary>Mount a writable disk copy</summary>
-          <p>Select a local disk image and open <strong>Tools → C64 Ultimate</strong>. Choose <strong>Read/write</strong> on the drive, browse to a folder on the Ultimate and select <strong>Copy and mount</strong>. Monkey Commander verifies the new copy and leaves your PC file unchanged. Existing files are never overwritten.</p>
+          <p>Right-click a local disk image and choose <strong>C64 Ultimate…</strong>. Choose <strong>Read/write</strong> on the drive, browse to a folder on the Ultimate and select <strong>Copy and mount</strong>. Monkey Commander verifies the new copy and leaves your PC file unchanged. Existing files are never overwritten.</p>
           <p>Use <strong>Read-only</strong> to block changes or <strong>Temporary</strong> to discard them on eject or remount. Wait for disk activity to stop before changing modes. The padlock reflects the last mode applied on this connection. The firmware doesn’t report the current write mode.</p>
         </details>
-        <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Choose <strong>Tools → Create disk set</strong>, order the images, and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> when the game prompts you.</p></details>
+        <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Right-click a marked image and choose <strong>Create disk set…</strong>. You can also choose <strong>C64 ▾ → Create disk set…</strong>. Order the images and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> in <strong>C64 ▾ → Information</strong> when the game prompts you.</p></details>
+        <details id="run-disk">
+          <summary>Run a PRG inside a D64 <small>New</small></summary>
+          <p>Choose a D64 in Assembly64 or press <kbd>F3</kbd> on a disk image in a file pane. Choose the drive your program expects, usually Drive A (8). <strong>Mount &amp; Run</strong> starts the first readable PRG by default. To start a different program, double-click its directory entry or right-click it and choose <strong>Run on Ultimate</strong>.</p>
+          <p>This replaces the mounted disk, resets the C64 and keeps the image mounted read-only for later loads. To mount without starting a program, use the disk icon in Assembly64.</p>
+          <p>Wait for disk activity to stop, then choose <strong>Drives → Eject</strong> in Live View or <strong>C64 ▾ → Drives → Eject</strong> in the FTP pane. During the same connection, the menu shows the original upload name when it can match the temporary disk ID.</p>
+        </details>
+        <details id="sid-lengths">
+          <summary>Play SID subtunes with HVSC timings <small>New</small></summary>
+          <p>Press <kbd>F3</kbd> on a SID file or preview it in Assembly64. Monkey Commander downloads the High Voltage SID Collection song length database on first use and matches files locally. A match shows the duration of each subtune and sends those timings to the Ultimate for playback.</p>
+          <p>Use <strong>C64 ▾ → Previous subtune</strong> or <strong>Next subtune</strong> to switch tracks. An unmatched tune keeps the firmware’s usual timing. Choose <strong>Tools → Update HVSC song lengths</strong> to refresh the database, then reopen the file.</p>
+        </details>
+        <details id="menu-controls">
+          <summary>Control the Ultimate menu <small>New</small></summary>
+          <p>Choose <strong>C64 ▾ → Interactive Ultimate Menu</strong>. If the menu is closed, choose <strong>Open menu</strong>. This may pause the C64. Enable <strong>Auto-show</strong> and leave the viewer open or minimized to bring it forward when the device menu opens.</p>
+          <p>Click to select, double-click to activate, scroll to move and right-click to go back. On a confirmation prompt, click the desired button and check the highlight before pressing <kbd>Return</kbd>. Use the arrow keys if the viewer can’t identify the selection.</p>
+          <p><strong>Close menu</strong> returns to the C64. Closing the viewer window alone leaves the device menu as it was.</p>
+        </details>
+        <details id="picture-audio">
+          <summary>Adjust picture and SID sound <small>New</small></summary>
+          <p>In Live View, choose <strong>Picture → Colour palette</strong> to try Pepto, Colodore, VICE or Grayscale, or import a 16-colour <code>.vpl</code> file. Adjust <strong>Scanlines</strong> independently of the CRT shader. <strong>C64 → Video standard</strong> switches supported PAL and NTSC modes without saving to flash.</p>
+          <p><strong>Audio</strong> controls PC volume, balance, mono, channel swap and mute. <strong>Audio mixer…</strong> changes the Ultimate’s output, including the sound sent to new recordings. Watch the stereo meters, adjust individual sources or choose one of six presets.</p>
+          <p>Open <strong>UltiSID settings…</strong> for filter curves, resonance, combined waveforms and digital sample levels. The Audio menu also includes SID addressing, automatic configuration and read-only socket information.</p>
+        </details>
+        <details id="recording">
+          <summary>Choose what goes into a recording <small>New</small></summary>
+          <p>Open <strong>Capture → Recording settings</strong> before recording. Start with <strong>Original C64 output</strong>, <strong>Original stereo</strong> and <strong>Native</strong>, or choose a resolution up to 4K. Set video and audio independently.</p>
+          <p><strong>As displayed</strong> includes palette changes, scanlines, CRT effects and border settings. The monitor artwork, keyboard and menus stay out of the movie. <strong>As heard</strong> follows PC playback controls, so muting the sound also records silence.</p>
+          <p><strong>Save lossless stereo WAV</strong> keeps a separate copy of the original stereo audio. The 30-second replay always uses native video and original stereo.</p>
+        </details>
+        <details id="petscii">
+          <summary>Type PETSCII graphics <small>New</small></summary>
+          <p>On the Live screen’s virtual keyboard, click left Shift to reveal the left graphics or right Shift for the right graphics. Click a key to type its symbol. In the uppercase graphics set, right Shift followed by <kbd>S</kbd> types ♥.</p>
+          <p>Click <kbd>C=</kbd> for the Commodore modifier on the next key. On the GEOS desktop, click <kbd>C=</kbd> then <kbd>I</kbd> to open the input driver chooser. The physical shortcut is <kbd>Alt+I</kbd>.</p>
+        </details>
       </div>
     </div></section>
   </main>

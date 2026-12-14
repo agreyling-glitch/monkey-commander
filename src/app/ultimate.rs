@@ -6,6 +6,8 @@ use monkey_commander_infra::ultimate::PerformanceChange;
 mod keyboard;
 mod live_screen;
 mod live_window;
+mod menu_viewer;
+pub(super) use menu_viewer::MenuViewer;
 mod pane_menu;
 pub(super) use pane_menu::{button_fill, pane_menu};
 pub use pane_menu::PaneCommand;
@@ -76,7 +78,7 @@ fn machine_label(action: MachineAction) -> &'static str {
     }
 }
 
-fn target_label(target: &UltimateTarget) -> String {
+pub(super) fn target_label(target: &UltimateTarget) -> String {
     if target.name.is_empty() || target.name == target.site.host {
         format!("{}:{}", target.site.host, target.http_port)
     } else {
@@ -118,6 +120,7 @@ enum Request {
     Performance(PerformanceChange),
     Wake,
     SetJoystickMode(&'static str),
+    SetVideoStandard(&'static str),
     Refresh,
     FreezeCrt(PathBuf),
     Sid(SidControl),
@@ -127,6 +130,7 @@ enum Request {
     Eject(Drive),
     Remount(Drive, String, MountMode),
     Perform(MediaAction, MediaSource),
+    MountRun(Drive, PathBuf, Arc<[u8]>, Option<usize>),
     MountSet(DiskMount),
 }
 
@@ -302,6 +306,14 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
             wake.run(target.http_port)?;
             Some(tr!("C64 доступен.", "C64 is online.").to_string())
         }
+        Request::SetVideoStandard(mode) => {
+            client.set_video_standard(mode)?;
+            let current = client.video_standard()?.current;
+            if current != mode {
+                return Err(trf!("Запрошен {mode}, Ultimate сообщает {current}.", "Requested {mode}, Ultimate reports {current}."));
+            }
+            Some(trf!("Видеостандарт C64: {current}", "C64 video standard: {current}"))
+        }
         Request::SetJoystickMode(mode) => {
             client.set_joystick_mode(mode)?;
             let mode = client.joystick_mode()?.current;
@@ -313,7 +325,12 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
         }
         Request::Sid(control) => {
             client.control_sid(control)?;
-            None
+            if matches!(control, SidControl::Next | SidControl::Previous) {
+                Some(match client.sid_position() {
+                    Some((song, count)) => trf!("Подмелодия SID {song} / {count}", "SID subtune {song} / {count}"),
+                    None => tr!("Клавиша SID отправлена", "SID player key sent").into(),
+                })
+            } else { None }
         }
         Request::MountSet(mount) => {
             client.mount_disk_in_set(mount.drive, mount.expected.as_deref(), &mount.image)?;
@@ -348,11 +365,27 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
             client.remount_image(drive, &image, mode)?;
             Some(format!("{} · {}", drive_name(drive), drives::label(mode)))
         }
+        Request::MountRun(drive, path, bytes, slot) => {
+            let name = client.mount_and_run_d64(drive, &path, bytes, slot)?;
+            Some(trf!("{} · Запущена программа {name}", "{} · Started {name}", drive_name(drive)))
+        }
         Request::Perform(action, source) => {
-            client.perform(action, &source)?;
+            if let (MediaAction::PlaySid, MediaSource::Device(path)) = (action, &source) {
+                // Preserve on-device playback even if FTP metadata is unavailable.
+                let sid = xfer::read_limited(&target.site.path(path), monkey_commander_infra::hvsc::SID_LIMIT)
+                    .map(|(mut data, size)| {
+                        if data.len() as u64 != size { data.truncate(18); }
+                        data
+                    }).unwrap_or_default();
+                client.play_device_sid(path, &sid)?;
+            } else {
+                client.perform(action, &source)?;
+            }
             Some(match action {
                 MediaAction::RunPrg => tr!("Программа запущена", "Program started").into(),
                 MediaAction::RunCrt => tr!("Картридж запущен", "Cartridge started").into(),
+                MediaAction::PlaySid if client.sid_has_lengths() =>
+                    tr!("Воспроизведение SID с длительностями HVSC", "SID playback started with HVSC timings").into(),
                 MediaAction::PlaySid => tr!("Воспроизведение SID начато", "SID playback started").into(),
                 MediaAction::Mount { drive, mode } => format!("{} · {}", drive_name(drive), drives::label(mode)),
             })
@@ -388,6 +421,7 @@ pub(super) struct UltimateDialog {
     drive_options: [drives::Options; 2],
     save_mode: Option<(String, MountMode)>,
     live_information: bool,
+    menu_requested: Option<UltimateTarget>,
     confirm_machine: Option<MachineAction>,
     status: Option<Status>,
     notice: Option<Notice>,
@@ -400,13 +434,18 @@ impl UltimateDialog {
         let selected = (targets.len() == 1).then_some(0);
         Self {
             command_only: false, file, set_editor: None, live_screen: None, targets, selected, refresh: selected.is_some(), drive_options: Default::default(), save_mode: None,
-            live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
+            menu_requested: None, live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
         }
     }
 
     fn start(&mut self, ctx: &egui::Context, request: Request) {
         if self.pending.is_some() { return; }
         let Some(target) = self.selected.map(|i| self.targets[i].clone()) else { return };
+        if matches!(request, Request::SetVideoStandard(_))
+            && self.live_screen.as_ref().is_some_and(|screen| screen.control_target.client.video_standard_busy()) {
+            self.error = Some(tr!("Остановите запись перед сменой стандарта.", "Stop recording before changing video standard.").into());
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let wake = waker(ctx);
         if matches!(request, Request::SetJoystickMode(_)) && let Some(screen) = &mut self.live_screen {
@@ -419,7 +458,7 @@ impl UltimateDialog {
             Request::MountSet(mount) => Some(DiskChange::Set(mount.clone())),
             Request::Perform(MediaAction::Mount { drive, mode }, MediaSource::Device(image))
             | Request::Remount(drive, image, mode) => Some(DiskChange::Image(*drive, image.clone(), *mode)),
-            Request::Perform(MediaAction::Mount { drive, .. }, _) | Request::Eject(drive) => Some(DiskChange::Other(*drive)),
+            Request::MountRun(drive, ..) | Request::Perform(MediaAction::Mount { drive, .. }, _) | Request::Eject(drive) => Some(DiskChange::Other(*drive)),
             Request::Machine(MachineAction::PowerOff) => Some(DiskChange::PowerOff),
             _ => None,
         };
@@ -522,13 +561,13 @@ impl UltimateDialog {
         if let Some(screen) = &mut self.live_screen { screen.release_keyboard(); }
     }
 
-    fn machine_buttons(&mut self, ui: &mut Ui, picture: config::LivePicture, other_viewer: bool) -> (bool, Option<Request>) {
+    fn machine_buttons(&mut self, ui: &mut Ui, picture: config::LivePicture, audio: config::Playback, other_viewer: bool) -> (bool, Option<Request>) {
         let Some(selected) = self.selected else { return (false, None) };
         ui.add_enabled_ui(self.pending.is_none() && !self.refresh, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let open = ui.add_enabled(!other_viewer, egui::Button::new(RichText::new(tr!("Экран C64", "Live screen")).strong().color(TEXT())).fill(BLUE_SOFT()))
                     .on_disabled_hover_text(tr!("Закройте экран другого Ultimate перед открытием этого.", "Close the other Ultimate’s Live screen to open this one.")).clicked();
-                if open { self.open_live(ui.ctx(), selected, picture); }
+                if open { self.open_live(ui.ctx(), selected, picture, audio); }
                 let request = self.machine_action_buttons(ui);
                 if self.live_screen.is_some() && self.confirm_machine.is_some() {
                     self.release_keyboard();
@@ -556,7 +595,7 @@ impl UltimateDialog {
         menu.then_some(Request::Machine(MachineAction::MenuButton))
     }
 
-    fn open_live(&mut self, ctx: &egui::Context, selected: usize, picture: config::LivePicture) {
+    fn open_live(&mut self, ctx: &egui::Context, selected: usize, picture: config::LivePicture, audio: config::Playback) {
         if self.has_live_screen() {
             ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
         } else {
@@ -575,7 +614,7 @@ impl UltimateDialog {
                     return;
                 }
             }
-            let mut screen = LiveScreen::open(target, ctx, picture);
+            let mut screen = LiveScreen::open(target, ctx, picture, audio);
             // Disk operations use the FTP session even when video needs a different Ethernet route.
             screen.control_target = self.targets[selected].clone();
             self.live_screen = Some(screen);
@@ -787,12 +826,21 @@ impl MonkeyCommanderApp {
         self.launch_source(ctx, target, action, source);
     }
 
-    fn launch_source(&mut self, ctx: &egui::Context, target: UltimateTarget, action: MediaAction, source: MediaSource) {
+    pub(super) fn launch_source(&mut self, ctx: &egui::Context, target: UltimateTarget, action: MediaAction, source: MediaSource) {
         let mut action = action;
         if let (MediaAction::Mount { mode, .. }, MediaSource::Device(image)) = (&mut action, &source)
         {
             *mode = drives::preference(&self.settings, &target, image);
         }
+        self.launch_request(ctx, target, Request::Perform(action, source));
+    }
+
+    pub(super) fn launch_d64(&mut self, ctx: &egui::Context, target: UltimateTarget, drive: Drive,
+        path: PathBuf, bytes: Arc<[u8]>, slot: Option<usize>) {
+        self.launch_request(ctx, target, Request::MountRun(drive, path, bytes, slot));
+    }
+
+    fn launch_request(&mut self, ctx: &egui::Context, target: UltimateTarget, request: Request) {
         let mut d = self.ultimate_controller(UltimateDialog::new(None, vec![target]));
         if d.pending.is_some() || d.confirm_machine.is_some() {
             self.detached_ultimate = Some(d);
@@ -801,7 +849,7 @@ impl MonkeyCommanderApp {
         }
         d.command_only = true;
         d.refresh = false;
-        d.start(ctx, Request::Perform(action, source));
+        d.start(ctx, request);
         self.modal = Modal::Ultimate(d);
     }
 
@@ -855,10 +903,14 @@ impl MonkeyCommanderApp {
         let previous = self.settings.live_capture.clone();
         let previous_ports = self.settings.live_joysticks;
         let mut changed = false;
-        if let Some(picture) = d.live_window_ui(ctx, embedded_close, &mut self.settings.live_capture, &mut self.settings.live_joysticks)
-            && picture != self.settings.live_picture {
+        if let Some((picture, audio)) = d.live_window_ui(ctx, embedded_close, &mut self.settings.live_capture, &mut self.settings.live_joysticks)
+            && (picture != self.settings.live_picture || audio != self.settings.live_audio) {
+            self.settings.live_audio = audio;
             self.settings.live_picture = picture;
             changed = true;
+        }
+        if let Some(target) = d.menu_requested.take() {
+            self.open_menu_viewer(ctx, target);
         }
         if changed || previous != self.settings.live_capture || previous_ports != self.settings.live_joysticks {
             self.save_settings();
@@ -956,7 +1008,7 @@ impl MonkeyCommanderApp {
                         editor.controls(ui, peripherals, &self.ultimate_disk_sets, &d.targets[0].client)
                     }).inner.map(Request::MountSet)
                 } else {
-                    let (open_live, machine) = d.machine_buttons(ui, self.settings.live_picture, self.detached_ultimate.is_some());
+                    let (open_live, machine) = d.machine_buttons(ui, self.settings.live_picture, self.settings.live_audio, self.detached_ultimate.is_some());
                     close |= open_live && !ctx.embed_viewports();
                     ui.add_space(8.0);
                     let media = egui::ScrollArea::vertical()
@@ -1078,7 +1130,7 @@ mod tests {
                 if let Some(action) = d.confirm_machine {
                     if let Some(Request::Machine(action)) = d.confirm_machine_ui(&ctx, action, esc) { sent = Some(action); }
                 } else {
-                    if let Some(Request::Machine(action)) = d.machine_buttons(ui, Default::default(), false).1 { sent = Some(action); }
+                    if let Some(Request::Machine(action)) = d.machine_buttons(ui, Default::default(), Default::default(), false).1 { sent = Some(action); }
                 }
             });
             out.textures_delta.clear();
