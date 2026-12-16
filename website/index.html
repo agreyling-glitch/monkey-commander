@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#151619">
   <title>Monkey Commander — Windows file manager for the C64 Ultimate</title>
-  <meta name="description" content="Manage C64 files on Windows and stream your C64 Ultimate. Explore Assembly64 search, SID timings, the interactive menu and new recording controls.">
+  <meta name="description" content="Browse C64 games by cover, compare Ultimate settings and resume supported games from save states. Manage disks, stream and record your C64 on Windows.">
   <link rel="canonical" href="https://commander.monkeytactics.com/">
   <meta property="og:title" content="Monkey Commander">
-  <meta property="og:description" content="Explore Live View, Assembly64, Mount &amp; Run, the Interactive Ultimate Menu and 4K capture.">
+  <meta property="og:description" content="Explore the Game Library, Ultimate profiles, save states, Assembly64 and Live View on Windows.">
   <meta property="og:image" content="https://commander.monkeytactics.com/assets/c64-studio.png">
   <link rel="icon" href="assets/monkey-commander.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -59,15 +59,18 @@
       <div class="wrap">
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Features</p>
         <h2>Inside the file manager<span>.</span></h2>
-        <p class="tour-note">New in <strong>0.12.0</strong> · Browse the Game Library, assign settings profiles and resume supported games from saved checkpoints. <a href="changelog.html">Read the release notes</a>.</p>
+        <p class="tour-note">New in <strong>0.12.0</strong> · Browse the <a href="#game-library">Game Library</a>, assign <a href="#configuration">settings profiles</a> and resume supported games from <a href="#save-states">saved checkpoints</a>. <a href="changelog.html">Read the release notes</a>.</p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
+            <a href="#game-library" class="tour-choice"><span class="feature-icon shelf-icon" aria-hidden="true"></span>Game Library <small>New</small></a>
+            <a href="#configuration" class="tour-choice"><span class="feature-icon settings-icon" aria-hidden="true"></span>Ultimate profiles <small>New</small></a>
+            <a href="#save-states" class="tour-choice"><span class="feature-icon save-icon" aria-hidden="true"></span>Save states <small>New</small></a>
             <a href="#archives" class="tour-choice"><span class="feature-icon archive-icon" aria-hidden="true"></span>Archive files</a>
             <a href="#disk-images" class="tour-choice"><span class="feature-icon disk-icon" aria-hidden="true"></span>Commodore disks and Tapecart</a>
             <a href="#c64-ultimate" class="tour-choice"><span class="feature-icon crt-icon" aria-hidden="true"></span>C64 Ultimate live view</a>
-            <a href="#assembly64" class="tour-choice"><span class="feature-icon catalogue-icon" aria-hidden="true"></span>Assembly64 <small>New</small></a>
-            <a href="#interactive-menu" class="tour-choice"><span class="feature-icon menu-icon" aria-hidden="true"></span>Interactive Ultimate Menu <small>New</small></a>
+            <a href="#assembly64" class="tour-choice"><span class="feature-icon catalogue-icon" aria-hidden="true"></span>Assembly64</a>
+            <a href="#interactive-menu" class="tour-choice"><span class="feature-icon menu-icon" aria-hidden="true"></span>Interactive Ultimate Menu</a>
           </div>
           <article class="preview" id="file-panes">
             <div class="demo" aria-label="Illustrated file pane example">
@@ -79,6 +82,50 @@
             </div>
             <h3>Work across two locations</h3>
             <p>Keep a local folder, SMB share, or FTP server in either pane. Press <kbd>F5</kbd> to copy selected files across while you keep browsing.</p>
+          </article>
+          <article class="preview" id="game-library">
+            <div class="demo" aria-label="Example Game Library shelf">
+              <div class="demo-title">Game Library <span>Cover shelf</span></div>
+              <div class="shelf-demo">
+                <div>Frogger<small>CRT · PRG</small></div>
+                <div>Wizball<small>CRT · D64</small></div>
+                <div>The Last Ninja<small>D64</small></div>
+              </div>
+            </div>
+            <h3>Find one game across several formats</h3>
+            <p>Open <strong>Tools → Game Library</strong> to bring together folders from your PC, the Ultimate SD card and releases from Assembly64. Each title has one cover, with a version selector for its different files.</p>
+            <p>Switch to <strong>Library inspector</strong> to compare editions, find a soundtrack or give one version a different settings profile. Your favourites and play history follow you between views.</p>
+            <p><a href="#library-start">Build your shelf</a> · <a href="#inspector">Compare versions</a> · <a href="#artwork">View artwork</a> · <a href="#matching">Find missing details</a></p>
+          </article>
+          <article class="preview" id="configuration">
+            <div class="demo" aria-label="Example comparison with a saved profile">
+              <div class="demo-title">Configuration <span>Daily Driver</span></div>
+              <div class="settings-demo">
+                <strong>Setting</strong><strong>Current</strong><strong>Saved</strong>
+                <span>System mode</span><span>NTSC</span><b>PAL</b>
+                <span>Drive A</span><span>1571</span><b>1541</b>
+                <span>Drive B</span><span>Disabled</span><span>Disabled</span>
+              </div>
+            </div>
+            <h3>See what a profile will change</h3>
+            <p>Open <strong>C64 → Configuration…</strong> from a connected pane or Live View. The Settings Inspector shows current and saved values together. Select just the differences you want to apply.</p>
+            <p>Keep a daily setup, link another profile to a game or save a snapshot before a firmware update. Monkey Commander makes a recovery copy before applying changes.</p>
+            <p><a href="#profiles">Save and apply profiles</a> · <a href="#backups">Restore a backup</a> · <a href="#firmware">Compare firmware settings</a></p>
+          </article>
+          <article class="preview" id="save-states">
+            <div class="demo" aria-label="Example checkpoint history">
+              <div class="demo-title">Save states <span>The Last Ninja</span></div>
+              <div class="checkpoint-demo">
+                <strong>Level 1 · Crossroads</strong>
+                <span>Action Replay · D64 (2 parts)</span>
+                <span>Quick save</span>
+                <span>Action Replay · D64 (2 parts)</span>
+              </div>
+            </div>
+            <h3>Return to a saved moment</h3>
+            <p>Choose a supported game version in the library and name a checkpoint. Keep Live View open for a thumbnail. <strong>Resume</strong> loads the newest save for that version. Open <strong>Save states</strong> to pick an earlier one.</p>
+            <p>Native capture supports specific PAL editions of Wizball and Frogger. Experimental Action Replay Professional v5 support also works with a manually loaded cartridge and a physical freezer switch.</p>
+            <p><a href="#native-saves">Check native support</a> · <a href="#action-replay">Use Action Replay</a> · <a href="#two-part">Restore a two-part save</a></p>
           </article>
           <article class="preview" id="archives">
             <div class="demo" aria-label="Example archive open in a file pane">
@@ -105,7 +152,7 @@
                 </tbody>
               </table>
             </div>
-            <p>Editing and adding files requires an unencrypted archive.</p>
+            <p>You can edit or add files in an unencrypted archive. If a ZIP entry’s filename differs between its headers, Monkey Commander stops extraction before writing that entry’s contents.</p>
           </article>
           <article class="preview" id="disk-images">
             <div class="demo disk-demo" aria-label="Example directory of a blank D64 disk">
@@ -132,7 +179,7 @@
                 </tbody>
               </table>
             </div>
-            <p><strong>Coming next</strong> · Mount G81 disk images on compatible Ultimate firmware. <a href="#media-formats">See P00, MOD and G81 support</a>.</p>
+            <p>Mount G81 disk images on compatible Ultimate firmware. <a href="#media-formats">See P00, MOD and G81 support</a>.</p>
             <p>Choose <strong>File → Create Tapecart volume…</strong> in a local folder or on the connected Ultimate. Open the new volume in one pane, select PRG files in the other, and press <kbd>F5</kbd> to add them.</p>
             <p>Open a OneLoad64 <code>.tcrt</code> volume with <kbd>Enter</kbd> to browse its games as PRG files. With your C64 Ultimate connected, right-click a game and choose <strong>Run on C64 Ultimate</strong>. To copy the game to the other pane, press <kbd>F5</kbd>.</p>
             <p>Eject a mounted D64 before adding files with <kbd>F5</kbd>. For a multi-disk game, mark at least two images in the Ultimate’s FTP pane and right-click one to choose <strong>Create disk set…</strong>.</p>
@@ -162,8 +209,9 @@
             <h3>Find a release and play it on your C64</h3>
             <p>Open <strong>Tools → Assembly64…</strong> to search by title or try <code>year:1987 category:games</code>. Narrow the results by source, rating or date. Save a search to run it again, or star individual releases.</p>
             <p>Open a release and press <kbd>F3</kbd> to preview a file. Press <kbd>F5</kbd> to download it. With an Ultimate connected you can also run a program, start a cartridge, play a SID or mount a disk directly from the catalogue.</p>
+            <p>Choose <strong>Add to Game Library</strong> to keep a release on your <a href="#game-library">Cover shelf</a>.</p>
             <p>Click <strong>Ultimate disconnected</strong> to connect without losing your place. The main window opens an FTP tab with the purple <strong>C64</strong> menu and keeps your previous tab available.</p>
-            <p><strong>Coming next</strong> · <a href="#media-formats">Run P00 programs, play MOD music and mount G81 disks</a> directly from Assembly64.</p>
+            <p><a href="#media-formats">Run P00 programs, play MOD music and mount G81 disks</a> directly from Assembly64.</p>
             <p><a href="#run-disk">Launch a program from a D64</a> or <a href="#sid-lengths">check SID subtune lengths</a>.</p>
           </article>
           <article class="preview" id="interactive-menu">
@@ -213,7 +261,7 @@
             <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="3"/><path d="M2 18h28M8 12h16m-3 10h3"/></svg>
             <h3>Manage drives and disk writes</h3>
             <p>Protect an image, save edits to a working copy or try temporary writes that disappear on eject. Open <strong>Drives</strong> to check what’s mounted, remount a disk or switch an empty drive on or off.</p>
-            <p><strong>Coming next</strong> · <a href="#drive-controls">Reset one drive or switch its type</a> between 1541, 1571 and 1581.</p>
+            <p><a href="#drive-controls">Reset one drive or switch its type</a> between 1541, 1571 and 1581.</p>
           </article>
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 25a14 14 0 1 1 24 0M6 11l3 2m7-9v4m10 3-3 2m-7 7 5-9"/><circle cx="16" cy="20" r="2"/></svg>
@@ -243,6 +291,60 @@
           <p>In <strong>Live View → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
           <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd>, use the cursor keys to select <strong>COMM 1351</strong> and press <kbd>Return</kbd>. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
         </details>
+        <details id="library-start">
+          <summary>Build your Cover shelf</summary>
+          <p>In <strong>Tools → Game Library</strong>, choose <strong>Add folder…</strong> to scan your PC, including subfolders. For the Ultimate, open a folder under <code>/SD</code> in its FTP pane, then choose <strong>Scan SD folder</strong>. Without a matching open folder, the scan starts at <code>/SD</code>.</p>
+          <p>In Assembly64 select a file and choose <strong>Add to Game Library</strong>. You can browse the catalogue offline. Launching an Assembly64 entry downloads its file on demand.</p>
+          <p>Choose a title and a connected Ultimate. <strong>Play</strong> starts a program or cartridge. For a D64, <strong>Mount in A</strong> leaves you in control of loading. <strong>Mount &amp; run</strong> resets the C64 and starts the first readable PRG on the read-only disk.</p>
+        </details>
+        <details id="inspector">
+          <summary>Compare versions in Library inspector</summary>
+          <p>Open <strong>Versions</strong> to check formats and locations. Choose <strong>Version</strong> and mark it <strong>Preferred</strong> to remember a particular copy. <strong>Library settings → Format priority</strong> sets the order for other titles. Use <strong>Manage…</strong> to split or merge titles without moving files.</p>
+          <p>Open <strong>Music</strong> for linked SID or MOD tracks. In <strong>Configuration</strong>, set a game’s <strong>Profile</strong> or use <strong>Override</strong> for one version. Choose <strong>Review…</strong> and confirm the changes before playing. Launching alone uses the current device settings.</p>
+        </details>
+        <details id="artwork">
+          <summary>Enlarge artwork or restore the original cover</summary>
+          <p>Select a game and press <kbd>F3</kbd> for the Artwork Viewer. In <strong>Library inspector → Overview</strong>, switch between <strong>Cover</strong> and <strong>Screenshot</strong> when both are available.</p>
+          <p>Click <strong>Choose custom cover…</strong> to link a PNG, JPEG or WebP. <strong>Restore cover</strong> returns all versions to the matched artwork and leaves your local image on disk. If no match exists, the shelf shows a placeholder.</p>
+        </details>
+        <details id="matching">
+          <summary>Find missing covers and game details</summary>
+          <p>Open <strong>Artwork &amp; data → Coverage</strong> and select <strong>Missing artwork</strong>, <strong>Missing details</strong> or <strong>Review</strong>. Choose <strong>Match sources…</strong> to check an edition against Assembly64, GameBase64 or CSDb. Confirm the title before selecting <strong>Use this match</strong>.</p>
+          <p><strong>Import GameBase64…</strong> reads an extracted database and images, or a folder of title-named covers. Keep the originals in place. In <strong>Sources &amp; cache</strong>, retry missing images or enable <strong>Use cached artwork and data only</strong> for offline browsing. <a href="third-party-notices.html#library-sources">See data sources and credits</a>.</p>
+        </details>
+        <details id="profiles">
+          <summary>Save and apply an Ultimate profile</summary>
+          <p>Connect your Ultimate and choose <strong>C64 → Configuration… → Profiles</strong>. Enter a name, choose whether to include Live View preferences and click <strong>Save current as profile</strong>. Under <strong>Profile storage</strong>, choose <strong>Open folder</strong> or <strong>Copy path</strong>.</p>
+          <p>Click <strong>Compare</strong> next to a saved profile. Turn on <strong>Differences only</strong> and select individual settings or categories. Eject disks before changing drive settings. Check <strong>Review</strong> for all selected changes, including any hidden by filters, then confirm.</p>
+          <p><strong>Save to flash</strong> persists the entire current device configuration. Use it only when you want to keep all current settings after a reboot.</p>
+        </details>
+        <details id="backups">
+          <summary>Back up settings and recover changes</summary>
+          <p>In <strong>Configuration → Backup → Save JSON…</strong>, include Live View preferences if you want to keep PC playback, picture and controller choices. Backups exclude credentials, network configuration and SID sockets.</p>
+          <p>Choose <strong>Restore</strong> to compare a JSON backup. To keep it as a profile, use <strong>Profiles → Open JSON… → Import as profile</strong>. If an apply operation stops partway through, refresh the device and compare the automatic backup under <strong>Profiles → Recovery copies</strong>.</p>
+        </details>
+        <details id="firmware">
+          <summary>Compare settings after a firmware update</summary>
+          <p>Before updating your Ultimate, choose <strong>Configuration → Firmware → Save pre-upgrade profile</strong>. Reconnect afterward and choose <strong>Compare previous settings</strong> to see what changed. Hover over a disabled control to check availability.</p>
+          <p><strong>Review a migrated copy</strong> matches compatible settings with minor name changes. Ambiguous or unsupported entries stay unselected. Review the proposed values before applying them.</p>
+        </details>
+        <details id="native-saves">
+          <summary>Save Wizball or Frogger without a freezer</summary>
+          <p>Select PAL OneLoad64 Wizball (CRT) or Frogger (CRT, crunched PRG or uncrunched PRG). For experimental Frogger support, start a round and choose <strong>Check compatibility</strong>.</p>
+          <p>With the game running and the Ultimate menu closed, open <strong>Save states</strong>, enter a name and choose <strong>Save state</strong>. Open the same version later and select <strong>Load</strong> on a checkpoint. Loading replaces current progress. Export a native checkpoint as a CRT to keep a separate copy.</p>
+        </details>
+        <details id="action-replay">
+          <summary>Capture a game with Action Replay v5</summary>
+          <p>Use PAL and connect with FTP access. For a compatible single-load BASIC PRG, select your own Action Replay Professional v5 CRT under <strong>Library settings → Save states → Choose cartridge…</strong>, then choose <strong>Play with Action Replay</strong>.</p>
+          <p>Already playing with a manually loaded cartridge? Select the matching PRG or disk version and choose <strong>Save states → Link running game</strong>. Disk support is experimental. Before capture, leave Drive A empty and configured as a 1541 on device 8. Preserve any disk changes before ejecting.</p>
+          <p>Choose <strong>Save state</strong> for a named checkpoint or click the blue <strong>FREEZE</strong> key in Live View for a quick save. When prompted, press the <strong>physical FREEZE switch</strong> once within 90 seconds. If the freezer menu is already open, leave it open. Wait for verification before using the controls again.</p>
+        </details>
+        <details id="two-part">
+          <summary>Restore a two-part Action Replay save</summary>
+          <p>Large captures can take several minutes. Monkey Commander checks both <code>MCSAVE</code> and <code>1MCSAVE</code> and keeps them together in one D64. If verification fails, keep the reported temporary disk for inspection.</p>
+          <p>On the same game version, choose <strong>Resume</strong> or open <strong>Save states → Load</strong>. The C64 resets and loads both parts automatically. Keep the original game disk mounted if later levels need it.</p>
+          <p>Use <strong>Export…</strong> to copy both parts together. Choose <strong>Import two-part D64…</strong> to add a trusted backup to the selected version. Single-file Action Replay saves export as PRGs.</p>
+        </details>
         <details id="media-formats">
           <summary>Use P00, MOD and G81 files <small>0.12.0</small></summary>
           <p>Connect your Ultimate and right-click a file in a local folder or the Ultimate’s FTP pane. In <strong>Tools → Assembly64…</strong>, select the file and press <kbd>Enter</kbd> to send it directly to the device.</p>
@@ -263,36 +365,37 @@
         </details>
         <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Right-click a marked image and choose <strong>Create disk set…</strong>. You can also choose <strong>C64 ▾ → Create disk set…</strong>. Order the images and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> in <strong>C64 ▾ → Information</strong> when the game prompts you.</p></details>
         <details id="run-disk">
-          <summary>Run a PRG inside a D64 <small>New</small></summary>
+          <summary>Run a PRG inside a D64</summary>
           <p>Choose a D64 in Assembly64 or press <kbd>F3</kbd> on a disk image in a file pane. Choose the drive your program expects, usually Drive A (8). <strong>Mount &amp; Run</strong> starts the first readable PRG by default. To start a different program, double-click its directory entry or right-click it and choose <strong>Run on Ultimate</strong>.</p>
           <p>This replaces the mounted disk, resets the C64 and keeps the image mounted read-only for later loads. To mount without starting a program, use the disk icon in Assembly64.</p>
           <p>Wait for disk activity to stop, then choose <strong>Drives → Eject</strong> in Live View or <strong>C64 ▾ → Drives → Eject</strong> in the FTP pane. During the same connection, the menu shows the original upload name when it can match the temporary disk ID.</p>
         </details>
         <details id="sid-lengths">
-          <summary>Play SID subtunes with HVSC timings <small>New</small></summary>
+          <summary>Play SID subtunes with HVSC timings</summary>
           <p>Press <kbd>F3</kbd> on a SID file or preview it in Assembly64. Monkey Commander downloads the High Voltage SID Collection song length database on first use and matches files locally. A match shows the duration of each subtune and sends those timings to the Ultimate for playback.</p>
           <p>Use <strong>C64 ▾ → Previous subtune</strong> or <strong>Next subtune</strong> to switch tracks. An unmatched tune keeps the firmware’s usual timing. Choose <strong>Tools → Update HVSC song lengths</strong> to refresh the database, then reopen the file.</p>
         </details>
         <details id="menu-controls">
-          <summary>Control the Ultimate menu <small>New</small></summary>
+          <summary>Control the Ultimate menu</summary>
           <p>Choose <strong>C64 ▾ → Interactive Ultimate Menu</strong>. If the menu is closed, choose <strong>Open menu</strong>. This may pause the C64. Enable <strong>Auto-show</strong> and leave the viewer open or minimized to bring it forward when the device menu opens.</p>
           <p>Click to select, double-click to activate, scroll to move and right-click to go back. On a confirmation prompt, click the desired button and check the highlight before pressing <kbd>Return</kbd>. Use the arrow keys if the viewer can’t identify the selection.</p>
           <p><strong>Close menu</strong> returns to the C64. Closing the viewer window alone leaves the device menu as it was.</p>
         </details>
         <details id="picture-audio">
-          <summary>Adjust picture and SID sound <small>New</small></summary>
+          <summary>Adjust picture and SID sound</summary>
           <p>In Live View, choose <strong>Picture → Colour palette</strong> to try Pepto, Colodore, VICE or Grayscale, or import a 16-colour <code>.vpl</code> file. Adjust <strong>Scanlines</strong> independently of the CRT shader. <strong>C64 → Video standard</strong> switches supported PAL and NTSC modes without saving to flash.</p>
           <p><strong>Audio</strong> controls PC volume, balance, mono, channel swap and mute. <strong>Audio mixer…</strong> changes the Ultimate’s output, including the sound sent to new recordings. Watch the stereo meters, adjust individual sources or choose one of six presets.</p>
           <p>Open <strong>UltiSID settings…</strong> for filter curves, resonance, combined waveforms and digital sample levels. The Audio menu also includes SID addressing, automatic configuration and read-only socket information.</p>
         </details>
         <details id="recording">
-          <summary>Choose what goes into a recording <small>New</small></summary>
+          <summary>Choose what goes into a recording</summary>
           <p>Open <strong>Capture → Recording settings</strong> before recording. Start with <strong>Original C64 output</strong>, <strong>Original stereo</strong> and <strong>Native</strong>, or choose a resolution up to 4K. Set video and audio independently.</p>
           <p><strong>As displayed</strong> includes palette changes, scanlines, CRT effects and border settings. The monitor artwork, keyboard and menus stay out of the movie. <strong>As heard</strong> follows PC playback controls, so muting the sound also records silence.</p>
           <p><strong>Save lossless stereo WAV</strong> keeps a separate copy of the original stereo audio. The 30-second replay always uses native video and original stereo.</p>
         </details>
         <details id="petscii">
-          <summary>Type PETSCII graphics <small>New</small></summary>
+          <summary>Type PETSCII graphics and use Shift Lock</summary>
+          <p>Click inside the Live View display to recapture the keyboard after pressing <kbd>Esc</kbd>. Virtual <kbd>Shift Lock</kbd> holds Left Shift and shows a border indicator. Click it again to unlock. Hiding the keyboard, releasing input, resetting or rebooting clears the virtual lock.</p>
           <p>On the Live screen’s virtual keyboard, click left Shift to reveal the left graphics or right Shift for the right graphics. Click a key to type its symbol. In the uppercase graphics set, right Shift followed by <kbd>S</kbd> types ♥.</p>
           <p>Click <kbd>C=</kbd> for the Commodore modifier on the next key. On the GEOS desktop, click <kbd>C=</kbd> then <kbd>I</kbd> to open the input driver chooser. The physical shortcut is <kbd>Alt+I</kbd>.</p>
         </details>

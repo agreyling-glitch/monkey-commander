@@ -450,8 +450,9 @@ h2 span {
 }
 
 .release-links {
+  display: flex;
   flex-wrap: wrap;
-  column-gap: 1.25rem;
+  gap: .65rem 1.25rem;
   margin-bottom: 1.5rem;
   color: var(--orange);
 }
@@ -475,6 +476,57 @@ h2 span {
   border-radius: 2px;
   position: relative;
 }
+
+.shelf-icon {
+  background: linear-gradient(90deg, transparent 24%, currentColor 24% 35%, transparent 35% 62%, currentColor 62% 73%, transparent 73%);
+}
+
+.settings-icon {
+  background: linear-gradient(currentColor,currentColor) center / 100% 2px no-repeat;
+}
+
+.save-icon {
+  border-radius: 50%;
+  width: 19px;
+  height: 19px;
+  background: radial-gradient(circle, currentColor 3px, transparent 4px);
+}
+
+.shelf-demo, .settings-demo, .checkpoint-demo {
+  display: grid;
+  padding: clamp(.7rem, 2vw, 1.4rem);
+  gap: clamp(.45rem, 1.4vw, 1rem);
+}
+
+.shelf-demo {
+  grid-template-columns: repeat(3, minmax(0,1fr));
+}
+
+.shelf-demo div {
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  padding: .65rem;
+  min-height: 9rem;
+  border-radius: 4px;
+  color: white;
+  background: repeating-linear-gradient(125deg, #ffffff12 0 7px, transparent 7px 16px) top / 100% 36% no-repeat, #24635a;
+  font: 750 clamp(.88rem, 1.6vw, 1.3rem)/1.12 var(--sans);
+}
+
+.shelf-demo div:nth-child(2) { background-color: #51418d; }
+.shelf-demo div:nth-child(3) { background-color: #853835; }
+.shelf-demo small { margin-top: .55rem; font: .72rem var(--mono); }
+
+.settings-demo { grid-template-columns: 1.4fr 1fr 1fr; }
+.settings-demo strong, .checkpoint-demo strong { color: var(--orange); }
+.settings-demo b { color: #86dfc3; }
+.checkpoint-demo { gap: .4rem; }
+.checkpoint-demo span:nth-child(even) { color: #b7bdc6; }
+.checkpoint-demo span:nth-child(3) { border-top: 1px solid #44464a; padding-top: .75rem; margin-top: .35rem; }
+.preview { min-width: 0; }
+.guide-steps { min-width: 0; }
+.release-notes, .guide-steps { overflow-wrap: anywhere; }
 
 .panes-icon {
   background: linear-gradient(90deg,transparent 44%,currentColor 45% 55%,transparent 56%);
