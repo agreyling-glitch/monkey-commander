@@ -210,12 +210,14 @@ impl ZipWriter {
 pub struct ReadEntry {
     /// Name as stored in the archive (`/`-separated).
     pub name: String,
+    // Preserve the original bytes for header comparison, including legacy encodings.
+    raw_name: Box<[u8]>,
+    flags: u16,
     pub dir: bool,
     pub size: u64,
     csize: u64,
     crc: u32,
     method: u16,
-    encrypted: bool,
     offset: u64,
     time: u16,
     date: u16,
@@ -334,7 +336,8 @@ impl ZipReader {
             if i + 46 + n > cd.len() {
                 return Err(bad(tr!("архив повреждён", "archive is corrupted")));
             }
-            let name = decode_name(&cd[i + 46..i + 46 + n], flags & FLAG_UTF8 != 0);
+            let raw_name = &cd[i + 46..i + 46 + n];
+            let name = decode_name(raw_name, flags & FLAG_UTF8 != 0);
             let csize = u32_at(&cd, i + 20) as u64;
             let size = u32_at(&cd, i + 24) as u64;
             let offset = u32_at(&cd, i + 42) as u64;
@@ -349,7 +352,8 @@ impl ZipReader {
                 csize,
                 crc: u32_at(&cd, i + 16),
                 method: u16_at(&cd, i + 10),
-                encrypted: flags & 1 != 0,
+                flags,
+                raw_name: raw_name.into(),
                 offset,
                 time: u16_at(&cd, i + 12),
                 date: u16_at(&cd, i + 14),
@@ -368,7 +372,7 @@ impl ZipReader {
         mut progress: impl FnMut(u64) -> io::Result<()>,
     ) -> io::Result<()> {
         let e = &self.entries[idx];
-        if e.encrypted {
+        if e.flags & 1 != 0 {
             return Err(bad(tr!("файл зашифрован паролем", "file is password-protected")));
         }
         let mut lh = [0u8; 30];
@@ -377,7 +381,15 @@ impl ZipReader {
         if u32_at(&lh, 0) != 0x0403_4b50 {
             return Err(bad(tr!("архив повреждён", "archive is corrupted")));
         }
-        let data = e.offset + 30 + u16_at(&lh, 26) as u64 + u16_at(&lh, 28) as u64;
+        let mut local_name = vec![0; usize::from(u16_at(&lh, 26))];
+        self.file.read_exact(&mut local_name)?;
+        if local_name.as_slice() != e.raw_name.as_ref()
+            || (u16_at(&lh, 6) ^ e.flags) & (FLAG_UTF8 | 1) != 0
+            || u16_at(&lh, 8) != e.method
+        {
+            return Err(bad("ZIP local header does not match the central directory"));
+        }
+        let data = e.offset + 30 + local_name.len() as u64 + u16_at(&lh, 28) as u64;
         self.file.seek(SeekFrom::Start(data))?;
         let raw = (&mut self.file).take(e.csize);
         let mut src: Box<dyn Read + '_> = match e.method {
@@ -428,6 +440,25 @@ mod tests {
         let mut got = Vec::new();
         r.extract(1, &mut got, |_| Ok(())).unwrap();
         assert_eq!(got, data.as_bytes());
+    }
+
+    #[test]
+    fn conflicting_headers_fail_before_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("headers.zip");
+        let mut writer = ZipWriter::create(&path).unwrap();
+        writer.add_file("a.txt", &mut &b"hello"[..], None, |_| Ok(())).unwrap();
+        writer.finish().unwrap();
+        let original = std::fs::read(&path).unwrap();
+        for (offset, mask) in [(30, 1), (6, 1), (7, 8), (8, 1)] {
+            let mut bytes = original.clone();
+            bytes[offset] ^= mask;
+            std::fs::write(&path, bytes).unwrap();
+            let mut reader = ZipReader::open(&path).unwrap();
+            let mut out = Vec::new();
+            assert!(reader.extract(0, &mut out, |_| Ok(())).is_err());
+            assert!(out.is_empty());
+        }
     }
 
     #[test]

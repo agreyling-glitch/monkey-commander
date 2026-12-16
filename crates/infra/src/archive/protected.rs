@@ -118,7 +118,7 @@ impl ProtectedReader {
                     })
                     .map(Into::into);
                 entries.push(Member {
-                    name: f.name().into(),
+                    name: f.name()?.into_owned(),
                     dir: f.is_dir(),
                     size: f.size(),
                     time,

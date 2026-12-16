@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- Update `zip` to 9.9.0 and `sevenz-rust2` to 0.21.6 to address unsafe archive paths, symlink handling and ZIP AES authentication. The built-in ZIP reader now rejects inconsistent filenames, encoding flags, encryption flags and compression methods before writing file contents.
+- Update locked versions of `serde_json`, `curve25519-dalek` and `p521` to address JSON parsing and cryptographic advisories.
+
 ## [0.11.0] — 2026-12-14
 
 ### Added
