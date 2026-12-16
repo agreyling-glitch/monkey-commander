@@ -141,6 +141,30 @@ struct Audit<'a> {
     chains: HashMap<usize, Vec<Address>>,
 }
 
+/// Dedicated backup disks have no hidden allocations or cosmetic block counts.
+pub(crate) fn audit_checkpoint(image: &[u8], directory: &Directory) -> Result<(), String> {
+    let audit = Audit::new(image, directory)?;
+    let last = audit.last_directory;
+    let offset = sector_index(directory.tracks, last.0, last.1)? * SECTOR_BYTES;
+    if image[BAM..BAM + 3] != [18, 1, b'A'] || directory.tracks != 35 || image[offset + 1] != 0xff {
+        return Err("Invalid checkpoint disk header.".into());
+    }
+    for entry in &directory.entries {
+        let chain = &audit.chains[&entry.slot];
+        if chain.len() != usize::from(entry.blocks) || chain.iter().any(|a| a.0 == 18) {
+            return Err(format!("Invalid checkpoint chain for {}.", entry.name));
+        }
+    }
+    for t in 1..=35 {
+        for s in 0..sectors_on_track(t) {
+            if !is_free(image, (t, s)) && !audit.claimed.contains(&(t, s)) {
+                return Err(format!("Unaccounted allocation at track {t}, sector {s}."));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl<'a> Audit<'a> {
     fn new(image: &'a [u8], directory: &Directory) -> Result<Self, String> {
         let tracks = directory.tracks;

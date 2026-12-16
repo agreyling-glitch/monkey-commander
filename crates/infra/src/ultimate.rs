@@ -2,6 +2,9 @@
 //! <https://1541u-documentation.readthedocs.io/en/latest/api/api_calls.html>
 
 pub mod audio;
+pub mod configuration;
+mod compatibility;
+pub use compatibility::Feature;
 pub mod sound;
 mod disk_set;
 mod performance;
@@ -10,6 +13,7 @@ mod discovery;
 pub mod wake;
 pub use discovery::{DiscoveredDevice, discover, discover_on_port};
 mod freeze;
+pub use freeze::{action_replay, frogger_checkpoint, wizball_checkpoint};
 mod hucky;
 mod sid;
 pub mod keyboard;
@@ -59,8 +63,33 @@ impl Drive {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveModel {
+    D1541,
+    D1571,
+    D1581,
+}
+
+impl DriveModel {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::D1541 => "1541",
+            Self::D1571 => "1571",
+            Self::D1581 => "1581",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DriveControl {
+    Power(bool),
+    Reset,
+    Model(DriveModel),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveStatus {
+    pub model: Option<String>,
     pub drive: Drive,
     pub enabled: bool,
     pub bus_id: Option<u8>,
@@ -70,6 +99,8 @@ pub struct DriveStatus {
 
 #[derive(Deserialize)]
 struct DriveData {
+    #[serde(rename = "type")]
+    model: Option<serde_json::Value>,
     enabled: bool,
     bus_id: Option<u8>,
     image_file: Option<String>,
@@ -82,6 +113,11 @@ impl DriveData {
             drive,
             enabled: self.enabled,
             bus_id: self.bus_id,
+            model: self.model.and_then(|value| match value {
+                serde_json::Value::String(name) => Some(name),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            }),
             image_file: self.image_file.unwrap_or_default(),
             image_path: self.image_path.unwrap_or_default(),
         }
@@ -148,7 +184,7 @@ pub enum MediaSource {
     Memory { path: PathBuf, bytes: std::sync::Arc<[u8]> },
     Local(PathBuf),
     Device(String),
-    FtpBin(PathBuf),
+    FtpWrapped(PathBuf),
     TapecartGame(PathBuf),
 }
 
@@ -174,6 +210,7 @@ pub enum MediaAction {
     RunPrg,
     RunCrt,
     PlaySid,
+    PlayMod,
     Mount { drive: Drive, mode: MountMode },
 }
 
@@ -186,14 +223,27 @@ pub enum SidControl {
     Stop,
 }
 
+const MAX_P00: usize = 26 + 2 + 65536;
+
+/// PC64 wraps the PRG (including its load address) in a 26-byte header.
+pub fn p00_program(bytes: &[u8]) -> Result<&[u8], String> {
+    if !(29..=MAX_P00).contains(&bytes.len()) || !bytes.starts_with(b"C64File\0")
+        || bytes[25] != 0
+    {
+        return Err("Invalid or incomplete PC64 P00 program.".into());
+    }
+    Ok(&bytes[26..])
+}
+
 impl MediaAction {
     pub fn for_path(path: &Path) -> Option<Self> {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
-            "prg" => Some(Self::RunPrg),
+            "prg" | "p00" => Some(Self::RunPrg),
             "crt" | "bin" => Some(Self::RunCrt),
             "sid" => Some(Self::PlaySid),
-            "d64" | "d71" | "d81" | "g64" | "g71" => Some(Self::Mount {
+            "mod" => Some(Self::PlayMod),
+            "d64" | "d71" | "d81" | "g64" | "g71" | "g81" => Some(Self::Mount {
                 drive: Drive::A,
                 mode: MountMode::ReadOnly,
             }),
@@ -249,6 +299,7 @@ pub struct UltimateClient {
     agent: Agent,
     base: String,
     password: Option<HeaderValue>,
+    compatibility: compatibility::Compatibility,
     mount_changes: Mutex<()>,
     // Firmware reports the mounted path but omits protection. Never infer it from saved preferences.
     mount_history: Mutex<[Option<MountRecord>; 2]>,
@@ -311,6 +362,7 @@ impl UltimateClient {
             agent,
             base: format!("http://{authority}:{http_port}/v1"),
             password,
+            compatibility: Default::default(),
             mount_changes: Mutex::new(()),
             mount_history: Mutex::default(),
             video_stream: Mutex::new(()),
@@ -596,7 +648,7 @@ impl UltimateClient {
     fn perform_media_with_song(&self, action: MediaAction, source: &MediaSource, song: Option<u16>) -> Result<(), String> {
         let path = match source {
             MediaSource::TapecartGame(_) => Path::new("tapecart.prg"),
-            MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpBin(path) => path.as_path(),
+            MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpWrapped(path) => path.as_path(),
             MediaSource::Device(path) => Path::new(path),
         };
         let extension = path
@@ -614,6 +666,7 @@ impl UltimateClient {
             (MediaAction::RunPrg, Some(MediaAction::RunPrg)) => "runners:run_prg".into(),
             (MediaAction::RunCrt, Some(MediaAction::RunCrt)) => "runners:run_crt".into(),
             (MediaAction::PlaySid, Some(MediaAction::PlaySid)) => "runners:sidplay".into(),
+            (MediaAction::PlayMod, Some(MediaAction::PlayMod)) => "runners:modplay".into(),
             (MediaAction::Mount { drive, mode }, Some(MediaAction::Mount { .. })) => {
                 if mode == MountMode::ReadWrite && matches!(source, MediaSource::Local(_) | MediaSource::Memory { .. }) {
                     return Err(
@@ -648,6 +701,7 @@ impl UltimateClient {
                 .header("Content-Disposition", "attachment; filename=\"tapecart.prg\"")
                 .send(bytes.as_slice())
             },
+            MediaSource::Device(_) if extension == "p00" => return Err("Select the P00 in its connected Ultimate FTP pane.".into()),
             MediaSource::Device(_) if extension == "bin" => return Err("Select the BIN in its connected Ultimate FTP pane.".into()),
             MediaSource::Device(path) => {
                 let key = if matches!(action, MediaAction::Mount { .. }) {
@@ -660,10 +714,14 @@ impl UltimateClient {
                     .query(key, path)
                     .send_empty()
             }
-            MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpBin(path) => {
+            MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpWrapped(path) => {
                 let request = self.headers(self.agent.post(&url)).query_pairs(query);
                 // A basename is enough for firmware to label the uploaded file.
-                let upload_path = if extension == "bin" { path.with_extension("crt") } else { path.clone() };
+                let upload_path = match extension.as_str() {
+                    "bin" => path.with_extension("crt"),
+                    "p00" => path.with_extension("prg"),
+                    _ => path.clone(),
+                };
                 let filename = upload_path
                     .file_name()
                     .ok_or("Select a media file.")?
@@ -678,13 +736,27 @@ impl UltimateClient {
                         "Content-Disposition",
                         format!("attachment; filename=\"{filename}\""),
                     );
-                if let MediaSource::Memory { bytes, .. } = source {
+                if extension == "p00" {
+                    let data;
+                    let bytes = if let MediaSource::Memory { bytes, .. } = source {
+                        bytes.as_ref()
+                    } else {
+                        let (payload, total) = crate::xfer::read_limited(path, MAX_P00 + 1)
+                            .map_err(|e| format!("Cannot read P00: {e}"))?;
+                        if total != payload.len() as u64 {
+                            return Err("Incomplete or oversized P00.".into());
+                        }
+                        data = payload;
+                        &data
+                    };
+                    request.send(p00_program(bytes)?)
+                } else if let MediaSource::Memory { bytes, .. } = source {
                     if extension == "bin" {
                         request.send(hucky::cartridge(bytes.as_ref())?.as_slice())
                     } else {
                         request.send(bytes.as_ref())
                     }
-                } else if matches!(source, MediaSource::FtpBin(_)) {
+                } else if matches!(source, MediaSource::FtpWrapped(_)) {
                     if extension != "bin" { return Err("Expected a cartridge BIN.".into()); }
                     let (bytes, total) = crate::xfer::read_limited(path, hucky::MAX_ROM_BYTES + 1)
                         .map_err(|e| format!("Cannot read the BIN over FTP: {e}"))?;

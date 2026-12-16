@@ -59,7 +59,7 @@
       <div class="wrap">
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Features</p>
         <h2>Inside the file manager<span>.</span></h2>
-        <p class="tour-note">New in <strong>0.11.0</strong> · Browse Assembly64, run programs from disk images and control the Ultimate menu with your mouse. <a href="changelog.html">Read the release notes</a>.</p>
+        <p class="tour-note">New in <strong>0.12.0</strong> · Browse the Game Library, assign settings profiles and resume supported games from saved checkpoints. <a href="changelog.html">Read the release notes</a>.</p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
@@ -132,6 +132,7 @@
                 </tbody>
               </table>
             </div>
+            <p><strong>Coming next</strong> · Mount G81 disk images on compatible Ultimate firmware. <a href="#media-formats">See P00, MOD and G81 support</a>.</p>
             <p>Choose <strong>File → Create Tapecart volume…</strong> in a local folder or on the connected Ultimate. Open the new volume in one pane, select PRG files in the other, and press <kbd>F5</kbd> to add them.</p>
             <p>Open a OneLoad64 <code>.tcrt</code> volume with <kbd>Enter</kbd> to browse its games as PRG files. With your C64 Ultimate connected, right-click a game and choose <strong>Run on C64 Ultimate</strong>. To copy the game to the other pane, press <kbd>F5</kbd>.</p>
             <p>Eject a mounted D64 before adding files with <kbd>F5</kbd>. For a multi-disk game, mark at least two images in the Ultimate’s FTP pane and right-click one to choose <strong>Create disk set…</strong>.</p>
@@ -162,6 +163,7 @@
             <p>Open <strong>Tools → Assembly64…</strong> to search by title or try <code>year:1987 category:games</code>. Narrow the results by source, rating or date. Save a search to run it again, or star individual releases.</p>
             <p>Open a release and press <kbd>F3</kbd> to preview a file. Press <kbd>F5</kbd> to download it. With an Ultimate connected you can also run a program, start a cartridge, play a SID or mount a disk directly from the catalogue.</p>
             <p>Click <strong>Ultimate disconnected</strong> to connect without losing your place. The main window opens an FTP tab with the purple <strong>C64</strong> menu and keeps your previous tab available.</p>
+            <p><strong>Coming next</strong> · <a href="#media-formats">Run P00 programs, play MOD music and mount G81 disks</a> directly from Assembly64.</p>
             <p><a href="#run-disk">Launch a program from a D64</a> or <a href="#sid-lengths">check SID subtune lengths</a>.</p>
           </article>
           <article class="preview" id="interactive-menu">
@@ -209,8 +211,9 @@
           </article>
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="3"/><path d="M2 18h28M8 12h16m-3 10h3"/></svg>
-            <h3>Choose where writes go</h3>
+            <h3>Manage drives and disk writes</h3>
             <p>Protect an image, save edits to a working copy or try temporary writes that disappear on eject. Open <strong>Drives</strong> to check what’s mounted, remount a disk or switch an empty drive on or off.</p>
+            <p><strong>Coming next</strong> · <a href="#drive-controls">Reset one drive or switch its type</a> between 1541, 1571 and 1581.</p>
           </article>
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 25a14 14 0 1 1 24 0M6 11l3 2m7-9v4m10 3-3 2m-7 7 5-9"/><circle cx="16" cy="20" r="2"/></svg>
@@ -239,6 +242,19 @@
           <summary>Assign a gamepad or mouse</summary>
           <p>In <strong>Live View → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
           <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd>, use the cursor keys to select <strong>COMM 1351</strong> and press <kbd>Return</kbd>. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
+        </details>
+        <details id="media-formats">
+          <summary>Use P00, MOD and G81 files <small>0.12.0</small></summary>
+          <p>Connect your Ultimate and right-click a file in a local folder or the Ultimate’s FTP pane. In <strong>Tools → Assembly64…</strong>, select the file and press <kbd>Enter</kbd> to send it directly to the device.</p>
+          <p><strong>P00 program</strong> · Choose <strong>Run on C64 Ultimate</strong>. Monkey Commander checks the PC64 file and sends the embedded PRG with its original load address. In Assembly64, press <kbd>F3</kbd> to preview the address and program size.</p>
+          <p><strong>MOD music</strong> · Choose <strong>Play MOD</strong> to hear an Amiga module through the Ultimate’s MOD player. This requires firmware with MOD playback.</p>
+          <p><strong>G81 disk image</strong> · Choose <strong>C64 Ultimate…</strong> and mount the image in drive A or B. In Assembly64, choose the drive before pressing <kbd>Enter</kbd> to mount read-only. G81 requires compatible firmware.</p>
+        </details>
+        <details id="drive-controls">
+          <summary>Reset a drive or change its type <small>0.12.0</small></summary>
+          <p>Open <strong>Live View → Drives</strong> or <strong>C64 → Drives</strong> in the connected FTP pane. Find drive A or B and choose <strong>Enable drive</strong> if it’s off. Wait for disk activity to stop.</p>
+          <p><strong>Reset drive</strong> resets only the selected drive. The C64 keeps running.</p>
+          <p>To change the model, choose <strong>Eject</strong> if a disk is mounted. Ejecting discards temporary writes. Open <strong>Type</strong> on the empty drive and select <strong>1541</strong>, <strong>1571</strong> or <strong>1581</strong>. Changing the type reloads the drive ROM and replaces any temporary ROM.</p>
         </details>
         <details>
           <summary>Mount a writable disk copy</summary>

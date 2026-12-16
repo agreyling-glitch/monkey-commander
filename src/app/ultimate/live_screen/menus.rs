@@ -104,6 +104,22 @@ impl LiveScreen {
                     ui.close();
                     ui.ctx().request_repaint();
                 }
+                if self.keyboard().checkpoint_linked {
+                    ui.separator();
+                    ui.strong("Game save states");
+                    let mut keys = self.keyboard();
+                    ui.checkbox(&mut keys.checkpoint_keys, "Use F6 / F8 for save states")
+                        .on_hover_text("While enabled these keys are reserved for quick save and load.");
+                    for (load, label, key) in [(false, "Quick save", "F6"), (true, "Quick load", "F8")] {
+                        if menu_item_icon(ui, Some(Glyph::Game), label, if keys.checkpoint_keys { key } else { "" },
+                            machine_ready && available && !powering_off && (load || keys.freeze.enabled()), false).clicked() {
+                            keys.checkpoint_load = Some(load);
+                            ui.close();
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                    ui.separator();
+                }
                 let recording = self.recording.is_some();
                 let ready = running && available && !powering_off && self.texture.is_some()
                     && self.session.as_ref().is_ok_and(|s| s.audio_status() == AudioStatus::Playing);
@@ -186,16 +202,18 @@ impl LiveScreen {
                 });
             }
             if performance_visible {
-                settings_menu(ui, icon(Glyph::Performance), tr!("Производительность", "Performance"), 314., |ui| {
-                    if let Some(cmd) = super::super::performance::menu(ui, &self.control_target, available && machine_ready && !powering_off) {
-                        *chosen = Some(cmd);
-                        ui.close();
-                    }
+                super::super::firmware_control(ui, &self.control_target, Feature::Performance, |ui| {
+                    settings_menu(ui, icon(Glyph::Performance), tr!("Производительность", "Performance"), 314., |ui| {
+                        if let Some(cmd) = super::super::performance::menu(ui, &self.control_target, available && machine_ready && !powering_off) {
+                            *chosen = Some(cmd);
+                            ui.close();
+                        }
+                    });
                 });
             }
             ui.add_enabled_ui(available, |ui| action_menu(ui, icon(Glyph::Microchip), "C64", 186.0, |ui| {
                 let command = super::super::pane_menu::command_rows(
-                    ui, &self.control_target, machine_ready && !powering_off, !drives_visible, !performance_visible,
+                    ui, &self.control_target, machine_ready && !powering_off, !drives_visible, !performance_visible, self.keyboard().freeze,
                 );
                 if command == Some(PaneCommand::Live) && finished && self.keyboard().idle() {
                     restart = true;
@@ -288,6 +306,8 @@ impl LiveScreen {
         }
         if keyboard.host_captured() {
             ui.weak(tr!("Esc — отпустить ввод", "Esc to release input"));
+        } else if keyboard.error.is_none() && !keyboard.idle() {
+            ui.weak(tr!("Щёлкните по экрану для захвата клавиатуры", "Click display to capture keyboard"));
         }
     }
 }

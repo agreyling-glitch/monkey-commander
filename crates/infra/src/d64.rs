@@ -5,9 +5,11 @@ use monkey_commander_domain::petscii::petscii_char;
 use std::fmt::Write;
 
 mod blank;
+pub(crate) fn checkpoint_image() -> Result<Vec<u8>, String> { blank::scratch_image() }
 mod directory_view;
 pub use directory_view::DiskFormat;
 mod writer;
+pub(crate) use writer::audit_checkpoint;
 pub use blank::{create_blank, validate_blank_fields};
 pub use writer::{
     ImportFile, ImportResult, ImportType, MAX_IMPORT_BYTES, import_files, plan_imports,

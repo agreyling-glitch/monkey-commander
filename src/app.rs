@@ -43,6 +43,7 @@ mod columns;
 mod remote;
 mod ultimate;
 mod assembly64;
+mod games;
 mod blank_d64;
 mod convert;
 mod hotkeys;
@@ -202,11 +203,13 @@ pub enum Action {
     CancelSizes,
     Connect,
     Assembly64,
+    GameLibrary,
     UpdateHvsc,
     Ultimate(Option<PathBuf>),
     RunPrg(monkey_commander_domain::remote::Site, PathBuf),
     RunCart(monkey_commander_domain::remote::Site, PathBuf),
     PlaySid(monkey_commander_domain::remote::Site, PathBuf),
+    PlayMod(monkey_commander_domain::remote::Site, PathBuf),
     UltimateDiskSet(Vec<PathBuf>),
     UltimatePane(monkey_commander_domain::remote::Site, ultimate::PaneCommand),
     Disconnect,
@@ -560,6 +563,8 @@ pub struct MonkeyCommanderApp {
     /// Keeps the native viewer and its device commands alive while the panes are in use.
     detached_ultimate: Option<Box<ultimate::UltimateDialog>>,
     ultimate_menu: Option<ultimate::MenuViewer>,
+    ultimate_config: Option<ultimate::Configuration>,
+    games: games::Library,
     drives: Vec<PathBuf>,
     /// Kind, label and (total, free) bytes per drive, read in the background for the
     /// sidebar (a disconnected network drive can take seconds to answer).
@@ -797,6 +802,8 @@ impl MonkeyCommanderApp {
             ultimate_disk_sets: Vec::new(),
             detached_ultimate: None,
             ultimate_menu: None,
+            ultimate_config: None,
+            games: Default::default(),
             quitting: false,
             allow_close: false,
             #[cfg(windows)]
@@ -1377,6 +1384,7 @@ impl MonkeyCommanderApp {
             }
             Action::Disconnect => self.disconnect_current(),
             Action::Assembly64 => self.open_assembly(),
+            Action::GameLibrary => self.games.open(),
             Action::UpdateHvsc => {
                 if self.hvsc_update.is_some() { return; }
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -1392,6 +1400,7 @@ impl MonkeyCommanderApp {
             Action::RunPrg(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunPrg),
             Action::RunCart(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunCrt),
             Action::PlaySid(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::PlaySid),
+            Action::PlayMod(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::PlayMod),
             Action::UltimatePane(site, cmd) => self.run_ultimate_pane(ctx, &site, cmd),
             Action::CreateBlankD64 | Action::CreateBlankTapecart => self.open_blank_image(a == Action::CreateBlankTapecart),
             Action::UltimateDiskSet(paths) => self.open_ultimate_disk_set(paths),
@@ -2375,14 +2384,14 @@ impl MonkeyCommanderApp {
                     let active = self.active == i;
                     self.pane_rects[i] = Some(pr);
                     #[allow(deprecated)]
-                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
+                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions, &self.games)).inner;
                     outs.push((i, out));
                 }
             } else {
                 let i = self.active;
                 self.pane_rects[i] = Some(r);
                 #[allow(deprecated)]
-                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
+                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions, &self.games)).inner;
                 outs.push((i, out));
             }
             for (i, out) in &mut outs {
@@ -3798,6 +3807,8 @@ impl eframe::App for MonkeyCommanderApp {
         self.drag_and_drop(ctx);
         self.detached_ultimate_ui(ctx);
         self.ultimate_menu_ui(ctx);
+        self.configuration_ui(ctx);
+        self.game_library_ui(ctx);
         self.modal_ui(ctx);
         self.queue_ui(ctx);
         self.toast_ui(ctx);
@@ -3879,7 +3890,7 @@ impl Cols {
     }
 }
 
-fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) -> PaneOut {
+fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget], games: &games::Library) -> PaneOut {
     let mut out = PaneOut::default();
     let full = ui.max_rect();
     if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) {
@@ -3894,7 +3905,7 @@ fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &
     let panel = side.panel_mut();
     let site = remote::site_for(&panel.path);
     let ultimate = site.as_ref().and_then(|s| sessions.iter().find(|target| target.site == *s));
-    toolbar(ui, panel, idx, tool_r, ultimate, &mut out);
+    toolbar(ui, panel, idx, tool_r, ultimate, games, &mut out);
     table(ui, panel, active, idx, table_r, col_widths, layout, &mut out, file_icons, sessions);
     out.zone.area = full;
     footer(ui, panel, foot_r);
@@ -4111,7 +4122,7 @@ fn tool_btn(ui: &Ui, rect: Rect, id: Id, g: Glyph, enabled: bool) -> Response {
     resp
 }
 
-fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, out: &mut PaneOut) {
+fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, games: &games::Library, out: &mut PaneOut) {
     let cy = rect.center().y;
     let b = 34.0;
     let mut x = rect.left() + 10.0;
@@ -4134,7 +4145,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Opt
     let mut right = rect.right() - 10.0;
     if let Some(target) = ultimate {
         let button = Rect::from_min_size(pos2(right - 66.0, cy - b / 2.0), vec2(66.0, b));
-        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel) {
+        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel, games.freeze_status(target)) {
             out.actions.push(action);
         }
         right = button.left() - 8.0;

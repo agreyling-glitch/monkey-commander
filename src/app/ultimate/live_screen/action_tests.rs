@@ -14,6 +14,7 @@ struct Viewer {
     server: TcpListener,
     requests: Vec<String>,
     keyboard_events: Vec<String>,
+    shift_samples: std::collections::VecDeque<[u8; 2]>,
     ports: [config::JoystickSource; 2],
     size: egui::Vec2,
     turbo: bool,
@@ -55,6 +56,7 @@ impl Viewer {
             server,
             requests: vec![],
             keyboard_events: vec![],
+            shift_samples: Default::default(),
             ports: Default::default(),
             size: vec2(800.,600.),
             turbo: false,
@@ -120,6 +122,23 @@ impl Viewer {
                 .next()
                 .unwrap();
             self.requests.push(route.into());
+            if route == "/v1/machine:readmem" {
+                let bytes = if request.contains("address=028d&length=2") {
+                    self.shift_samples.pop_front().unwrap_or([1, 1]).to_vec()
+                } else {
+                    assert!(request.contains("address=0400&length=1000"));
+                    let mut ram = vec![32; 1000];
+                    for (row, text) in ["ACTION REPLAY V5.0 PROFESSIONAL", "F7 - INSTALL FASTLOAD"].iter().enumerate() {
+                        for (col, b) in text.bytes().enumerate() {
+                            ram[row * 40 + col] = if b.is_ascii_uppercase() { b - 64 } else { b };
+                        }
+                    }
+                    ram
+                };
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+                socket.write_all(&bytes).unwrap();
+                continue;
+            }
             if route == "/v1/machine:input" {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
@@ -288,6 +307,84 @@ impl Viewer {
 }
 
 #[test]
+fn machine_reset_and_reboot_clear_virtual_lock_and_allow_a_fresh_press() {
+    let mut v = Viewer::open();
+    v.dialog.live_screen.as_mut().unwrap().picture.monitor_frame = true;
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    for action in [MachineAction::Reset, MachineAction::Reboot] {
+        let before = v.keyboard_events.len();
+        let screen = v.dialog.live_screen.as_ref().unwrap();
+        screen.keyboard().click_key("shift_lock", &screen.target.client, &v.ctx);
+        v.wait(|v| v.keyboard_events.len() == before + 1);
+        assert!(v.keyboard_events[before].contains("press"));
+        v.dialog.start(&v.ctx, Request::Machine(action));
+        v.wait(|v| v.dialog.pending.is_none() && v.keyboard_events.len() == before + 2);
+        assert!(v.keyboard_events[before + 1].contains("release"));
+        assert!(!v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_selected("shift_lock"));
+    }
+}
+
+#[test]
+fn external_reset_requires_persistent_startup_without_shift() {
+    let mut v = Viewer::open();
+    v.dialog.live_screen.as_mut().unwrap().picture.monitor_frame = true;
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    v.shift_samples = [[0, 0], [1, 1], [0, 0], [0, 0]].into();
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    screen.keyboard().click_key("shift_lock", &screen.target.client, &v.ctx);
+    v.wait(|v| v.shift_samples.len() == 1);
+    assert!(v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_selected("shift_lock"));
+    v.wait(|v| v.keyboard_events.len() == 2);
+    assert!(v.keyboard_events[1].contains("release"));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_selected("shift_lock"));
+}
+
+#[test]
+fn late_reset_cannot_clear_a_new_virtual_shift_lock() {
+    let mut v = Viewer::open();
+    v.dialog.live_screen.as_mut().unwrap().picture.monitor_frame = true;
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    let click = || screen.keyboard().click_key("shift_lock", &screen.target.client, &v.ctx);
+    click();
+    let old = screen.keyboard().shift_reset_signal().unwrap();
+    click();
+    click();
+    old.store(true, std::sync::atomic::Ordering::Release);
+    v.wait(|v| v.keyboard_events.len() == 3);
+    assert!(v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_selected("shift_lock"));
+}
+
+#[test]
+fn virtual_shift_lock_holds_across_clicks_and_releases_on_blur() {
+    let mut v = Viewer::open();
+    v.dialog.live_screen.as_mut().unwrap().picture.monitor_frame = true;
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    let click = |v: &Viewer, key| {
+        let screen = v.dialog.live_screen.as_ref().unwrap();
+        screen.keyboard().click_key(key, &screen.target.client, &v.ctx);
+    };
+    click(&v, "shift_lock");
+    v.wait(|v| v.keyboard_events.len() == 1);
+    click(&v, "s");
+    v.wait(|v| v.keyboard_events.len() == 3);
+    click(&v, "shift_lock");
+    v.wait(|v| v.keyboard_events.len() == 4);
+    click(&v, "shift_lock");
+    v.wait(|v| v.keyboard_events.len() == 5);
+    v.focused = false;
+    v.frame(vec![egui::Event::WindowFocused(false)]);
+    v.wait(|v| v.keyboard_events.len() == 6);
+    for (body, (name, transition)) in v.keyboard_events.iter().zip([
+        ("left_shift", "press"), ("s", "press"), ("s", "release"),
+        ("left_shift", "release"), ("left_shift", "press"), ("left_shift", "release"),
+    ]) {
+        assert!(body.contains(&format!(r#""inputs":["{name}"]"#)), "{body}");
+        assert!(body.contains(&format!(r#""transition":"{transition}""#)), "{body}");
+    }
+}
+
+#[test]
 fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
     let mut v = Viewer::open();
     v.click(tr!("Клавиатура", "Keyboard"));
@@ -305,6 +402,16 @@ fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
             assert!(body.contains(&format!(r#""transition":"{transition}""#)), "{body}");
         }
     }
+}
+
+#[test]
+fn configuration_opens_for_the_live_device_without_interrupting_video() {
+    let mut v = Viewer::open();
+    v.menu_command("C64", tr!("Конфигурация…", "Configuration…"));
+    v.wait(|v| v.dialog.config_requested.is_some());
+    let target = v.dialog.config_requested.take().unwrap();
+    assert!(Arc::ptr_eq(&target.client, &v.dialog.targets[0].client));
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
 }
 
 #[test]
@@ -468,7 +575,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         (tr!("Разбудить C64", "Wake C64"), PaneCommand::Wake),
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
         (tr!("Интерактивное меню Ultimate", "Interactive Ultimate Menu"), PaneCommand::InteractiveMenu),
-        (tr!("Снимок в CRT…", "Freeze to CRT…"), PaneCommand::FreezeCrt),
+        (tr!("Заморозить", "Freeze"), PaneCommand::Freeze),
         (
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
             PaneCommand::Machine(MachineAction::MenuButton),
@@ -506,11 +613,16 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         for down in [true, false] {
             frame(&mut app, click(row, down));
         }
+        if cmd == PaneCommand::Freeze {
+            assert!(app.actions.is_empty());
+            for down in [true, false] { frame(&mut app, click(button, down)); }
+            continue;
+        }
         assert_eq!(
             std::mem::take(&mut app.actions),
             vec![Action::UltimatePane(site.clone(), cmd.clone())]
         );
-        if !matches!(cmd, PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt) {
+        if !matches!(cmd, PaneCommand::Configure | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze) {
             app.run_ultimate_pane(&ctx, &site, cmd.clone());
             let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
                 panic!("Missing Ultimate dialog")
@@ -550,7 +662,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::FreezeCrt | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DrivePower(..) => unreachable!(),
+                PaneCommand::Configure | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
             }
         }
     }
@@ -743,6 +855,19 @@ fn folder_picker_applies_only_the_requested_capture_action() {
     assert!(v.capture.enabled && screen.replay.buffer.is_some());
     assert_eq!(v.capture.folder, Some(new));
     screen.disable_replay();
+}
+
+#[test]
+fn linked_wizball_shows_quick_controls_in_capture_menu() {
+    let mut v = Viewer::open();
+    v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_linked = true;
+    v.dialog.live_screen.as_ref().unwrap().keyboard().freeze = crate::app::games::FreezeStatus::Native;
+    v.menu_command("C64", tr!("Заморозить", "Freeze"));
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_load.take(), Some(false));
+    v.menu_command(tr!("Захват", "Capture"), "Quick save");
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_load.take(), Some(false));
+    v.menu_command(tr!("Захват", "Capture"), "Quick load");
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_load.take(), Some(true));
 }
 
 #[test]
@@ -1008,6 +1133,18 @@ fn performance_menu_changes_speed_and_restores_defaults_without_stopping_video()
 }
 
 #[test]
+fn drives_menu_changes_only_selected_drive_type() {
+    let mut v = Viewer::open();
+    v.drive_reply = Some(r#"{"drives":[{"b":{"enabled":true,"type":"1541","bus_id":9,"image_file":"","image_path":""}}],"errors":[]}"#);
+    v.menu_command(tr!("Диски", "Drives"), tr!("Тип 1541", "Type 1541"));
+    v.wait(|v| v.labels.contains_key("1581"));
+    v.click("1581");
+    v.wait(|v| v.count("/v1/drives/b:set_mode") == 1);
+    assert_eq!(v.count("/v1/machine:reset"), 0);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
 fn drives_menu_shows_original_upload_name_and_ejects() {
     let mut v = Viewer::open();
     v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"temp001B","image_path":""}}],"errors":[]}"#);
@@ -1138,6 +1275,29 @@ fn joystick_menu_routes_arrows_and_fire_to_port_two_then_releases_on_blur() {
     }
     let release = &v.keyboard_events[2];
     assert!(release.contains("release") && release.contains("left") && release.contains("fire"));
+}
+
+#[test]
+fn click_in_live_view_recaptures_after_escape_without_sending_input() {
+    let mut v = Viewer::open();
+    let captured = |v: &Viewer| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured();
+    let key = |key, pressed| egui::Event::Key {
+        key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE,
+    };
+    v.wait(captured);
+    v.frame(vec![key(Key::Escape, true)]);
+    v.frame(vec![key(Key::Escape, false)]);
+    assert!(!captured(&v));
+    v.click(tr!("Клавиатура", "Keyboard"));
+    assert!(!captured(&v));
+    v.click(tr!("Клавиатура", "Keyboard"));
+    v.frame(vec![]);
+    v.click_at(pos2(400., 300.));
+    assert!(captured(&v));
+    assert!(v.keyboard_events.is_empty());
+    v.frame(vec![key(Key::F1, true), key(Key::F1, false)]);
+    v.wait(|v| v.keyboard_events.len() == 2);
+    assert!(v.keyboard_events.iter().all(|body| body.contains("f1")));
 }
 
 #[test]

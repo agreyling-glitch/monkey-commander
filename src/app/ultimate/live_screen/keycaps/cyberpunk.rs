@@ -39,7 +39,7 @@ fn legends(key: &str) -> (&str, &str) {
     }
 }
 
-pub(super) fn paint(p: &egui::Painter, cap: Rect, key: &str, scale: f32) {
+pub(super) fn paint(p: &egui::Painter, cap: Rect, key: &str, scale: f32, freeze: Color32) {
     let function = matches!(key, "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8");
     let accent = if function {
         Color32::from_rgb(253, 135, 214)
@@ -57,7 +57,9 @@ pub(super) fn paint(p: &egui::Painter, cap: Rect, key: &str, scale: f32) {
         3. * scale,
         Color32::from_rgb(13, 52, 60),
     );
-    let face_color = if key == "menu" {
+    let face_color = if key == "freeze" {
+        freeze
+    } else if key == "menu" {
         Color32::from_rgb(109, 50, 169)
     } else if function {
         Color32::from_rgb(59, 43, 62)

@@ -11,6 +11,14 @@ pub(super) struct ModeStatus {
 
 impl ModeStatus {
     pub(super) fn poll(&mut self, ctx: &egui::Context, client: &Arc<UltimateClient>) {
+        if let Some(reason) = client.unsupported(Feature::Joystick) {
+            self.pending = None;
+            self.refreshed = None;
+            if !matches!(&self.current, Some(Err(error)) if error == reason) {
+                self.current = Some(Err(reason.into()));
+            }
+            return;
+        }
         if let Some(rx) = &self.pending {
             self.current = Some(match rx.try_recv() {
                 Ok(value) => value,
@@ -125,10 +133,7 @@ impl ModeStatus {
                     "Меняет порты на Ultimate, сохраняя назначения ПК.",
                     "Switch the Ultimate’s ports and keep the PC assignments."
                 ))
-                .on_disabled_hover_text(tr!(
-                    "Проверьте режим в меню C64.",
-                    "Check the hardware mode under C64 → Swap joystick ports."
-                ));
+                .on_disabled_hover_text(hint);
             if response.clicked()
                 && let Some(mode) = target
             {

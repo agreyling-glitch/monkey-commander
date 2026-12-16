@@ -121,9 +121,21 @@ impl LiveScreen {
             } else {
                 Glyph::Microchip
             };
-            if menu_item_icon(ui, Some(icon), &format!("{}…", page.title()), "", ready, false).clicked()
-                && ready
-            {
+            let reason = match page {
+                Page::Flash => None,
+                Page::Device(section) => self.control_target.client.unsupported(match section {
+                    Section::Auto => Feature::AutoSid,
+                    Section::Mixer => Feature::Mixer,
+                    Section::UltiSid => Feature::UltiSid,
+                    Section::Address => Feature::Address,
+                    Section::Sockets => Feature::Sockets,
+                }),
+            };
+            let enabled=ready && reason.is_none();
+            let row=menu_item_icon(ui, Some(icon), &format!("{}…", page.title()), "", enabled, false);
+            if let Some(reason)=reason {
+                row.on_hover_text(reason).on_disabled_hover_text(reason);
+            } else if enabled && row.clicked() {
                 self.sound.open(ui.ctx(), &self.control_target.client, page);
                 ui.close();
             }

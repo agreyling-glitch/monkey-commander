@@ -133,8 +133,8 @@ pub fn settings_save(owner: isize) -> Option<PathBuf> {
     file_dialog(owner, Dialog::Export)
 }
 
-pub fn freeze_crt_save(owner: isize) -> Option<PathBuf> {
-    file_dialog(owner, Dialog::Freeze)
+pub fn ultimate_json(owner: isize, save: bool) -> Option<PathBuf> {
+    file_dialog(owner, if save { Dialog::SaveJson } else { Dialog::OpenJson })
 }
 
 pub fn palette_open(owner: isize) -> Option<PathBuf> {
@@ -142,35 +142,59 @@ pub fn palette_open(owner: isize) -> Option<PathBuf> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { Import, Export, Freeze, Palette }
+enum Dialog { OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover }
+
+pub fn checkpoint_file(save: bool) -> Option<PathBuf> {
+    file_dialog(0, if save { Dialog::ExportFreeze } else { Dialog::ImportFreeze })
+}
+
+pub fn action_replay_cart() -> Option<PathBuf> {
+    file_dialog(0, Dialog::ActionReplay)
+}
+
+pub fn checkpoint_disk(save: bool) -> Option<PathBuf> {
+    file_dialog(0, if save { Dialog::SaveDisk } else { Dialog::OpenDisk })
+}
+
+pub fn checkpoint_prg_save() -> Option<PathBuf> {
+    file_dialog(0, Dialog::SavePrg)
+}
+
+pub fn game_cover() -> Option<PathBuf> {
+    file_dialog(0, Dialog::Cover)
+}
 
 #[cfg(windows)]
 fn file_dialog(owner: isize, dialog: Dialog) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let save = matches!(dialog, Dialog::Export | Dialog::Freeze);
-    let crt = dialog == Dialog::Freeze;
-    let filter: Vec<u16> = if dialog == Dialog::Palette { "VICE (*.vpl)\0*.vpl\0\0" } else if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
+    let disk = matches!(dialog, Dialog::OpenDisk | Dialog::SaveDisk);
+    let save = matches!(dialog, Dialog::SaveDisk | Dialog::SavePrg | Dialog::Export | Dialog::ExportFreeze | Dialog::SaveJson);
+    let json = matches!(dialog, Dialog::OpenJson | Dialog::SaveJson);
+    let crt = matches!(dialog, Dialog::ActionReplay | Dialog::ImportFreeze | Dialog::ExportFreeze);
+    let filter: Vec<u16> = if disk { "Action Replay checkpoint (*.d64)\0*.d64\0\0" } else if dialog == Dialog::SavePrg { "Action Replay backup (*.prg)\0*.prg\0\0" } else if dialog == Dialog::Cover { "Cover images\0*.png;*.jpg;*.jpeg;*.webp\0\0" } else if json { "Ultimate configuration (*.json)\0*.json\0\0" } else if dialog == Dialog::Palette { "VICE (*.vpl)\0*.vpl\0\0" } else if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
         "Настройки Monkey Commander (*.txt)\0*.txt\0Все файлы\0*.*\0\0",
         "Monkey Commander settings (*.txt)\0*.txt\0All files\0*.*\0\0"
     ) }
     .encode_utf16()
     .collect();
-    let title = if dialog == Dialog::Palette {
+    let title = if disk { "Two-part Action Replay checkpoint\0" } else if dialog == Dialog::SavePrg { "Export Action Replay backup\0" } else if dialog == Dialog::ActionReplay { "Choose Action Replay Professional v5 CRT\0" } else if dialog == Dialog::Cover { "Choose game cover\0" } else if json { "Ultimate configuration\0" } else if dialog == Dialog::Palette {
         tr!("Загрузить палитру VICE\0", "Load VICE palette\0")
-    } else if crt {
-        tr!("Сохранить снимок Wizball в CRT\0", "Freeze OneLoad64 Wizball to CRT\0")
+    } else if dialog == Dialog::ImportFreeze {
+        "Import game save state\0"
+    } else if dialog == Dialog::ExportFreeze {
+        "Export game save state\0"
     } else if save {
         tr!("Экспорт настроек Monkey Commander\0", "Export Monkey Commander settings\0")
     } else {
         tr!("Импорт настроек Monkey Commander\0", "Import Monkey Commander settings\0")
     };
     let title: Vec<u16> = title.encode_utf16().collect();
-    let def_ext: Vec<u16> = if dialog == Dialog::Palette { "vpl\0" } else if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
+    let def_ext: Vec<u16> = if disk { "d64\0" } else if dialog == Dialog::SavePrg { "prg\0" } else if json { "json\0" } else if dialog == Dialog::Palette { "vpl\0" } else if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
     let mut buf = vec![0u16; 32_768];
     if save {
-        let name = if crt { "Wizball-freeze.crt" } else { "monkey-commander-settings.txt" };
+        let name = if disk { "Game-save.d64" } else if dialog == Dialog::SavePrg { "Game-save.prg" } else if json { "ultimate-configuration.json" } else if crt { "Game-freeze.crt" } else { "monkey-commander-settings.txt" };
         for (i, c) in name.encode_utf16().enumerate() {
             buf[i] = c;
         }

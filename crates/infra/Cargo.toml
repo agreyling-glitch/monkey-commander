@@ -5,6 +5,8 @@ edition = "2024"
 description = "Monkey Commander infrastructure: std::fs and Windows shell adapters for the core ports, ZIP, file search, clipboard, icons."
 
 [dependencies]
+jetdb = "0.4.0"
+roxmltree = "0.21"
 monkey-commander-domain = { path = "../domain" }
 monkey-commander-core = { path = "../core" }
 regex = { workspace = true }

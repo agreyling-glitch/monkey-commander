@@ -6,10 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-12-16
+
 ### Security
 
 - Update `zip` to 9.9.0 and `sevenz-rust2` to 0.21.6 to address unsafe archive paths, symlink handling and ZIP AES authentication. The built-in ZIP reader now rejects inconsistent filenames, encoding flags, encryption flags and compression methods before writing file contents.
 - Update locked versions of `serde_json`, `curve25519-dalek` and `p521` to address JSON parsing and cryptographic advisories.
+
+### Added
+
+- Action Replay now pauses screen-memory polling during large standard saves to reduce the risk of a truncated second file. A failed capture can be retried from the device 8 backup menu with an empty Drive A.
+- Save, import and export two-part Action Replay Professional v5 checkpoints as one D64. Monkey Commander checks the disk allocation, both loaders and file lengths before restoring both parts automatically on PAL, leaving the game disk mounted.
+- Click the Live View display after pressing Esc to recapture the C64 keyboard without opening the Keyboard menu.
+- Live View clears virtual Shift Lock and its border icon after a successful C64 reset or reboot. It also detects released Shift on standard BASIC and Action Replay v5 startup screens after external resets.
+- Virtual Shift Lock holds Left Shift on the C64 and shows a Live View border icon until unlocked, the keyboard is hidden, or input is released.
+- Action Replay now identifies the v5 startup menu and Fastload BASIC, reports Shift during failed startup, and retries missed menu keys up to twice without repeating disk writes.
+- Save states now separates capture controls from checkpoint history, with preview cards, game and device context, and a compact layout for the Library inspector.
+- Action Replay backups queue unshifted F1, C and F in the C64 keyboard buffer so Shift Lock can stay engaged. The app checks that the backup menu closes after restart.
+- Game Library detects a configured Action Replay and an open v5 freezer menu. Link a manually started PRG or disk game to its library version for named saves and virtual FREEZE without reloading the cartridge. Disk backups are experimental and require an empty Drive A.
+- Redesigned **Artwork & data** with clickable coverage totals, searchable game rows, source match charts and a dedicated **Sources & cache** tab. **Library settings** now groups format priority and optional Action Replay setup in a dedicated window.
+- Game Library settings now validate and remember an optional Action Replay Professional v5 CRT. Change or forget the cartridge without losing backups. Both library views offer **Play with Action Replay** for eligible PRGs, and the C64 menus and virtual FREEZE key show session readiness and cancellation.
+- **C64 → Freeze** in the connected pane and Live View starts the same Game Library quick save as the blue FREEZE key. Choose Freeze again to cancel while waiting for the physical Action Replay switch. Standalone CRT export remains available in Save states.
+- Game Library now launches compatible PAL BASIC PRGs with a user-selected Action Replay Professional v5 cartridge. Named and quick saves detect the physical freezer menu, automate standard disk backup and cleanup, and store standalone PRGs with optional Live View thumbnails. The virtual keyboard’s FREEZE key starts a guided quick save.
+- Added opt-in Action Replay hardware tests for checking Frogger activity on the Ultimate, extracting a standard v5 backup from a D64 and testing a trusted backup through the PRG runner.
+- Experimental PAL OneLoad64 Frogger save states for CRT and both PRG editions. Check compatibility from the Game Library, save or resume during play, and export standalone cartridges.
+- Game Library save states for PAL OneLoad64 Wizball. Save named checkpoints, resume the newest one, manage individual slots and import or export Freeze to CRT files. Live View adds thumbnails, quick saves and optional F6 / F8 shortcuts.
+- Both Game Library views now offer **Restore cover** to unlink local artwork and return to the matched image across versions and rescans. The original files and cached artwork are preserved.
+- Library inspector shows Cover and Screenshot side by side with the active view highlighted. Both library views now label the file picker “Choose custom cover…” and show the new cover after selection.
+- Redesigned the Library inspector with a responsive side panel, a fixed game header and tabs, a larger artwork preview, and separate profile and override rows that keep long names inside the panel.
+- Redesigned the Cover shelf footer with a prominent game title and launch controls, separate version and profile rows, and artwork actions that move to their own row on smaller windows.
+- Game Library’s Artwork Viewer enlarges covers and screenshots with F3 or a double-click in either view. Zoom, pan and browse the filtered list without changing the launch selection. Original provider images are cached for offline viewing.
+- Game Library adds a coverage dashboard, local GameBase64 database and artwork imports, and Assembly64 searches with verified GameBase64 and CSDb links. Review ambiguous editions, adjust source priority and clear downloaded media independently of local files.
+- Game Library matches titles to Libretro artwork and Wikidata metadata. Browse by genre, switch between covers and screenshots, read an optional Wikipedia synopsis and correct matches or edit details. The library caches viewed media and keeps local covers first.
+- Game Library groups formats by title, separates soundtracks into Music and recognises identical local copies in the background. Choose preferred versions, compare locations across sources, correct groups with Manage and override a shared profile for a specific version. Existing catalogues are backed up before migration.
+- Open **Game Library** from Tools or the C64 menu. Browse the Cover shelf or Library inspector, scan local and Ultimate SD folders, add Assembly64 files, group numbered disks and keep favourites, launch history, artwork and per-game profile links on the PC.
+- **Configuration → Profiles** lists saved profiles and groups automatic recovery copies separately. Compare or manage profiles, check firmware versions, import JSON backups and open the storage folder or copy its path.
+- The Settings Inspector in **C64 → Configuration…** groups settings by category and shows current and saved values side by side. Search or show only differences while keeping the selection count and Review button visible. Firmware and Flash tools have dedicated pages.
+- Firmware compatibility checks run in the background when connecting an Ultimate. Monkey Commander detects newly reported settings, explains unavailable controls and keeps the previous firmware snapshot for comparison. Save a named pre-upgrade profile or review a migrated copy of a backup with unambiguous setting name changes.
+- Open **C64 → Configuration…** from the connected FTP pane or Live screen to back up supported Ultimate settings as JSON, compare and selectively restore them, and manage named profiles with optional Live View preferences. A recovery profile is written before applying changes. Saving to flash, reloading and factory defaults have separate confirmations.
+- Run PC64 P00 programs, play Amiga MOD music and mount G81 images from the file panes or Assembly64 on compatible Ultimate firmware. Assembly64 previews the embedded PRG load address and size.
+- Reset drive A or B independently and switch an enabled, empty drive between 1541, 1571 and 1581 in the Live screen, connected C64 menu or device dialog. Monkey Commander checks the selected drive again before switching and verifies the reported type afterward.
+- Added website guides for P00, MOD and G81 files, drive reset and drive type selection, linked from the feature tour and changelog.
+
+### Fixed
+
+- The Game Library favourite star uses the app’s drawn icon so it works with fonts missing star glyphs.
+- The Profiles page keeps Compare and Manage fully visible as the window resizes. Long profile names show in full on hover.
+- Configuration now finds valid Ultimate JSON backups in the profile folder after reopening, including custom filenames and uppercase extensions. The delete confirmation shows the file path.
+- Removed the missing-character box beside the drive type. The submenu uses its built-in arrow.
 
 ## [0.11.0] — 2026-12-14
 

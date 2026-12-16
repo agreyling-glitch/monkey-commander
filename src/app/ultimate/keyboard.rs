@@ -7,6 +7,7 @@ use egui::{Event, Key, Modifiers, RawInput};
 use monkey_commander_infra::ultimate::keyboard::{KeyEvent, Keyboard, KeyboardStatus};
 use std::collections::BTreeMap;
 use std::sync::{Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 // Immediate native viewports bypass eframe's App::raw_input_hook. An egui input
 // plugin sees each viewport before shortcuts run, including native key repeats.
@@ -39,6 +40,8 @@ pub(super) struct KeyboardCapture {
     capture_host: bool,
     mouse_modifiers: Vec<&'static str>,
     mapping: KeyMap,
+    // Each activation gets a new signal. A delayed reply cannot unlock a later press.
+    shift_reset: Option<Arc<AtomicBool>>,
     joysticks: joystick::Joysticks,
     pointer: mouse::PointerCapture,
     escape_down: bool,
@@ -48,6 +51,11 @@ pub(super) struct KeyboardCapture {
     pub(super) save_replay: bool,
     screenshot_down: bool,
     pub(super) screenshot: bool,
+    pub(super) checkpoint_linked: bool,
+    pub(super) freeze: crate::app::games::FreezeStatus,
+    pub(super) checkpoint_keys: bool,
+    pub(super) checkpoint_load: Option<bool>,
+    checkpoint_down: [bool; 2],
     pub(super) toggle_fullscreen: bool,
     pub(super) error: Option<String>,
 }
@@ -68,7 +76,9 @@ impl KeyboardCapture {
         self.pointer.stop();
         self.joysticks.reset();
         self.capture_host = false;
-        self.clear_mouse_modifiers();
+        self.mouse_modifiers.clear();
+        self.mapping.shift_lock = false;
+        self.shift_reset = None;
         if let Some(worker) = &self.worker {
             worker.stop();
         }
@@ -79,7 +89,9 @@ impl KeyboardCapture {
         self.pointer.stop();
         self.joysticks.reset();
         self.capture_host = false;
-        self.clear_mouse_modifiers();
+        self.mouse_modifiers.clear();
+        self.mapping.shift_lock = false;
+        self.shift_reset = None;
         self.mapping.held.clear();
         if let Some(worker) = &self.worker {
             worker.release_inputs();
@@ -88,6 +100,9 @@ impl KeyboardCapture {
 
     pub(super) fn enable_for_stream(&mut self, ui: &egui::Ui, client: &Arc<UltimateClient>) {
         self.streaming = true;
+        if self.shift_reset.as_ref().is_some_and(|reset| reset.load(Ordering::Acquire)) {
+            self.set_shift_lock(false);
+        }
         if self.worker.is_none() && self.error.is_none()
             && let Err(error) = self.ensure_worker(client, ui.ctx())
         {
@@ -132,7 +147,9 @@ impl KeyboardCapture {
         self.pointer.stop();
         self.joysticks.reset();
         self.capture_host = false;
-        self.clear_mouse_modifiers();
+        self.mouse_modifiers.clear();
+        self.mapping.shift_lock = false;
+        self.shift_reset = None;
         self.mapping.held.clear();
         failed
     }
@@ -155,15 +172,7 @@ impl KeyboardCapture {
                 self.error = None;
                 match self.ensure_worker(client, ui.ctx()) {
                     Ok(()) => {
-                        // A key used to check this box may still be down. Its release will be
-                        // captured, so clear egui's copy and wait for a fresh press on the C64.
-                        ui.input_mut(|i| {
-                            self.mapping
-                                .held
-                                .extend(i.keys_down.drain().map(|k| (k, vec![])));
-                        });
-                        self.capture_host = true;
-                        self.released_until_blur = false;
+                        self.recapture(ui);
                     }
                     Err(e) => self.error = Some(e),
                 }
@@ -175,12 +184,26 @@ impl KeyboardCapture {
         menu_sep(ui);
         // A held host key could alter an otherwise exact graphic chord on the C64.
         let symbol = ui
-            .add_enabled_ui(interactive && self.mapping.held.is_empty(), petscii::picker)
+            .add_enabled_ui(interactive && !self.mapping.shift_lock && self.mapping.held.is_empty(), petscii::picker)
             .inner;
         if let Some(chord) = symbol {
-            self.mouse_modifiers.retain(|&m| m == "shift_lock");
+            self.mouse_modifiers.clear();
             self.send_click(chord, client, ui.ctx());
         }
+    }
+
+    pub(super) fn recapture(&mut self, ui: &egui::Ui) {
+        if self.capture_host || !self.streaming || !self.focused
+            || !self.worker.as_ref().is_some_and(|w| w.status() == KeyboardStatus::Active)
+        {
+            return;
+        }
+        // Ignore keys held before capture until their next fresh press.
+        ui.input_mut(|i| {
+            self.mapping.held.extend(i.keys_down.drain().map(|k| (k, vec![])));
+        });
+        self.capture_host = true;
+        self.released_until_blur = false;
     }
 
     pub(super) fn host_captured(&self) -> bool {
@@ -199,17 +222,62 @@ impl KeyboardCapture {
     }
 
     pub(super) fn mouse_selected(&self, key: &str) -> bool {
-        self.mouse_modifiers.contains(&key)
+        if key == "shift_lock" { self.mapping.shift_lock } else { self.mouse_modifiers.contains(&key) }
     }
 
     pub(super) fn clear_mouse_modifiers(&mut self) {
+        if self.mapping.shift_lock {
+            self.set_shift_lock(false);
+        }
         self.mouse_modifiers.clear();
+    }
+
+    pub(super) fn shift_reset_signal(&self) -> Option<Arc<AtomicBool>> {
+        self.shift_reset.clone()
+    }
+
+    fn watch_shift_lock(&mut self, client: Arc<UltimateClient>, ctx: &egui::Context) {
+        let reset = Arc::new(AtomicBool::new(false));
+        let watch = Arc::downgrade(&reset);
+        self.shift_reset = Some(reset);
+        let wake = waker(ctx);
+        // An external reset can clear injected keys without notifying the
+        // keyboard worker. Keep memory checks off the input and UI threads.
+        let _ = std::thread::Builder::new().name("ultimate-shift-lock".into()).spawn(move || {
+            let mut previous = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                if watch.strong_count() == 0 { return; }
+                let cleared = client.startup_without_shift().unwrap_or(false);
+                if cleared && previous {
+                    if let Some(signal) = watch.upgrade() {
+                        signal.store(true, Ordering::Release);
+                        wake.wake();
+                    }
+                    return;
+                }
+                previous = cleared;
+            }
+        });
+    }
+
+    fn set_shift_lock(&mut self, locked: bool) {
+        if !locked {
+            self.shift_reset = None;
+        }
+        if let Some(event) = self.mapping.set_shift_lock(locked)
+            && let Some(worker) = &self.worker
+            && let Err(error) = worker.send(event)
+        {
+            self.error = Some(error);
+            self.release();
+        }
     }
 
     // The C64 uses Commodore for left graphics and Shift for right graphics.
     // Remap only a lone virtual left Shift on keys with a left graphic.
     fn left_graphic(&self, key: &str) -> Option<char> {
-        if self.mouse_modifiers.as_slice() == ["left_shift"] {
+        if !self.mapping.shift_lock && self.mouse_modifiers.as_slice() == ["left_shift"] {
             petscii::legend(key, false, true)
         } else {
             None
@@ -223,8 +291,8 @@ impl KeyboardCapture {
         if self.mouse_selected("ctrl") {
             return None;
         }
-        let shifted = self.mouse_modifiers.iter()
-            .any(|&m| matches!(m, "left_shift" | "right_shift" | "shift_lock"));
+        let shifted = self.mapping.shift_lock || self.mouse_modifiers.iter()
+            .any(|&m| matches!(m, "left_shift" | "right_shift"));
         petscii::legend(key, shifted, self.mouse_selected("commodore"))
     }
 
@@ -234,9 +302,21 @@ impl KeyboardCapture {
         client: &Arc<UltimateClient>,
         ctx: &egui::Context,
     ) {
+        if key == "shift_lock" {
+            self.error = None;
+            if let Err(error) = self.ensure_worker(client, ctx) {
+                self.error = Some(error);
+            } else {
+                self.set_shift_lock(!self.mapping.shift_lock);
+                if self.mapping.shift_lock {
+                    self.watch_shift_lock(Arc::clone(client), ctx);
+                }
+            }
+            return;
+        }
         if matches!(
             key,
-            "left_shift" | "right_shift" | "ctrl" | "commodore" | "shift_lock"
+            "left_shift" | "right_shift" | "ctrl" | "commodore"
         ) {
             if self.mouse_selected(key) {
                 self.mouse_modifiers.retain(|&m| m != key);
@@ -257,18 +337,7 @@ impl KeyboardCapture {
             self.mouse_modifiers.clear();
             return vec!["commodore", key];
         }
-        let mut chord = Vec::new();
-        for &modifier in &self.mouse_modifiers {
-            let matrix_key = if modifier == "shift_lock" {
-                SHIFT
-            } else {
-                modifier
-            };
-            if !chord.contains(&matrix_key) {
-                chord.push(matrix_key);
-            }
-        }
-        self.mouse_modifiers.retain(|&m| m == "shift_lock");
+        let mut chord = std::mem::take(&mut self.mouse_modifiers);
         if key == "restore" {
             chord.clear();
         }
@@ -309,6 +378,15 @@ impl KeyboardCapture {
         // Reserve F11 for the viewer before either the C64 or the file manager
         // sees it. Native repeats can arrive without their repeat flag set.
         raw.events.retain(|event| {
+            if let Event::Key { key: key @ (Key::F6 | Key::F8), pressed, repeat, modifiers, .. } = event {
+                let load = *key == Key::F8;
+                let down = &mut self.checkpoint_down[usize::from(load)];
+                if *down || (self.checkpoint_linked && self.checkpoint_keys && focused && *pressed && modifiers.is_none()) {
+                    if *pressed && !*down && !repeat { self.checkpoint_load = Some(load); }
+                    *down = *pressed && focused;
+                    return false;
+                }
+            }
             if let Event::Key { key: Key::F3, pressed, repeat, modifiers, .. } = event
                 && (self.replay_down || (self.replay_enabled && focused && *pressed && *modifiers == Modifiers::ALT))
             {
@@ -335,6 +413,7 @@ impl KeyboardCapture {
             true
         });
         if !focused {
+            self.checkpoint_down = [false; 2];
             self.f11_down = false;
             self.replay_down = false;
             self.screenshot_down = false;
@@ -455,14 +534,27 @@ const SHIFT: &str = "left_shift";
 
 #[derive(Default)]
 struct KeyMap {
+    shift_lock: bool,
     // The release event can have different modifiers or a different logical key.
     held: BTreeMap<Key, Chord>,
 }
 
 impl KeyMap {
+    // Virtual Shift Lock and shifted host chords share one matrix key.
+    // Only the first owner presses it and only the last owner releases it.
+    fn set_shift_lock(&mut self, locked: bool) -> Option<KeyEvent> {
+        if std::mem::replace(&mut self.shift_lock, locked) == locked
+            || self.held.values().any(|keys| keys.contains(&SHIFT))
+        {
+            return None;
+        }
+        Some(if locked { KeyEvent::Press(vec![SHIFT]) } else { KeyEvent::Release(vec![SHIFT]) })
+    }
+
     fn unheld(&self, keys: &[&'static str]) -> Chord {
         keys.iter()
             .copied()
+            .filter(|k| !self.shift_lock || *k != SHIFT)
             .filter(|k| !self.held.values().any(|held| held.contains(k)))
             .collect()
     }
@@ -659,9 +751,27 @@ mod tests {
         assert_eq!(keyboard.click_chord("1"), ["left_shift", "1"]);
         keyboard.mouse_modifiers.push("commodore");
         assert_eq!(keyboard.click_chord("1"), ["commodore", "1"]);
-        keyboard.mouse_modifiers.push("shift_lock");
-        assert_eq!(keyboard.click_chord("s"), [SHIFT, "s"]);
-        assert_eq!(keyboard.click_chord("s"), [SHIFT, "s"]);
+        assert_eq!(keyboard.mapping.set_shift_lock(true), Some(KeyEvent::Press(vec![SHIFT])));
+        for _ in 0..2 {
+            assert_eq!(keyboard.graphic_legend("s"), Some('♥'));
+            assert_eq!(keyboard.click_chord("s"), ["s"]);
+            assert!(keyboard.mouse_selected("shift_lock"));
+        }
+        assert_eq!(keyboard.mapping.set_shift_lock(false), Some(KeyEvent::Release(vec![SHIFT])));
+    }
+
+    #[test]
+    fn shift_lock_and_host_chords_share_left_shift() {
+        let mut map = KeyMap::default();
+        map.held.insert(Key::A, vec![SHIFT, "a"]);
+        assert_eq!(map.set_shift_lock(true), None);
+        let chord = map.held.remove(&Key::A).unwrap();
+        assert_eq!(map.unheld(&chord), ["a"]);
+        assert_eq!(map.unheld(&[SHIFT, "b"]), ["b"]);
+        map.held.insert(Key::B, vec![SHIFT, "b"]);
+        assert_eq!(map.set_shift_lock(false), None);
+        let chord = map.held.remove(&Key::B).unwrap();
+        assert_eq!(map.unheld(&chord), [SHIFT, "b"]);
     }
 
     #[test]
@@ -707,6 +817,24 @@ mod tests {
             })
             .unwrap();
         output
+    }
+
+    #[test]
+    fn quick_keys_require_link_and_opt_in_and_ignore_repeats() {
+        let mut capture = KeyboardCapture::default();
+        let mut raw = RawInput { focused: true, ..Default::default() };
+        for (linked, enabled) in [(false, true), (true, false), (true, true)] {
+            capture.checkpoint_linked = linked;
+            capture.checkpoint_keys = enabled;
+            for (code, load) in [(Key::F6, false), (Key::F8, true)] {
+                for (pressed, first) in [(true, true), (true, false), (false, false)] {
+                    raw.events = vec![key(code, pressed, Modifiers::NONE)];
+                    capture.capture_keys(&mut raw);
+                    assert_eq!(raw.events.is_empty(), linked && enabled);
+                    assert_eq!(capture.checkpoint_load.take(), (linked && enabled && first).then_some(load));
+                }
+            }
+        }
     }
 
     #[test]

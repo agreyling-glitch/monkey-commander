@@ -26,13 +26,81 @@ fn listener() -> (UltimateClient, TcpListener) {
     (client, listener)
 }
 
+// Simulate a PAL machine with the Action Replay startup screen. Every
+// request is checked in order, including the handoff between the two SYS calls.
+pub(super) fn replay_machine(mut first: Vec<u8>, second: Vec<u8>) -> (UltimateClient, JoinHandle<()>) {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        let ok = r#"{"errors":[]}"#;
+        let check = |route: &str, bytes: &[u8]| {
+            let (mut stream, _) = server.accept().unwrap();
+            let request = read_request(&stream);
+            assert_eq!(request.line, format!("GET /v1/machine:readmem?{route} HTTP/1.1"));
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
+            stream.write_all(bytes).unwrap();
+        };
+        let screen = |s: &str| check("address=0400&length=1000", format!("{s:<1000}").as_bytes());
+        let write = |address: usize, bytes: &[u8]| {
+            let req = respond(&server, "200 OK", ok);
+            assert_eq!(req.line, format!("POST /v1/machine:writemem?address={address:04x} HTTP/1.1"));
+            assert_eq!(req.body, bytes);
+        };
+        assert!(respond(&server, "404 Not Found", "{}").line.contains("menu_screen"));
+        let pal = r#"{"U64 Specific Settings":{"System Mode":{"current":"PAL","values":["PAL","NTSC"]}},"errors":[]}"#;
+        assert!(respond(&server, "200 OK", pal).line.contains("/configs/"));
+        assert!(respond(&server, "200 OK", ok).line.contains("machine:reset"));
+        for _ in 0..2 {
+            screen("ACTION REPLAY V5.0 PROFESSIONAL          F3 - NORMAL RESET                       F7 - INSTALL FASTLOAD");
+        }
+        check("address=028d&length=1", &[0]);
+        let key = respond(&server, "200 OK", ok);
+        assert!(String::from_utf8(key.body).unwrap().contains("f3"));
+        screen("COMMODORE 64 BASIC READY.");
+        first[41..43].copy_from_slice(&[0x58, 0x60]);
+        for (part, next) in [(first, "COMMODORE 64 BASIC READY. SYS2061 READY."), (second, "GAME")] {
+            let mut data = part[2..].to_vec();
+            for (i, chunk) in data.chunks(4096).enumerate() {
+                write(0x0801 + i * 4096, chunk);
+            }
+            if data.len() > 0xc000 - 0x801 {
+                data[0xa000-0x801..0xc000-0x801].fill(0xff);
+            }
+            check(&format!("address=0801&length={}", data.len()), &data);
+            check("address=00c6&length=1", &[0]);
+            write(0x277, b"SYS2061\r");
+            write(198, &[8]);
+            screen(next);
+        }
+    });
+    (client, worker)
+}
+
+#[test]
+fn freeze_frogger_rejects_unknown_program_without_writes() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        let menu = respond(&server, "404 Not Found", "{}");
+        assert_eq!(menu.line, "GET /v1/machine:menu_screen HTTP/1.1");
+        let config = respond(&server, "200 OK", r#"{"U64 Specific Settings":{"System Mode":{"current":"PAL","values":["PAL","NTSC"]}},"errors":[]}"#);
+        assert!(config.line.starts_with("GET /v1/configs/"));
+        let code = respond(&server, "200 OK", &"x".repeat(32));
+        assert_eq!(code.line, "GET /v1/machine:readmem?address=5c70&length=32 HTTP/1.1");
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing.crt");
+    std::fs::write(&path, b"old").unwrap();
+    assert!(client.freeze_frogger(&path).unwrap_err().contains("Unrecognised game code"));
+    assert_eq!(std::fs::read(path).unwrap(), b"old");
+    worker.join().unwrap();
+}
+
 #[test]
 fn freeze_refuses_an_unknown_game_before_writing_to_the_machine_or_file() {
     let (client, server) = listener();
     let worker = thread::spawn(move || {
         let closed = respond(&server, "404 Not Found", r#"{"errors":["Menu screen unavailable."]}"#);
         assert_eq!(closed.line, "GET /v1/machine:menu_screen HTTP/1.1");
-        for (address,size) in [("fffa",6), ("7c78",8)] {
+        for (address,size) in [("fffa",6), ("7c78",8), ("5c70",32)] {
             let req=respond(&server, "200 OK", &"x".repeat(size));
             assert_eq!(req.line,format!("GET /v1/machine:readmem?address={address}&length={size} HTTP/1.1"));
             assert_eq!(req.headers["x-password"],"test-password");
@@ -836,7 +904,7 @@ fn copy_mount_verifies_ftp_copy_and_never_overwrites() {
     let bytes = crate::archive::blank::blank_d64();
     std::fs::write(&local, &bytes).unwrap();
     let dest = "/home/Monkey Commander/Disks/GEOS.d64";
-    let expected = DriveStatus {drive:Drive::A, enabled:true, bus_id:Some(8), image_file:String::new(), image_path:String::new()};
+    let expected = DriveStatus {drive:Drive::A, enabled:true, bus_id:Some(8), model:None, image_file:String::new(), image_path:String::new()};
     let worker = thread::spawn(move || {
         let empty = r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"","image_path":""}}],"errors":[]}"#;
         let mounted = r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"/home/Monkey Commander/Disks/GEOS.d64","image_path":""}}],"errors":[]}"#;
@@ -852,6 +920,51 @@ fn copy_mount_verifies_ftp_copy_and_never_overwrites() {
     let requests = worker.join().unwrap();
     assert_eq!(requests[2].line,"PUT /v1/drives/a:mount?type=d64&mode=readwrite&image=%2Fhome%2FMonkey%20Commander%2FDisks%2FGEOS.d64 HTTP/1.1");
     crate::ftp::disconnect(&site);
+}
+
+#[test]
+fn drive_control_checks_media_and_verifies_model() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        let loaded = r#"{"drives":[{"b":{"enabled":true,"image_file":"Disk.d64","image_path":"/SD"}}],"errors":[]}"#;
+        let empty = r#"{"drives":[{"b":{"enabled":true,"type":"1541","image_file":"","image_path":""}}],"errors":[]}"#;
+        let changed = empty.replace("1541", "1581");
+        let ok = r#"{"errors":[]}"#;
+        [loaded, loaded, ok, empty, ok, &changed, empty, ok, empty]
+            .map(|r| respond(&server, "200 OK", r))
+    });
+    let change = DriveControl::Model(DriveModel::D1581);
+    assert!(client.control_drive(Drive::B, change).unwrap_err().contains("Eject"));
+    client.control_drive(Drive::B, DriveControl::Reset).unwrap();
+    client.control_drive(Drive::B, change).unwrap();
+    assert!(client.control_drive(Drive::B, change).unwrap_err().contains("confirm"));
+    let requests = worker.join().unwrap();
+    assert_eq!(requests[2].line, "PUT /v1/drives/b:reset HTTP/1.1");
+    assert_eq!(requests[4].line, "PUT /v1/drives/b:set_mode?mode=1581 HTTP/1.1");
+}
+
+#[test]
+fn p00_checks_header_and_only_sends_embedded_prg() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Test.P00");
+    let mut bytes = b"C64File\0".to_vec();
+    bytes.resize(26, 0);
+    bytes.extend([1, 8, 42]);
+    assert!(p00_program(&bytes[..28]).is_err());
+    assert!(p00_program(&[0; 30]).is_err());
+    assert!(p00_program(&[0; MAX_P00 + 1]).is_err());
+    std::fs::write(&path, &bytes).unwrap();
+    for source in [
+        MediaSource::Local(path.clone()),
+        MediaSource::Memory { path: path.clone(), bytes: bytes.into() },
+    ] {
+        let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+        client.perform(MediaAction::for_path(&path).unwrap(), &source).unwrap();
+        let req = server.join().unwrap();
+        assert_eq!(req.line, "POST /v1/runners:run_prg HTTP/1.1");
+        assert_eq!(req.body, [1, 8, 42]);
+        assert_eq!(req.headers["content-disposition"], "attachment; filename=\"Test.prg\"");
+    }
 }
 
 #[test]
@@ -914,6 +1027,7 @@ fn uploaded_disk_name_tracks_the_first_temp_id_only() {
 fn assembly64_sends_memory_directly_and_refuses_persistent_mounts() {
     for (name, route) in [
         ("Demo.prg", "/v1/runners:run_prg"),
+        ("Demo.MOD", "/v1/runners:modplay"),
         ("Disk.d64", "/v1/drives/a:mount?type=d64&mode=readonly"),
     ] {
         let path = PathBuf::from(name);
@@ -936,8 +1050,10 @@ fn local_actions_send_binary_with_a_known_length_and_basename() {
     let directory = tempfile::tempdir().unwrap();
     for (filename, target) in [
         ("program.prg", "/v1/runners:run_prg"),
+        ("Disk.G81", "/v1/drives/a:mount?type=g81&mode=readonly"),
         ("cart.crt", "/v1/runners:run_crt"),
         ("music.sid", "/v1/runners:sidplay"),
+        ("music.mod", "/v1/runners:modplay"),
         ("Disk One.D64", "/v1/drives/a:mount?type=d64&mode=readonly"),
     ] {
         let path = directory.path().join(filename);
@@ -993,6 +1109,13 @@ fn stored_actions_reference_encoded_device_paths_and_allow_writeback() {
         server.join().unwrap().line,
         "PUT /v1/runners:run_prg?file=%2FUSB0%2FDemo.prg HTTP/1.1"
     );
+}
+
+#[test]
+fn device_mod_uses_the_device_player() {
+    let (client, server) = mock("200 OK", r#"{"errors":[]}"#);
+    client.perform(MediaAction::PlayMod, &MediaSource::Device("/SD/Test.mod".into())).unwrap();
+    assert_eq!(server.join().unwrap().line, "PUT /v1/runners:modplay?file=%2FSD%2FTest.mod HTTP/1.1");
 }
 
 #[test]
@@ -1174,7 +1297,7 @@ fn ftp_1942_upload_matches_reference_rom() {
     let site = Site::parse_url(&std::env::var("MONKEY_BIN_FTP").unwrap()).unwrap();
     crate::net::connect(&site, Default::default(), None).unwrap();
     for folder in ["Hucky", "MagicDesk/64kb"] {
-        verify_bin_upload(MediaSource::FtpBin(site.path(&format!("/{folder}/1942 (Music v1).bin"))));
+        verify_bin_upload(MediaSource::FtpWrapped(site.path(&format!("/{folder}/1942 (Music v1).bin"))));
     }
     crate::net::disconnect(&site);
 }
@@ -1242,5 +1365,178 @@ fn mount_and_run_d64_uses_disk_order_and_selected_slot_and_stops_on_failure() {
         assert!(client.mount_and_run_d64(Drive::B, &path, image.clone(), Some(slot)).is_err());
     }
     assert!(client.mount_and_run_d64(Drive::B, &path, image, None).unwrap_err().contains("Mount refused"));
+    worker.join().unwrap();
+}
+
+mod configuration_tests {
+    use super::*;
+    use super::super::configuration::{Action,Snapshot,Values};
+    use serde_json::json;
+
+    fn report(server:&TcpListener,volume:i32){
+        for (path,data) in [
+            ("info",json!({"errors":[],"product":"Ultimate","firmware_version":"3.15"})),
+            ("configs",json!({"errors":[],"categories":["WiFi settings","Audio Mixer","SID Sockets Configuration"]})),
+            ("configs/Audio%20Mixer/*",json!({"errors":[],"Audio Mixer":{
+                "Volume":{"current":volume,"min":0,"max":10},
+                "Pan":{"current":"Center","values":["Left","Center","Right"]},
+                "Password":{"current":"forbidden"},
+                "Indicator":{"current":true,"read_only":true}
+            }}))
+        ] {
+            let request=respond(server,"200 OK",&data.to_string());
+            assert_eq!(request.line,format!("GET /v1/{path} HTTP/1.1"));
+        }
+    }
+
+    #[test]
+    fn configuration_selective_restore_and_recovery(){
+        let (client,server)=listener();
+        let dir=tempfile::tempdir().unwrap();
+        let folder=dir.path().to_owned();
+        let worker=thread::spawn(move||{
+            report(&server,3);
+            report(&server,3);
+            let request=respond(&server,"200 OK",r#"{"errors":[]}"#);
+            assert_eq!(request.line,"POST /v1/configs HTTP/1.1");
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&request.body).unwrap(),json!({"Audio Mixer":{"Volume":7}}));
+            assert_eq!(std::fs::read_dir(folder).unwrap().count(),1);
+            report(&server,7);
+        });
+        let current=client.configuration().unwrap();
+        assert_eq!(current.excluded.len(),2);
+        assert!(current.accepts("Audio Mixer","Pan",&json!("Left")));
+        assert!(!current.accepts("Audio Mixer","Volume",&json!(11)));
+        assert!(!current.accepts("Audio Mixer","Indicator",&json!(false)));
+        assert!(!current.accepts("Audio Mixer","Pan",&json!("Other")));
+        let changes=serde_json::from_value(json!({"Audio Mixer":{"Volume":7}})).unwrap();
+        let (after,path)=client.change_configuration(Action::Apply,&current.snapshot,&changes,dir.path()).unwrap();
+        assert_eq!(after.snapshot.settings["Audio Mixer"]["Volume"],7);
+        assert_eq!(Snapshot::load(&path).unwrap().settings["Audio Mixer"]["Volume"],3);
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("forbidden"));
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn configuration_refuses_stale_invalid_or_unprotected_writes(){
+        let (client,server)=listener();
+        let worker=thread::spawn(move||{
+            for n in [3,4,3,3]{report(&server,n);}
+        });
+        let dir=tempfile::tempdir().unwrap();
+        let blocked=dir.path().join("file");
+        std::fs::write(&blocked,b"file").unwrap();
+        let current=client.configuration().unwrap().snapshot;
+        let changes=serde_json::from_value(json!({"Audio Mixer":{"Volume":777}})).unwrap();
+        for (selected,error) in [(&changes,"changed"),(&changes,"Unsupported"),(&Values::new(),"Cannot write")]{
+            let e=client.change_configuration(Action::Apply,&current,selected,&blocked).err().unwrap();
+            assert!(e.contains(error),"{e}");
+        }
+        let mut invalid=current;
+        invalid.settings.insert("Network Settings".into(),Default::default());
+        assert!(invalid.store(dir.path()).is_err());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn configuration_keeps_recovery_if_firmware_ignores_write() {
+        let (client,server)=listener();
+        let worker=thread::spawn(move|| {
+            report(&server,3);
+            report(&server,3);
+            respond(&server,"200 OK",r#"{"errors":[]}"#);
+            report(&server,3);
+        });
+        let dir=tempfile::tempdir().unwrap();
+        let current=client.configuration().unwrap();
+        let changes=serde_json::from_value(json!({"Audio Mixer":{"Volume":9}})).unwrap();
+        let error=client.change_configuration(Action::Apply,&current.snapshot,&changes,dir.path()).err().unwrap();
+        assert!(error.contains("Could not verify") && error.contains("Recovery file"));
+        let path=std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(Snapshot::load(&path).unwrap().settings,current.snapshot.settings);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn configuration_flash_actions_are_separate_and_read_back(){
+        for (op,route) in [(Action::Defaults,"reset_to_default"),(Action::ReloadFlash,"load_from_flash"),(Action::SaveFlash,"save_to_flash")]{
+            let (client,server)=listener();
+            let worker=thread::spawn(move||{
+                report(&server,3);
+                report(&server,3);
+                let req=respond(&server,"200 OK",r#"{"errors":[]}"#);
+                assert_eq!(req.line,format!("PUT /v1/configs:{route} HTTP/1.1"));
+                report(&server,3);
+            });
+            let dir=tempfile::tempdir().unwrap();
+            let current=client.configuration().unwrap();
+            client.change_configuration(op,&current.snapshot,&Values::new(),dir.path()).unwrap();
+            worker.join().unwrap();
+        }
+    }
+}
+
+#[test]
+fn firmware_compatibility_tracks_per_device_and_migrates_only_unambiguous_settings() {
+    use serde_json::json;
+    let (client, server)=listener();
+    let dir=tempfile::tempdir().unwrap();
+    client.compatibility.directory.set(dir.path().to_owned()).unwrap();
+    let worker=thread::spawn(move||{
+        for (id,version,n) in [("alpha","1",1),("alpha","1",2),("alpha","2",3),("alpha","2",4),("beta","2",5)]{
+            let info=json!({"unique_id":id,"firmware_version":version,"product":"C64","errors":[]});
+            respond(&server,"200 OK",&info.to_string());
+            let list=json!({"errors":[],"categories":["New Picture","Network Settings","WiFi settings","Security Keys","SID Sockets Configuration","../escape","U64 Specific Settings"]});
+            respond(&server,"200 OK",&list.to_string());
+            let mut items=json!({
+                "Secret":{"current":1,"min":0,"max":1},
+                "Free text":{"current":"private"},
+                "Colour":{"current":"Blue","values":["Blue","Red"]},
+                "Scale":{"current":n,"min":0,"max":10}
+            });
+            if version=="1"{
+                items["CRT Effect"]=json!({"current":true});
+                items["Border"]=json!({"current":true});
+            }else{
+                items["CRT_Effect"]=json!({"current":false});
+                items["Border"]=json!({"current":false});
+                items["New option"]=json!({"current":true});
+            }
+            let req=respond(&server,"200 OK",&json!({"errors":[],"New Picture":items}).to_string());
+            assert_eq!(req.line,"GET /v1/configs/New%20Picture/* HTTP/1.1");
+            let mut system=json!({"System Mode":{"current":"PAL","values":["PAL","NTSC"]}});
+            if version=="2"{system["Joystick Swapper"]=json!({"current":"Normal","values":["Normal","Swapped"]});}
+            let req=respond(&server,"200 OK",&json!({"errors":[],"U64 Specific Settings":system}).to_string());
+            assert_eq!(req.line,"GET /v1/configs/U64%20Specific%20Settings/* HTTP/1.1");
+        }
+    });
+    assert!(client.unsupported(Feature::Performance).is_none());
+    let first=client.configuration().unwrap();
+    assert!(client.unsupported(Feature::Performance).is_some());
+    assert!(client.unsupported(Feature::Joystick).is_some());
+    assert!(client.unsupported(Feature::Video).is_none());
+    assert!(client.unsupported(Feature::Sockets).is_none());
+    assert_eq!(first.snapshot.settings.len(),2);
+    assert_eq!(first.snapshot.settings["New Picture"].len(),4);
+    assert!(first.accepts("New Picture","Colour",&json!("Red")));
+    client.configuration().unwrap();
+    assert!(client.firmware_notice().is_none());
+    let new=client.configuration().unwrap();
+    assert!(client.unsupported(Feature::Joystick).is_none());
+    assert!(client.firmware_notice().unwrap().contains("1 to 2"));
+    assert!(client.firmware_notice().is_none());
+    client.configuration().unwrap();
+    let old=client.previous_firmware().unwrap();
+    assert_eq!(old.settings["New Picture"]["Scale"],2);
+    assert!(old.settings["New Picture"].contains_key("CRT Effect"));
+    let migrated=new.migrated_copy(&old);
+    assert_eq!(migrated.settings["New Picture"]["CRT_Effect"],true);
+    let mut ambiguous=(*old).clone();
+    ambiguous.settings.get_mut("New Picture").unwrap().insert("CRT-Effect".into(),json!(true));
+    assert!(new.renamed_settings(&ambiguous).is_empty());
+    client.configuration().unwrap();
+    assert!(client.previous_firmware().is_none());
+    assert!(client.firmware_notice().is_none());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),2);
     worker.join().unwrap();
 }

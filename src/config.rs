@@ -373,7 +373,7 @@ pub fn system_language() -> Lang {
     if ru { Lang::Ru } else { Lang::En }
 }
 
-fn config_root() -> Option<PathBuf> {
+pub(crate) fn config_root() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))
@@ -586,6 +586,58 @@ impl Settings {
         (s, recognized)
     }
 
+    fn live_preferences_text(&self) -> String {
+        let b = |v: bool| if v { "1" } else { "0" };
+        let mut out = String::new();
+        let audio = self.live_audio;
+        out.push_str(&format!("live_audio\t{}\t{}\t{}\t{}\t{}\n", audio.volume, audio.balance,
+            b(audio.mono), b(audio.swap), b(audio.muted)));
+        let movie = self.live_capture.recording;
+        out.push_str(&format!("live_recording\t{}\t{}\t{}\n", b(movie.displayed), b(movie.heard),
+            movie.resolution.size().map_or(0, |s| s[1])));
+        if self.live_capture.lossless_audio { out.push_str("live_lossless_audio\t1\n"); }
+        let [first, second] = self.live_joysticks;
+        out.push_str(&format!("live_joysticks\t{}\t{}\n", first.name(), second.name()));
+        let picture = self.live_picture;
+        let hex: String = picture.custom_palette.iter().flatten().flatten().map(|b| format!("{b:02x}")).collect();
+        out.push_str(&format!("live_palette\t{}\t{}\n", picture.palette.key(), if hex.is_empty() { "-" } else { &hex }));
+        let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
+        out.push_str(&format!("live_monitor_frame\t{frame}\n"));
+        out.push_str(&format!("live_hide_border\t{}\n", b(picture.hide_border)));
+        out.push_str(&format!("live_picture\t{}\t{}\t{}\t{}\t{}\t{}\n", b(picture.sharp_bilinear),
+            b(picture.crt), picture.brightness, picture.contrast, picture.saturation, picture.scanlines));
+        out
+    }
+
+    pub(crate) fn live_profile(&self) -> monkey_commander_infra::ultimate::configuration::Local {
+        let mut map: monkey_commander_infra::ultimate::configuration::Local = self.live_preferences_text().lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(key, _)| matches!(*key, "live_audio" | "live_picture" | "live_palette"
+                | "live_monitor_frame" | "live_hide_border" | "live_recording" | "live_joysticks"))
+            .map(|(k,v)| (k.to_owned(),v.to_owned())).collect();
+        map.insert("live_lossless_audio".into(),(self.live_capture.lossless_audio as u8).to_string());
+        map
+    }
+
+    pub(crate) fn apply_live_profile(&mut self, values: &monkey_commander_infra::ultimate::configuration::Local) -> Result<(),String> {
+        let mut full = self.live_profile();
+        for (key,value) in values {
+            if !full.contains_key(key) || value.contains(['\r','\n']) {
+                return Err("Unsupported Live View preference.".into());
+            }
+            full.insert(key.clone(),value.clone());
+        }
+        let text = full.iter().map(|(k,v)| format!("{k}\t{v}\n")).collect::<String>();
+        let decoded = Self::parse_text(&text).0;
+        if decoded.live_profile()!=full { return Err("Invalid Live View preferences.".into()); }
+        self.live_joysticks=decoded.live_joysticks;
+        self.live_audio=decoded.live_audio;
+        self.live_picture=decoded.live_picture;
+        self.live_capture.recording=decoded.live_capture.recording;
+        self.live_capture.lossless_audio=decoded.live_capture.lossless_audio;
+        Ok(())
+    }
+
     fn to_text(&self) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = format!(
@@ -630,13 +682,7 @@ language	{}
             self.appearance.light_preset.key(),
             self.appearance.dark_preset.key()
         ));
-        let audio = self.live_audio;
-        out.push_str(&format!("live_audio\t{}\t{}\t{}\t{}\t{}\n", audio.volume, audio.balance,
-            b(audio.mono), b(audio.swap), b(audio.muted)));
-        let movie = self.live_capture.recording;
-        out.push_str(&format!("live_recording\t{}\t{}\t{}\n", b(movie.displayed), b(movie.heard),
-            movie.resolution.size().map_or(0, |s| s[1])));
-        if self.live_capture.lossless_audio { out.push_str("live_lossless_audio\t1\n"); }
+        out.push_str(&self.live_preferences_text());
         if let Some(folder) = &self.live_capture.folder {
             out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
         }
@@ -646,16 +692,6 @@ language	{}
         for key in &self.writable_images {
             out.push_str(&format!("writable_image\t{}\n", esc(key)));
         }
-        let [first, second] = self.live_joysticks;
-        out.push_str(&format!("live_joysticks\t{}\t{}\n", first.name(), second.name()));
-        let picture = self.live_picture;
-        let hex: String = picture.custom_palette.iter().flatten().flatten().map(|b| format!("{b:02x}")).collect();
-        out.push_str(&format!("live_palette\t{}\t{}\n", picture.palette.key(), if hex.is_empty() { "-" } else { &hex }));
-        let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
-        out.push_str(&format!("live_monitor_frame\t{frame}\n"));
-        out.push_str(&format!("live_hide_border\t{}\n", b(picture.hide_border)));
-        out.push_str(&format!("live_picture\t{}\t{}\t{}\t{}\t{}\t{}\n", b(picture.sharp_bilinear),
-            b(picture.crt), picture.brightness, picture.contrast, picture.saturation, picture.scanlines));
         for (name, query) in &self.assembly_searches {
             out.push_str(&format!("assembly_search\t{}\t{}\n", esc(name), esc(query)));
         }

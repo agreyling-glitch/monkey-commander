@@ -78,6 +78,32 @@ impl LiveScreen {
         }
     }
 
+    pub(super) fn checkpoints(&mut self, library: &mut crate::app::games::Library, ready: bool) {
+        let action = self.keyboard().checkpoint_load.take();
+        let (linked, message) = library.live_checkpoint(&self.control_target, ready && !self.closing, action, || {
+            if self.last_frame?.elapsed() > Duration::from_secs(2) { return None; }
+            let frame = self.indices.as_ref()?;
+            let [w, h] = frame.size();
+            let pixels = frame.pixels(&self.picture.colours());
+            image::RgbImage::from_raw(w as u32, h as u32, pixels.into_flattened())
+        });
+        if let Some(message) = message { self.capture_message = Some(message); }
+        let mut keys = self.keyboard();
+        keys.checkpoint_linked = linked;
+        keys.freeze = library.freeze_status(&self.control_target);
+        if !linked { keys.checkpoint_keys = false; }
+    }
+
+    pub(super) fn apply_profile(&mut self, ctx: &egui::Context, prefs: &config::Settings) {
+        self.playback = prefs.live_audio;
+        self.picture = prefs.live_picture;
+        if let Ok(session) = &self.session { session.set_playback(self.playback); }
+        if let Some(frame) = &self.indices {
+            let palette = self.picture.colours().map(|[r,g,b]| Color32::from_rgb(r,g,b));
+            self.upload(ctx, egui::ColorImage::new(frame.size(), frame.pixels(&palette)));
+        }
+    }
+
     pub(super) fn playback(&self) -> config::Playback { self.playback }
 
     pub(super) fn sound_open(&self) -> bool { self.sound.is_open() }
@@ -264,8 +290,14 @@ impl LiveScreen {
             }
         }
 
-        let (canvas, _) =
+        let (canvas, display) =
             ui.allocate_exact_size(ui.available_size().max(egui::Vec2::ZERO), Sense::hover());
+        // Include the bezel and virtual keyboard, but leave menu and popup clicks alone.
+        if display.contains_pointer() && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input(|i| i.pointer.primary_clicked())
+        {
+            self.keyboard().recapture(ui);
+        }
         let (picture_rect, keyboard_rect) = monitor::paint(
             ui,
             canvas,
@@ -319,9 +351,13 @@ impl LiveScreen {
             let mut keyboard = self.keyboard();
             if !can_type { keyboard.clear_mouse_modifiers(); }
             match keycaps::show(ui, rect, can_type.then_some(&*keyboard), interactive && machine_ready) {
+                Some("freeze") => *chosen = Some(PaneCommand::Freeze),
                 Some("menu") => *chosen = Some(PaneCommand::Machine(MachineAction::MenuButton)),
                 Some(key) => keyboard.click_key(key, &self.target.client, ui.ctx()),
                 None => {}
+            }
+            if keyboard.mouse_selected("shift_lock") && let Some(rect) = picture_rect {
+                keycaps::shift_indicator(ui, rect);
             }
         } else {
             self.keyboard().clear_mouse_modifiers();

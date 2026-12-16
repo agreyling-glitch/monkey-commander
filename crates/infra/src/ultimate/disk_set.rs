@@ -1,4 +1,4 @@
-use super::{Drive, DriveList, DriveStatus, MediaAction, MediaSource, MountMode, UltimateClient};
+use super::{DriveControl, Drive, DriveList, DriveStatus, MediaAction, MediaSource, MountMode, UltimateClient};
 use std::path::Path;
 
 /// Device disk sets accept existing, literal paths from the Ultimate FTP pane.
@@ -80,6 +80,31 @@ impl UltimateClient {
             return Err("The selected Ultimate drive is disabled.".into());
         }
         Ok(data.into_status(drive))
+    }
+
+    pub fn control_drive(&self, drive: Drive, action: DriveControl) -> Result<(), String> {
+        if let DriveControl::Power(enabled) = action {
+            return self.set_drive_enabled(drive, enabled);
+        }
+        let _guard = self.lock_mount_changes()?;
+        let current = self.disk_set_drive(drive)?;
+        let id = drive.id();
+        if let DriveControl::Model(model) = action {
+            if !current.image_file.is_empty() || !current.image_path.is_empty() {
+                return Err("Eject the mounted disk before changing drive type.".into());
+            }
+            let name = model.name();
+            if current.model.as_deref() == Some(name) {
+                return Ok(());
+            }
+            self.put_machine_or_drive_command(&format!("drives/{id}:set_mode?mode={name}"), false)?;
+            if self.disk_set_drive(drive)?.model.as_deref() != Some(name) {
+                return Err("The Ultimate did not confirm the new drive type.".into());
+            }
+        } else {
+            self.put_machine_or_drive_command(&format!("drives/{id}:reset"), false)?;
+        }
+        Ok(())
     }
 
     pub fn set_drive_enabled(&self, drive: Drive, enabled: bool) -> Result<(), String> {

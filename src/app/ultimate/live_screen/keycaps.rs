@@ -111,7 +111,7 @@ const ROWS: &[Row] = &[
         x: 665,
         top: 235,
         bottom: 289,
-        keys: &[("menu", 785)],
+        keys: &[("menu", 785), ("freeze", 913)],
     },
     Row {
         x: 914,
@@ -140,6 +140,8 @@ const ROWS: &[Row] = &[
 ];
 
 pub(super) fn show(ui: &Ui, rect: Rect, capture: Option<&KeyboardCapture>, menu_enabled: bool) -> Option<&'static str> {
+    use crate::app::games::FreezeStatus;
+    let freeze = if menu_enabled { capture.map(|c| c.freeze).unwrap_or(FreezeStatus::Busy) } else { FreezeStatus::Busy };
     let scale = rect.width() / 1105.0;
     let mut clicked = None;
     for row in ROWS {
@@ -150,8 +152,13 @@ pub(super) fn show(ui: &Ui, rect: Rect, capture: Option<&KeyboardCapture>, menu_
                 rect.min + vec2(right as f32, row.bottom as f32) * scale,
             );
             left = right;
-            cyberpunk::paint(ui.painter(), cap, key, scale);
-            let enabled = if key == "menu" { menu_enabled } else { capture.is_some() };
+            cyberpunk::paint(ui.painter(), cap, key, scale, freeze.colour());
+            if key == "freeze" && !freeze.enabled() {
+                ui.interact(cap, ui.scope_id().with(("c64-photo-key", key)), Sense::hover())
+                    .on_hover_text(freeze.hint());
+                continue;
+            }
+            let enabled = if matches!(key,"menu"|"freeze") { menu_enabled } else { capture.is_some() };
             if !enabled {
                 continue;
             }
@@ -163,7 +170,9 @@ pub(super) fn show(ui: &Ui, rect: Rect, capture: Option<&KeyboardCapture>, menu_
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let response = match key {
+                "freeze" => response.on_hover_text(freeze.hint()),
                 "commodore" => response.on_hover_text(tr!("Commodore (C=) для следующей клавиши", "Commodore (C=) for the next key")),
+                "shift_lock" => response.on_hover_text(tr!("Удерживать левый Shift на C64 до повторного нажатия или потери фокуса", "Hold C64 Left Shift until clicked again or Live View loses focus")),
                 "left_shift" => response.on_hover_text(tr!("Левый символ PETSCII", "Left PETSCII graphic")),
                 "right_shift" => response.on_hover_text(tr!("Правый символ PETSCII", "Right PETSCII graphic")),
                 _ => response,
@@ -191,6 +200,23 @@ pub(super) fn show(ui: &Ui, rect: Rect, capture: Option<&KeyboardCapture>, menu_
     clicked
 }
 
+// Paint the virtual lock in Live View only, outside the video texture.
+pub(super) fn shift_indicator(ui: &Ui, picture: Rect) {
+    let unit = picture.width().min(picture.height()) / 32.;
+    let center = picture.right_bottom() - vec2(2.5, 4.) * unit;
+    let painter = ui.painter().with_clip_rect(picture);
+    for (offset, colour) in [(vec2(0., 0.1), Color32::BLACK), (egui::Vec2::ZERO, Color32::WHITE)] {
+        let point = |x, y| center + (vec2(x, y) + offset) * unit;
+        painter.add(egui::Shape::convex_polygon(
+            vec![point(0., -0.5), point(0.5, 0.), point(-0.5, 0.)],
+            colour, egui::Stroke::NONE,
+        ));
+        for (w, top, bottom) in [(0.2, -0.05, 0.25), (0.5, 0.36, 0.5)] {
+            painter.rect_filled(Rect::from_min_max(point(-w, top), point(w, bottom)), 0., colour);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -198,7 +224,8 @@ mod tests {
     #[test]
     fn cyberpunk_legends_and_click_targets_share_the_original_layout() {
         let ctx = egui::Context::default();
-        let capture = KeyboardCapture::default();
+        let mut capture = KeyboardCapture::default();
+        capture.freeze = crate::app::games::FreezeStatus::Replay;
         let layout = Rect::from_min_size(pos2(10., 20.), vec2(1105., LAYOUT_HEIGHT) * 0.65);
         let render = |capture: Option<&KeyboardCapture>, events| {
             let mut clicked = None;
@@ -213,13 +240,13 @@ mod tests {
             (clicked, labels)
         };
         let labels = render(None, vec![]).1;
-        for legend in ["Q", "RESTORE", "SHIFT", "C=", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "MENU"] {
+        for legend in ["Q", "RESTORE", "SHIFT", "C=", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "MENU", "FREEZE"] {
             assert!(labels.iter().any(|s| s == legend));
         }
         render(Some(&capture), vec![]);
         for (key, position) in [
             ("q", vec2(157., 100.)), ("restore", vec2(844., 100.)),
-            ("commodore", vec2(55., 205.)), ("menu", vec2(725., 262.)),
+            ("commodore", vec2(55., 205.)), ("menu", vec2(725., 262.)), ("freeze", vec2(850., 262.)),
             ("f1", vec2(936., 48.)), ("f3", vec2(936., 103.)),
             ("f5", vec2(936., 156.)), ("f7", vec2(936., 207.)),
             ("f2", vec2(1007., 48.)), ("f4", vec2(1007., 103.)),

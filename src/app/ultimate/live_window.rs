@@ -71,20 +71,20 @@ impl UltimateDialog {
                 Some(PaneCommand::Machine(action)) if !needs_confirmation(action) => request = Some(Request::Machine(action)),
                 Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
                 Some(PaneCommand::Eject(drive)) => request = Some(Request::Eject(drive)),
-                Some(PaneCommand::DrivePower(drive, enabled)) => request = Some(Request::DrivePower(drive, enabled)),
+                Some(PaneCommand::DriveCommand(drive, control)) => request = Some(Request::DriveCommand(drive, control)),
                 Some(PaneCommand::Performance(change)) => request = Some(Request::Performance(change)),
                 Some(PaneCommand::Remount(drive, image, mode)) => request = Some(Request::Remount(drive, image, mode)),
                 Some(PaneCommand::Wake) => request = Some(Request::Wake),
                 Some(PaneCommand::VideoStandard(mode)) => request = Some(Request::SetVideoStandard(mode)),
                 Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),
                 Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
-                Some(PaneCommand::FreezeCrt) => {
+                Some(PaneCommand::Freeze) => {
+                    screen.keyboard().checkpoint_load = Some(false);
+                    ctx.request_repaint();
+                }
+                Some(PaneCommand::Configure) => {
                     screen.release_keyboard();
-                    #[cfg(windows)]
-                    let owner = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize };
-                    #[cfg(not(windows))]
-                    let owner = 0;
-                    request = monkey_commander_infra::pick::freeze_crt_save(owner).map(Request::FreezeCrt);
+                    self.config_requested = Some(screen.control_target.clone());
                 }
                 Some(PaneCommand::InteractiveMenu) => {
                     screen.release_keyboard();

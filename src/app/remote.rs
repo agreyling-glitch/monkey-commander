@@ -1223,6 +1223,10 @@ impl MonkeyCommanderApp {
                         };
                         let wake = WakeTarget::from_profile(&profile);
                         let name = if profile.name.is_empty() { site.host.clone() } else { profile.name };
+                        if let Some(root)=crate::config::config_root(){
+                            let ctx=ctx.clone();
+                            client.watch_firmware(root.join("Monkey Commander").join("Firmware history"),move||ctx.request_repaint());
+                        }
                         self.ultimate_sessions.push(UltimateTarget {
                             site: site.clone(), name, http_port, client, live: d.live.clone(), wake,
                         });

@@ -1,4 +1,4 @@
-//! Standalone Magic Desk restore cartridges for known RAM-resident raster-IRQ programs.
+//! Standalone Magic Desk restore cartridges for known RAM-resident programs.
 //! The assembled sources beside this module build with Kick Assembler 5.25 (-binfile).
 use super::{UltimateClient, read_response};
 use std::{
@@ -7,6 +7,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+pub mod action_replay;
+mod kernal;
+pub use kernal::frogger_checkpoint;
 
 const CAPTURE: &[u8] = include_bytes!("freeze/capture.bin");
 const LOADER: &[u8] = include_bytes!("freeze/restore.bin");
@@ -100,6 +104,10 @@ impl UltimateClient {
             let start = 0xd000 + usize::from(block) * 256;
             ram[start..start + 256].copy_from_slice(&self.freeze_read(PAGE, 256)?);
         }
+        self.read_snapshot(ram, cpu, wizball, STATE)
+    }
+
+    fn read_snapshot(&self, ram: Vec<u8>, cpu: Vec<u8>, wizball: bool, state: u16) -> Result<Snapshot, String> {
         let color = self.freeze_read(0xd800, 1024)?;
         let mut vic = [0; 47];
         vic[..30].copy_from_slice(&self.freeze_read(0xd000, 30)?);
@@ -113,7 +121,7 @@ impl UltimateClient {
             cia[index..index + 8].copy_from_slice(&self.freeze_read(base, 8)?);
             cia[index + 14..index + 16].copy_from_slice(&self.freeze_read(base + 14, 2)?);
         }
-        self.freeze_wait(STATE, 1)?;
+        self.freeze_wait(state, 1)?;
         Ok(Snapshot {
             ram,
             color,
@@ -228,6 +236,14 @@ impl UltimateClient {
     }
 
     pub fn freeze_to_crt(&self, path: &Path) -> Result<(), String> {
+        self.freeze_crt(path, true)
+    }
+
+    pub fn freeze_wizball(&self, path: &Path) -> Result<(), String> {
+        self.freeze_crt(path, false)
+    }
+
+    fn freeze_crt(&self, path: &Path, detect_game: bool) -> Result<(), String> {
         let _guard = self.lock_mount_changes()?;
         if !path
             .extension()
@@ -235,25 +251,18 @@ impl UltimateClient {
         {
             return Err("Choose a destination with the .crt extension.".into());
         }
-        let menu = self
-            .headers(self.agent.get(format!("{}/machine:menu_screen", self.base)))
-            .call()
-            .map_err(|e| e.to_string())?;
-        match menu.status().as_u16() {
-            404 => {}
-            200 => {
-                return Err("Close the Ultimate menu and start the game before capturing.".into());
-            }
-            status => return Err(format!("Cannot check the Ultimate menu (HTTP {status}).")),
-        }
+        self.check_freeze_menu()?;
         let vectors = self.freeze_read(VECTORS, 6)?;
         let entry = self.freeze_read(0x7c78, 8)?;
         let wizball = [
             0x48, 0xad, 0x19, 0xd0, 0x29, 0x01, 0xf0, 0xf8, 0x8d, 0x19, 0xd0, 0x98, 0x48, 0x8a,
             0x48, 0xac,
         ];
-        let unsupported = "Freeze to CRT currently supports the RAM-resident OneLoad64 Wizball and the hardware test cartridge.";
+        let unsupported = "Start PAL OneLoad64 Wizball or a supported PAL OneLoad64 Frogger game before capturing.";
         if vectors[..2] != [0x66, 0x7c] || vectors[4..] != [0x78, 0x7c] {
+            if detect_game && self.looks_like_frogger()? {
+                return self.freeze_frogger_locked(path);
+            }
             return Err(unsupported.into());
         }
         let heartbeat = if entry == wizball[..8]
@@ -261,7 +270,7 @@ impl UltimateClient {
             && self.freeze_read(0x7c66, 8)? == [0x48, 0xad, 0x0d, 0xdd, 0x29, 0x01, 0xf0, 0x08]
         {
             0xb1d0 // raster split table index
-        } else if entry == [0x48, 0xa9, 1, 0x8d, 0x19, 0xd0, 0xee, 3]
+        } else if detect_game && entry == [0x48, 0xa9, 1, 0x8d, 0x19, 0xd0, 0xee, 3]
             && self.freeze_read(0x7c50, 16)? == b"MC-FREEZE-TEST01"
         {
             0xc103
@@ -321,6 +330,21 @@ impl UltimateClient {
         let image = capture?.cartridge(wizball)?;
         crate::safe_write::write_staged(path, true, |file, _| file.write_all(&image))
             .map_err(|e| e.to_string())
+    }
+
+    fn check_freeze_menu(&self) -> Result<(), String> {
+        let menu = self
+            .headers(self.agent.get(format!("{}/machine:menu_screen", self.base)))
+            .call()
+            .map_err(|e| e.to_string())?;
+        match menu.status().as_u16() {
+            404 => {}
+            200 => {
+                return Err("Close the Ultimate menu and start the game before capturing.".into());
+            }
+            status => return Err(format!("Cannot check the Ultimate menu (HTTP {status}).")),
+        }
+        Ok(())
     }
 }
 
@@ -410,7 +434,74 @@ pub(super) fn upgrade_local_checkpoint(
     .map(Some)
 }
 
+/// Read only known Monkey Commander Wizball freezes. Rebuild the loader from
+/// the saved registers and RAM and compare before accepting an imported CRT.
+pub fn wizball_checkpoint(path: &Path) -> Result<Vec<u8>, String> {
+    const PACKET: usize = 8208;
+    const SIZE: usize = 64 + 9 * PACKET;
+    let invalid = "Expected a Monkey Commander OneLoad64 Wizball freeze CRT.";
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    if file.metadata().map_err(|e| e.to_string())?.len() != SIZE as u64 {
+        return Err(invalid.into());
+    }
+    let image = match upgrade_local_checkpoint(&mut file)? {
+        Some(current) => current,
+        None => {
+            let mut bytes = vec![0; SIZE];
+            file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+            bytes
+        }
+    };
+    let snapshot = Snapshot::decode(&image);
+    let ram = &snapshot.ram;
+    if ram[0x7c66..0x7c6e] != [0x48, 0xad, 0x0d, 0xdd, 0x29, 1, 0xf0, 8]
+        || ram[0x7c78..0x7c80] != [0x48, 0xad, 0x19, 0xd0, 0x29, 1, 0xf0, 0xf8]
+        || ram[0xfffa..0xfffc] != [0x66, 0x7c] || ram[0xfffe..] != [0x78, 0x7c]
+    {
+        return Err(invalid.into());
+    }
+    if snapshot.cartridge(true)? != image {
+        return Err(invalid.into());
+    }
+    Ok(image)
+}
+
+#[test]
+fn checkpoint_accepts_only_wizball_and_intact_loader() {
+    let mut ram = vec![0; 65536];
+    ram[0x7c66..0x7c6e].copy_from_slice(&[0x48, 0xad, 0x0d, 0xdd, 0x29, 1, 0xf0, 8]);
+    ram[0x7c78..0x7c80].copy_from_slice(&[0x48, 0xad, 0x19, 0xd0, 0x29, 1, 0xf0, 0xf8]);
+    ram[0xfffa..0xfffc].copy_from_slice(&[0x66, 0x7c]);
+    ram[0xfffe..].copy_from_slice(&[0x78, 0x7c]);
+    let snapshot = Snapshot { ram, vic: [0; 47], color: vec![0; 1024], cia: [0; 32], cpu: vec![0, 0, 0, 220, 0, 5] };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("save.crt");
+    let mut image = snapshot.cartridge(true).unwrap();
+    std::fs::write(&path, &image).unwrap();
+    assert_eq!(wizball_checkpoint(&path).unwrap(), image);
+    image[81] ^= 1;
+    std::fs::write(&path, image).unwrap();
+    assert!(wizball_checkpoint(&path).is_err());
+    std::fs::write(&path, snapshot.cartridge(false).unwrap()).unwrap();
+    assert!(wizball_checkpoint(&path).is_err());
+}
+
 impl Snapshot {
+    // Callers check the fixed 9-bank length before extracting register and RAM data.
+    fn decode(image: &[u8]) -> Self {
+        const PACKET: usize = 8208;
+        let boot = &image[80..80 + 8192];
+        let ram: Vec<_> = image[64 + PACKET..].chunks_exact(PACKET)
+            .flat_map(|chip| chip[16..].iter().copied()).collect();
+        Self {
+            ram,
+            vic: boot[0x800..0x82f].try_into().unwrap(),
+            color: boot[0x400..0x800].to_vec(),
+            cia: boot[0x840..0x860].try_into().unwrap(),
+            cpu: boot[0x860..0x866].to_vec(),
+        }
+    }
+
     fn cartridge(&self, wizball: bool) -> Result<Vec<u8>, String> {
         let mut boot = vec![0xff; 8192];
         boot[..LOADER.len()].copy_from_slice(LOADER);

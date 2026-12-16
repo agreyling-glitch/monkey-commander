@@ -725,6 +725,10 @@ impl MonkeyCommanderApp {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!("{}  {}", b.entries.len(), tr!("файлов", "files")));
+            if let Some(file) = b.entries.get(b.file).filter(|f| action_for(f,false).is_some() && b.visible(b.file))
+                && ui.button("Add to Game Library").on_hover_text(&file.path).clicked() {
+                b.status = self.games.add_release(r.clone(),file.clone());
+            }
             if ui
                 .selectable_value(&mut b.runnable, false, tr!("Все", "All"))
                 .clicked()
@@ -809,7 +813,7 @@ impl MonkeyCommanderApp {
                                         tr!("Монтировать", "Mount on Ultimate"),
                                         BLUE(),
                                     ),
-                                    Some(MediaAction::PlaySid) => {
+                                    Some(MediaAction::PlaySid | MediaAction::PlayMod) => {
                                         (Glyph::Music, tr!("Играть", "Play on Ultimate"), PURPLE)
                                     }
                                     Some(_) => (
@@ -1180,7 +1184,7 @@ fn preview_panel(
                 }
                 let p = ui.painter().with_clip_rect(rect);
                 let glyph = match action_for(file, false) {
-                    Some(MediaAction::PlaySid) => Glyph::Music,
+                    Some(MediaAction::PlaySid | MediaAction::PlayMod) => Glyph::Music,
                     Some(MediaAction::Mount { .. }) => Glyph::Drive,
                     Some(_) => Glyph::Game,
                     None if is_picture(path) => Glyph::Image,

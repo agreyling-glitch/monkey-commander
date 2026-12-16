@@ -97,8 +97,7 @@ impl KeyboardCapture {
             if area.clicked()
                 && let Some(pos) = area.interact_pointer_pos()
             {
-                self.released_until_blur = false;
-                self.update_focus(true);
+                self.recapture(ui);
                 if self.host_captured() {
                     self.pointer.speed = speed;
                     self.pointer.last = Some(pos);

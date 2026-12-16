@@ -172,7 +172,7 @@ mod tests {
 
     fn drive(folder: &str, file: &str) -> DriveStatus {
         DriveStatus {
-            drive: Drive::A, enabled: true, bus_id: Some(8),
+            drive: Drive::A, enabled: true, bus_id: Some(8), model: None,
             image_path: folder.into(), image_file: file.into(),
         }
     }
@@ -232,7 +232,7 @@ mod tests {
             let mut dialog = UltimateDialog::new(None, vec![target.clone()]);
             let (tx, receiver) = mpsc::channel();
             tx.send(Ok(Update { command, status: None })).unwrap();
-            dialog.pending = Some(Pending { receiver, changes_device: true, disk_change: Some(DiskChange::PowerOff), finish_on_exit: None });
+            dialog.pending = Some(Pending { replaces_game: true, receiver, changes_device: true, disk_change: Some(DiskChange::PowerOff), finish_on_exit: None });
             dialog.poll(&mut sets);
             assert!(dialog.pending.is_none());
             assert!(dialog.status.is_none());

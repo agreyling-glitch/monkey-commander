@@ -315,6 +315,7 @@ impl MonkeyCommanderApp {
             top_menu(ui, tr!("Сервис", "Tools"), 280.0, |ui| {
                 out.item(ui, Some(Glyph::Cloud), tr!("Подключение к серверу…", "Connect to a server…"), "Ctrl+K", true, Action::Connect);
                 out.item(ui, None, tr!("Отключиться от сервера", "Disconnect from server"), "", on_server, Action::Disconnect);
+                out.item(ui, Some(Glyph::Game), "Game Library…", "", true, Action::GameLibrary);
                 out.item(ui, Some(Glyph::Cloud), "Assembly64…", "", true, Action::Assembly64);
                 out.item(ui, Some(Glyph::Music), tr!("Обновить длительности HVSC", "Update HVSC song lengths"), "", self.hvsc_update.is_none(), Action::UpdateHvsc);
                 menu_sep(ui);

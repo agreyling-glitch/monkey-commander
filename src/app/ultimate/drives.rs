@@ -1,6 +1,6 @@
 //! Drive menus share the mount worker with the file pane. Read status on open.
 use super::*;
-use monkey_commander_infra::ultimate::DriveStatus;
+use monkey_commander_infra::ultimate::{DriveModel, DriveStatus};
 
 pub(super) fn key(target: &UltimateTarget, image: &str) -> String {
     format!(
@@ -46,6 +46,45 @@ fn eject_button() -> egui::Button<'static> {
         .font(semibold(13.))
         .color(crate::theme::on_accent(fill));
     egui::Button::new(text).fill(fill).min_size(vec2(72., 28.))
+}
+
+fn drive_controls(ui: &mut Ui, disk: &DriveStatus, ready: bool) -> Option<DriveControl> {
+    if !disk.enabled {
+        return None;
+    }
+    let mut change = None;
+    let empty = disk.image_file.is_empty() && disk.image_path.is_empty();
+    ui.add_enabled_ui(ready, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button(tr!("Сброс дисковода", "Reset drive"))
+                .on_hover_text(tr!("Дождитесь окончания записи.", "Wait for disk activity to stop. Only this drive will reset."))
+                .clicked()
+            {
+                change = Some(DriveControl::Reset);
+            }
+            let current = disk.model.as_deref().unwrap_or("—");
+            ui.add_enabled_ui(empty, |ui| {
+                ui.menu_button(format!("{} {current}", tr!("Тип", "Type")), |ui| {
+                    ui.set_width(218.);
+                    ui.small(tr!(
+                        "Смена типа заменит временное ПЗУ дисковода.",
+                        "Changing type reloads the drive ROM and replaces any temporary ROM."
+                    ));
+                    ui.separator();
+                    for model in [DriveModel::D1541, DriveModel::D1571, DriveModel::D1581] {
+                        let selected = current == model.name();
+                        if ui.selectable_label(selected, model.name()).clicked() && !selected {
+                            change = Some(DriveControl::Model(model));
+                            ui.close();
+                        }
+                    }
+                });
+            }).response.on_disabled_hover_text(tr!(
+                "Сначала извлеките диск.", "Eject the disk before changing drive type."
+            ));
+        });
+    });
+    change
 }
 
 fn image_label(ui: &mut Ui, target: &UltimateTarget, disk: &DriveStatus, compact: bool) {
@@ -216,10 +255,13 @@ impl Options {
                         request = Some(Request::Eject(drive));
                     }
                 } else if ui.button(power_label(disk.enabled)).clicked() {
-                    request = Some(Request::DrivePower(drive, !disk.enabled));
+                    request = Some(Request::DriveCommand(drive, DriveControl::Power(!disk.enabled)));
                 }
             });
         });
+        if let Some(control) = drive_controls(ui, disk, true) {
+            request = Some(Request::DriveCommand(drive, control));
+        }
         if !disk.enabled {
             return request;
         }
@@ -412,12 +454,15 @@ pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<
                             }
                         }
                     });
+                    if let Some(control) = drive_controls(ui, disk, ready) {
+                        command = Some(PaneCommand::DriveCommand(disk.drive, control));
+                    }
                     if !disk.enabled || disk.image_file.is_empty() {
                         if ui
                             .add_enabled(ready, egui::Button::new(power_label(disk.enabled)))
                             .clicked()
                         {
-                            command = Some(PaneCommand::DrivePower(disk.drive, !disk.enabled));
+                            command = Some(PaneCommand::DriveCommand(disk.drive, DriveControl::Power(!disk.enabled)));
                         }
                         return;
                     }
@@ -526,6 +571,7 @@ mod tests {
             drive: Drive::A,
             enabled: true,
             bus_id: Some(8),
+            model: None,
             image_file: String::new(),
             image_path: String::new(),
         };
@@ -574,6 +620,7 @@ mod tests {
             }
             result
         };
+        assert!(matches!(click(tr!("Сброс дисковода", "Reset drive")), Some(Request::DriveCommand(Drive::A, DriveControl::Reset))));
         assert!(click(label(MountMode::ReadWrite)).is_none());
         assert!(
             matches!(click(tr!("Копировать и подключить","Copy and mount")),

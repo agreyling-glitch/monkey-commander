@@ -4,6 +4,7 @@
 
 pub mod archive;
 pub mod assembly64;
+pub mod game_metadata;
 pub mod clipboard;
 #[cfg(windows)]
 pub mod codec_preview;

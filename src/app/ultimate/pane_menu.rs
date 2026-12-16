@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::games::FreezeStatus;
 
 pub(in crate::app) fn button_fill(highlighted: bool) -> Color32 {
     if highlighted { Color32::from_rgb(84, 70, 174) } else { Color32::from_rgb(67, 56, 145) }
@@ -7,13 +8,14 @@ pub(in crate::app) fn button_fill(highlighted: bool) -> Color32 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneCommand {
     Eject(Drive),
-    DrivePower(Drive, bool),
+    DriveCommand(Drive, DriveControl),
     Performance(PerformanceChange),
     Remount(Drive, String, MountMode),
     Wake,
     Live,
-    FreezeCrt,
+    Freeze,
     InteractiveMenu,
+    Configure,
     Joystick(&'static str),
     VideoStandard(&'static str),
     Machine(MachineAction),
@@ -27,6 +29,7 @@ pub(in crate::app) fn pane_menu(
     rect: Rect,
     target: &UltimateTarget,
     panel: &Panel,
+    freeze: FreezeStatus,
 ) -> Option<Action> {
     let site = &target.site;
     let response = ui
@@ -77,6 +80,10 @@ pub(in crate::app) fn pane_menu(
         menu_style(ui, 186.0);
         menu_scroll(ui, |ui| {
             // The button belongs to this pane even when the other pane has focus.
+            if menu_item_icon(ui, Some(Glyph::Game), "Game Library…", "", true, false).clicked() {
+                selected = Some(Action::GameLibrary);
+                ui.close();
+            }
             let images = selected_disk_set(&panel.path, &panel.all, &panel.marked);
             let label = tr!("Создать набор дисков…", "Create disk set…");
             let row = menu_item_icon(ui, Some(Glyph::Drive), label, "", images.is_some(), false);
@@ -91,7 +98,7 @@ pub(in crate::app) fn pane_menu(
                     "Mark two or more disk images in this pane."));
             }
             menu_sep(ui);
-            if let Some(cmd) = command_rows(ui, target, true, true, true) {
+            if let Some(cmd) = command_rows(ui, target, true, true, true, freeze) {
                 selected = Some(Action::UltimatePane(site.clone(), cmd));
             }
         });
@@ -105,19 +112,21 @@ pub(super) fn submenu_icon(ui: &Ui, row: Response, icon: Glyph) {
         ui.style().interact(&row).fg_stroke.color);
 }
 
-pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, show_drives: bool, show_performance: bool) -> Option<PaneCommand> {
+pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, show_drives: bool, show_performance: bool, freeze: FreezeStatus) -> Option<PaneCommand> {
     let mut selected = None;
+    let freeze = if ready { freeze } else { FreezeStatus::Busy };
     use MachineAction::*;
     use PaneCommand::*;
     for (cmd, label, glyph) in [
         (Live, tr!("Экран C64", "Live View"), Glyph::Desktop),
-        (FreezeCrt, tr!("Снимок в CRT…", "Freeze to CRT…"), Glyph::Download),
+        (Freeze, if freeze == FreezeStatus::Waiting { "Cancel freeze" } else { tr!("Заморозить", "Freeze") }, Glyph::Download),
         (
             Machine(MenuButton),
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
             Glyph::Game,
         ),
         (InteractiveMenu, menu_viewer::title(), Glyph::Desktop),
+        (Configure, tr!("Конфигурация…", "Configuration…"), Glyph::Gear),
         (Machine(Pause), machine_label(Pause), Glyph::Pause),
         (Machine(Resume), machine_label(Resume), Glyph::Resume),
         (Machine(Reset), machine_label(Reset), Glyph::Refresh),
@@ -134,13 +143,15 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
         if cmd == Machine(Pause) {
             ui.add_enabled_ui(ready, |ui| {
                 if show_performance {
-                    let row = ui.menu_button(tr!("Производительность", "Performance"), |ui| {
-                        if let Some(cmd) = menu_scroll(ui, |ui| performance::menu(ui, target, ready)) {
-                            selected = Some(cmd);
-                            ui.close_kind(egui::UiKind::Menu);
-                        }
-                    }).response;
-                    submenu_icon(ui, row, Glyph::Performance);
+                    firmware_control(ui, target, Feature::Performance, |ui| {
+                        let row = ui.menu_button(tr!("Производительность", "Performance"), |ui| {
+                            if let Some(cmd) = menu_scroll(ui, |ui| performance::menu(ui, target, ready)) {
+                                selected = Some(cmd);
+                                ui.close_kind(egui::UiKind::Menu);
+                            }
+                        }).response;
+                        submenu_icon(ui, row, Glyph::Performance);
+                    });
                 }
                 if show_drives {
                     let row = ui.menu_button(tr!("Диски", "Drives"), |ui| {
@@ -151,30 +162,40 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
                     }).response;
                     submenu_icon(ui, row, Glyph::Drive);
                 }
-                let row = ui.menu_button(tr!("Порты джойстиков", "Swap joystick ports"), |ui| {
-                    if let Some(mode) = mode_choices(ui, target, false) {
-                        selected = Some(Joystick(mode));
-                        ui.close_kind(egui::UiKind::Menu);
-                    }
-                }).response;
-                submenu_icon(ui, row, Glyph::Joystick);
-                ui.add_enabled_ui(!target.client.video_standard_busy(), |ui| {
-                    let row = ui.menu_button(tr!("Видеостандарт", "Video standard"), |ui| {
-                        if let Some(mode) = mode_choices(ui, target, true) {
-                            selected = Some(VideoStandard(mode));
+                firmware_control(ui, target, Feature::Joystick, |ui| {
+                    let row = ui.menu_button(tr!("Порты джойстиков", "Swap joystick ports"), |ui| {
+                        if let Some(mode) = mode_choices(ui, target, false) {
+                            selected = Some(Joystick(mode));
                             ui.close_kind(egui::UiKind::Menu);
                         }
                     }).response;
-                    submenu_icon(ui, row, Glyph::Video);
-                }).response.on_disabled_hover_text(tr!("Остановите запись перед сменой стандарта.", "Stop recording before changing video standard."));
+                    submenu_icon(ui, row, Glyph::Joystick);
+                });
+                firmware_control(ui, target, Feature::Video, |ui| {
+                    ui.add_enabled_ui(!target.client.video_standard_busy(), |ui| {
+                        let row = ui.menu_button(tr!("Видеостандарт", "Video standard"), |ui| {
+                            if let Some(mode) = mode_choices(ui, target, true) {
+                                selected = Some(VideoStandard(mode));
+                                ui.close_kind(egui::UiKind::Menu);
+                            }
+                        }).response;
+                        submenu_icon(ui, row, Glyph::Video);
+                    }).response.on_disabled_hover_text(tr!("Остановите запись перед сменой стандарта.", "Stop recording before changing video standard."));
+                });
             });
         }
         if matches!(cmd, Machine(Pause | Reset) | Sid(SidControl::Previous) | Information) {
             menu_sep(ui);
         }
-        let enabled = ready && (cmd != Wake || target.wake.is_some()) && (!matches!(cmd, Sid(_)) || target.client.sid_loaded());
+        let enabled = ready && (cmd != Freeze || freeze.enabled()) && (cmd != Wake || target.wake.is_some()) && (!matches!(cmd, Sid(_)) || target.client.sid_loaded());
         let row = menu_item_icon(ui, Some(glyph), label, "", enabled, cmd == Machine(PowerOff));
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        if cmd == Freeze {
+            row.clone().on_hover_text(freeze.hint());
+            if freeze.enabled() {
+                ui.painter().circle_filled(pos2(row.rect.right() - 12., row.rect.center().y), 5., freeze.colour());
+            }
+        }
         if cmd == Machine(Pause) {
             row.clone().on_hover_text(tr!("Процессор остановится, аппаратные таймеры продолжат работу.",
                 "Pauses the CPU. Hardware timers keep running."));
@@ -257,6 +278,10 @@ impl MonkeyCommanderApp {
         else {
             return;
         };
+        if cmd == PaneCommand::Configure {
+            self.open_configuration(ctx, target);
+            return;
+        }
         if cmd == PaneCommand::InteractiveMenu {
             self.open_menu_viewer(ctx, target);
             return;
@@ -278,11 +303,14 @@ impl MonkeyCommanderApp {
             );
         } else {
             match cmd {
-                PaneCommand::FreezeCrt => {
-                    if let Some(path) = monkey_commander_infra::pick::freeze_crt_save(self.hwnd) {
-                        d.command_only = !d.has_live_screen();
-                        d.start(ctx, Request::FreezeCrt(path));
-                    } else if !d.has_live_screen() {
+                PaneCommand::Freeze => {
+                    if let Some(screen) = d.live_screen.as_mut() {
+                        screen.keyboard().checkpoint_load = Some(false);
+                        ctx.send_viewport_cmd_to(super::live_window::live_viewport_id(), egui::ViewportCommand::Focus);
+                    } else {
+                        let message = self.games.pane_freeze(&d.targets[0]);
+                        self.toast(message, false);
+                        ctx.request_repaint();
                         return;
                     }
                 }
@@ -299,7 +327,7 @@ impl MonkeyCommanderApp {
                     }
                     d.open_live(ctx, 0, self.settings.live_picture, self.settings.live_audio);
                 }
-                PaneCommand::InteractiveMenu => unreachable!(),
+                PaneCommand::InteractiveMenu | PaneCommand::Configure => unreachable!(),
                 PaneCommand::Machine(action) => {
                     d.command_only = !d.has_live_screen();
                     if !needs_confirmation(action) {
@@ -316,9 +344,9 @@ impl MonkeyCommanderApp {
                     d.command_only = !d.has_live_screen();
                     d.start(ctx, Request::Eject(drive));
                 }
-                PaneCommand::DrivePower(drive, enabled) => {
+                PaneCommand::DriveCommand(drive, control) => {
                     d.command_only = !d.has_live_screen();
-                    d.start(ctx, Request::DrivePower(drive, enabled));
+                    d.start(ctx, Request::DriveCommand(drive, control));
                 }
                 PaneCommand::Performance(change) => {
                     d.command_only = !d.has_live_screen();

@@ -136,7 +136,13 @@ fn describe(path: &Path, bytes: &[u8]) -> Result<String, String> {
         return Ok(String::from_utf8_lossy(&bytes[..bytes.len().min(16384)]).into_owned());
     }
     let mut lines = vec![];
-    if ext == "prg" && bytes.len() >= 2 {
+    let bytes = if ext == "p00" {
+        lines.push("PC64 P00".into());
+        monkey_commander_infra::ultimate::p00_program(bytes)?
+    } else {
+        bytes
+    };
+    if matches!(ext.as_str(), "prg" | "p00") && bytes.len() >= 2 {
         lines.push(format!(
             "PRG  0x{:04X}   {} bytes",
             u16::from_le_bytes([bytes[0], bytes[1]]),
@@ -639,9 +645,12 @@ mod tests {
             })
         );
         assert_eq!(action("tune.sid"), Some(MediaAction::PlaySid));
+        assert_eq!(action("tune.mod"), Some(MediaAction::PlayMod));
         assert_eq!(action("game.bin"), Some(MediaAction::RunCrt));
         assert_eq!(action("game.crt"), Some(MediaAction::RunCrt));
         assert_eq!(action("game.prg"), Some(MediaAction::RunPrg));
+        assert_eq!(action("game.P00"), Some(MediaAction::RunPrg));
+        assert!(matches!(action("game.G81"), Some(MediaAction::Mount { .. })));
         for name in ["NUL.prg", "game.exe", "disk.zip"] {
             assert_eq!(action(name), None);
         }

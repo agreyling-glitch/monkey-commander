@@ -41,7 +41,7 @@ impl Release {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct File {
     pub id: u64,
     pub path: String,

@@ -75,6 +75,10 @@ pub fn validate_blank_fields(filename: &str, label: &str, id: &str) -> Result<()
     BlankDisk::new(filename, label, id).map(|_| ())
 }
 
+pub(super) fn scratch_image() -> Result<Vec<u8>, String> {
+    Ok(BlankDisk::new("checkpoint.d64", "MC SAVE", "MC")?.image())
+}
+
 /// Publish one new 35-track image in an existing native or Ultimate folder.
 pub fn create_blank(
     folder: &Path,
