@@ -1,12 +1,13 @@
 //! Version-specific PAL checkpoints, including standalone and split Action Replay saves.
 use super::*;
-use monkey_commander_infra::ultimate::action_replay;
+use monkey_commander_infra::ultimate::{CheckpointMemory, NativeGame, action_replay, reu};
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
+mod expansion;
 mod manual;
 mod view;
 
-fn title(g: &Game) -> Option<&'static str> {
+pub(super) fn title(g: &Game) -> Option<&'static str> {
     let file = g.files.first()?;
     let stem = file.file_stem()?.to_string_lossy().to_lowercase();
     let title = g.title.to_lowercase();
@@ -35,10 +36,16 @@ fn replay_only(root: &Path) -> bool {
         .and_then(Path::file_name)
         .is_some_and(|n| n == "Action Replay")
 }
+fn native_game(root: &Path) -> Option<NativeGame> {
+    match root.parent()?.file_name()?.to_str()? {
+        "Frogger" => Some(NativeGame::Frogger),
+        "Wizball" => Some(NativeGame::Wizball),
+        _ => None,
+    }
+}
+
 fn is_frogger(root: &Path) -> bool {
-    root.parent()
-        .and_then(Path::file_name)
-        .is_some_and(|n| n == "Frogger")
+    native_game(root) == Some(NativeGame::Frogger)
 }
 
 fn checkpoint(root: &Path, file: &Path) -> Result<Vec<u8>, String> {
@@ -75,6 +82,8 @@ struct Info {
     name: String,
     quick: bool,
     digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    memory: Option<CheckpointMemory>,
     #[serde(default)]
     replay: bool,
     #[serde(default)]
@@ -82,7 +91,9 @@ struct Info {
 }
 impl Info {
     fn filename(&self) -> &'static str {
-        if self.disk {
+        if let Some(m) = self.memory {
+            expansion::filename(m)
+        } else if self.disk {
             "state.d64"
         } else if self.replay {
             "state.prg"
@@ -99,7 +110,16 @@ struct Slot {
 }
 impl Slot {
     fn bytes(&self) -> Result<Vec<u8>, String> {
-        let data = if self.info.disk {
+        let data = if let Some(m) = self.info.memory {
+            let (actual, bytes) = expansion::checked(
+                self.dir.parent().ok_or("Invalid slot")?,
+                &self.dir.join(self.info.filename()),
+            )?;
+            if self.info.replay || self.info.disk || actual != m {
+                return Err("Invalid expansion checkpoint metadata.".into());
+            }
+            bytes
+        } else if self.info.disk {
             let bytes = read(&self.dir.join("state.d64"), action_replay::DISK_SIZE)?;
             action_replay::validate_disk(&bytes)?;
             bytes
@@ -195,7 +215,7 @@ fn create(
         return Err(e);
     }
     let bytes = checkpoint(root, &path)?;
-    finish_slot(&dir, name, quick, frame, &bytes, false)
+    finish_slot(&dir, name, quick, frame, &bytes, false, None)
 }
 fn finish_slot(
     dir: &Path,
@@ -204,6 +224,7 @@ fn finish_slot(
     frame: Option<Frame>,
     bytes: &[u8],
     replay: bool,
+    memory: Option<CheckpointMemory>,
 ) -> Result<String, String> {
     let preview = frame.is_some_and(|img| {
         image::imageops::thumbnail(&img, 160, 120)
@@ -213,6 +234,7 @@ fn finish_slot(
     let info = Info {
         name: name.to_string(),
         quick,
+        memory,
         digest: format!("{:x}", Sha256::digest(bytes)),
         replay,
         disk: replay && bytes.len() == action_replay::DISK_SIZE,
@@ -242,7 +264,7 @@ fn store_replay(
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     monkey_commander_infra::write_settings_file(&dir.join(file), bytes)
         .map_err(|e| e.to_string())?;
-    finish_slot(&dir, name, quick, frame, bytes, true)
+    finish_slot(&dir, name, quick, frame, bytes, true, None)
 }
 fn import_disk(root: &Path, path: &Path) -> Result<String, String> {
     let bytes = read(path, action_replay::DISK_SIZE)?;
@@ -251,6 +273,9 @@ fn import_disk(root: &Path, path: &Path) -> Result<String, String> {
     store_replay(root, &name, false, None, &bytes)
 }
 fn import(dir: &Path, path: &Path) -> Result<String, String> {
+    if matches!(ext(path).as_str(), "MCREU" | "MCGEO") {
+        return expansion::import(dir, path);
+    }
     let bytes = checkpoint(dir, path)?;
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     create(dir, &name, false, None, |dest| {
@@ -258,6 +283,9 @@ fn import(dir: &Path, path: &Path) -> Result<String, String> {
     })
 }
 fn resume(slot: &Slot, t: &UltimateTarget) -> Result<String, String> {
+    if slot.info.memory.is_some() {
+        return Err("Use native expansion restore.".into());
+    }
     let bytes = slot.bytes()?;
     if slot.info.disk {
         t.client.restore_action_replay_disk(&bytes)?;
@@ -325,12 +353,13 @@ pub(super) struct States {
     cancel: Option<Arc<AtomicBool>>,
     waiting: bool,
     restoring: bool,
+    expansion: expansion::Progress,
     worker: Option<JoinHandle<Result<String, String>>>,
     binding: Option<(PathBuf, String)>,
     feedback: Option<(String, String)>,
     pane_notifications: bool,
     pub(super) pane_notice: Option<(String, bool)>,
-    armed: Option<Instant>,
+    armed: Option<(Instant, PathBuf, String)>,
 }
 impl Drop for States {
     fn drop(&mut self) {
@@ -589,25 +618,31 @@ impl States {
             self.binding = None;
             return;
         }
-        self.worker = Some(std::thread::spawn(move || {
-            create(&c.root, &c.name, c.quick, frame, |path| {
-                if is_frogger(&c.root) {
-                    c.target.client.freeze_frogger(path)
-                } else {
-                    c.target.client.freeze_wizball(path)
-                }
-            })
-        }));
+        self.message = "Checking game and expansion settings…".into();
+        self.expansion_worker(move |monitor| expansion::capture(c, frame, monitor));
     }
     fn run(&mut self, slot: Slot, t: UltimateTarget) {
         self.message = "Restoring game…".into();
         self.restoring = true;
         self.binding = Some((slot.dir.parent().unwrap().to_owned(), device(&t)));
-        self.worker = Some(std::thread::spawn(move || resume(&slot, &t)));
+        if let Some(memory) = slot.info.memory {
+            self.expansion_worker(move |monitor| expansion::resume(&slot, &t, memory, monitor));
+        } else {
+            self.worker = Some(std::thread::spawn(move || resume(&slot, &t)));
+        }
     }
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
         // The live window gets the first chance to supply a preview.
         self.capture(None);
+        if let Some(message) = self.expansion.poll() {
+            if let Some((_, host)) = &self.binding {
+                self.feedback = Some((host.clone(), message.clone()));
+            }
+            if self.pane_notifications {
+                self.pane_notice = Some((message.clone(), false));
+            }
+            self.message = message;
+        }
         if let Some(rx) = &self.progress {
             for stage in rx.try_iter() {
                 self.waiting = stage == action_replay::Stage::Waiting;
@@ -643,6 +678,7 @@ impl States {
             if std::mem::take(&mut self.pane_notifications) {
                 self.pane_notice = Some((result.clone().unwrap_or_else(|e| e), result.is_err()));
             }
+            self.expansion = Default::default();
             self.progress = None;
             self.cancel = None;
             self.restoring = false;
@@ -729,6 +765,11 @@ impl States {
                         "This replaces the running program on {}. Unsaved progress will be lost.",
                         device(t)
                     ));
+                    if let Some(m) = slot.info.memory {
+                        ui.strong(format!("Replace all expansion memory? · {}", m.label()));
+                        let title = slot.dir.parent().and_then(native_game).map_or("game", NativeGame::title);
+                        ui.label(format!("Requires matching expansion settings and cartridge-free PAL BASIC or a supported {title} round. A running round will be reset. Expansion memory is backed up before DMA. Load only trusted saves."));
+                    }
                     if slot.info.disk {
                         ui.label("Resets the C64 and loads both parts. Keep the original game disk mounted if later levels need it.");
                     }
@@ -931,27 +972,31 @@ impl Library {
             );
         }
         if load {
-            if !s
-                .armed
-                .take()
-                .is_some_and(|when| when.elapsed() < Duration::from_secs(5))
-            {
-                s.armed = Some(Instant::now());
-                return (
-                    linked,
-                    Some("Quick load again within 5s to replace current progress".into()),
-                );
-            }
-            match list(&root) {
-                Ok(entries) => {
-                    if let Some(slot) = entries.into_iter().find(|s| s.info.quick) {
-                        s.run(slot, t.clone());
-                    } else {
-                        return (linked, Some("No quick save for this version".into()));
-                    }
-                }
+            let previous = s.armed.take();
+            let slot = match list(&root) {
+                Ok(entries) => entries.into_iter().find(|s| s.info.quick),
                 Err(e) => return (linked, Some(e)),
+            };
+            let Some(slot) = slot else {
+                return (linked, Some("No quick save for this version".into()));
+            };
+            if !previous.is_some_and(|(when, dir, digest)| {
+                when.elapsed() < Duration::from_secs(5)
+                    && dir == slot.dir
+                    && digest == slot.info.digest
+            }) {
+                let warning = match slot.info.memory {
+                    Some(m) => format!(
+                        "Quick load again within 5s to reset {} and replace {}",
+                        native_game(&root).map_or("game", NativeGame::title),
+                        m.label()
+                    ),
+                    None => "Quick load again within 5s to replace current progress".into(),
+                };
+                s.armed = Some((Instant::now(), slot.dir, slot.info.digest));
+                return (linked, Some(warning));
             }
+            s.run(slot, t.clone());
         } else {
             s.armed = None;
             s.request = Some(Capture {
@@ -1041,7 +1086,16 @@ mod tests {
         prg.resize(26922, 0);
         let data = prg.as_slice();
         fs::write(dir.join("state.prg"), data).unwrap();
-        finish_slot(&dir, "Stage 1", true, Some(Frame::new(32, 32)), data, true).unwrap();
+        finish_slot(
+            &dir,
+            "Stage 1",
+            true,
+            Some(Frame::new(32, 32)),
+            data,
+            true,
+            None,
+        )
+        .unwrap();
         let mut states = States::default();
         states.select(Some(root.clone()));
         assert!(states.has_resume() && !states.can_launch());
@@ -1109,6 +1163,7 @@ mod tests {
                     name: "test".into(),
                     quick: i == 8,
                     digest: String::new(),
+                    memory: None,
                     replay: false,
                     disk: false,
                 },
@@ -1221,6 +1276,7 @@ mod tests {
                 name: "Level three".into(),
                 quick: false,
                 digest: String::new(),
+                memory: None,
                 replay: false,
                 disk: false,
             },

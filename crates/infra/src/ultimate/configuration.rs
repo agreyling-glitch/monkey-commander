@@ -61,7 +61,7 @@ fn discoverable(spec: &Value) -> bool {
             }))
 }
 
-fn safe(key: &str) -> bool {
+pub(super) fn safe(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     let compact = lower.replace([' ', '-', '_'], "");
     if [
@@ -136,6 +136,9 @@ fn safe(key: &str) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
+    // Bind live transfers to the device without adding identifiers to portable files.
+    #[serde(skip)]
+    pub(super) device_id: Option<String>,
     version: u8,
     pub product: String,
     pub firmware: String,
@@ -219,17 +222,34 @@ pub struct Current {
     pub excluded: Vec<String>,
 }
 
+pub fn valid_reu_image(path: &str) -> bool {
+    valid_expansion_image(path, "reu")
+}
+
+pub(super) fn valid_expansion_image(path: &str, extension: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 1024
+        && !path.contains(['\\', '*', '?', ':'])
+        && !path.chars().any(char::is_control)
+        && path[1..].split('/').all(|part| !matches!(part, "" | "." | ".."))
+        && path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case(extension))
+}
+
 impl Current {
+    pub fn writable_spec(&self, cat: &str, key: &str) -> Option<&Value> {
+        let spec = self.schema.get(cat)?.get(key)?;
+        (!["read_only", "readonly", "readOnly"].iter().any(|k| spec[*k] == true)
+            && spec["writable"] != false).then_some(spec)
+    }
+
     pub fn accepts(&self, cat: &str, key: &str, value: &Value) -> bool {
-        let Some(spec) = self.schema.get(cat).and_then(|c| c.get(key)) else {
+        let Some(spec) = self.writable_spec(cat, key) else {
             return false;
         };
-        if ["read_only", "readonly", "readOnly"]
-            .iter()
-            .any(|k| spec[*k] == true)
-            || spec["writable"] == false
+        if matches!(cat, "C64 and Cartridge Settings" | "REU Settings")
+            && key == "REU Preload Image"
         {
-            return false;
+            return spec["current"].is_string() && value.as_str().is_some_and(valid_reu_image);
         }
         if let Some(options) = spec["values"]
             .as_array()
@@ -317,6 +337,7 @@ impl UltimateClient {
             }
         }
         let snapshot = Snapshot {
+            device_id: info.unique_id.clone(),
             version: 1,
             product: info.product,
             firmware: info.firmware_version,

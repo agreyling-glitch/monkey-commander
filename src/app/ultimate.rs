@@ -445,6 +445,7 @@ pub(super) struct UltimateDialog {
     live_information: bool,
     menu_requested: Option<UltimateTarget>,
     config_requested: Option<UltimateTarget>,
+    reu_requested: Option<UltimateTarget>,
     confirm_machine: Option<MachineAction>,
     status: Option<Status>,
     notice: Option<Notice>,
@@ -457,7 +458,7 @@ impl UltimateDialog {
         let selected = (targets.len() == 1).then_some(0);
         Self {
             command_only: false, file, set_editor: None, live_screen: None, targets, selected, refresh: selected.is_some(), drive_options: Default::default(), save_mode: None,
-            menu_requested: None, config_requested: None, live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
+            menu_requested: None, config_requested: None, reu_requested: None, live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
         }
     }
 
@@ -945,6 +946,9 @@ impl MonkeyCommanderApp {
             self.settings.live_audio = audio;
             self.settings.live_picture = picture;
             changed = true;
+        }
+        if let Some(target) = d.reu_requested.take() {
+            self.open_reu(ctx, target);
         }
         if let Some(target) = d.config_requested.take() {
             self.open_configuration(ctx, target);

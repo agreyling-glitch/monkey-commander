@@ -405,6 +405,16 @@ fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
 }
 
 #[test]
+fn reu_opens_for_the_live_device_without_interrupting_video() {
+    let mut v = Viewer::open();
+    v.menu_command("C64", "REU…");
+    v.wait(|v| v.dialog.reu_requested.is_some());
+    let target = v.dialog.reu_requested.take().unwrap();
+    assert!(Arc::ptr_eq(&target.client, &v.dialog.targets[0].client));
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
 fn configuration_opens_for_the_live_device_without_interrupting_video() {
     let mut v = Viewer::open();
     v.menu_command("C64", tr!("Конфигурация…", "Configuration…"));
@@ -572,6 +582,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         url: site.url(), wake_mac: "02:00:00:00:00:01".into(), ..Default::default()
     });
     for (label, cmd) in [
+        ("REU…", PaneCommand::Reu),
         (tr!("Разбудить C64", "Wake C64"), PaneCommand::Wake),
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
         (tr!("Интерактивное меню Ultimate", "Interactive Ultimate Menu"), PaneCommand::InteractiveMenu),
@@ -622,7 +633,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
             std::mem::take(&mut app.actions),
             vec![Action::UltimatePane(site.clone(), cmd.clone())]
         );
-        if !matches!(cmd, PaneCommand::Configure | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze) {
+        if !matches!(cmd, PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze) {
             app.run_ultimate_pane(&ctx, &site, cmd.clone());
             let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
                 panic!("Missing Ultimate dialog")
@@ -662,7 +673,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::Configure | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
+                PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
             }
         }
     }

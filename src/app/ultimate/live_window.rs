@@ -82,6 +82,10 @@ impl UltimateDialog {
                     screen.keyboard().checkpoint_load = Some(false);
                     ctx.request_repaint();
                 }
+                Some(PaneCommand::Reu) => {
+                    screen.release_keyboard();
+                    self.reu_requested = Some(screen.control_target.clone());
+                }
                 Some(PaneCommand::Configure) => {
                     screen.release_keyboard();
                     self.config_requested = Some(screen.control_target.clone());

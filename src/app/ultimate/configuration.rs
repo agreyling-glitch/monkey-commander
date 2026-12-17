@@ -1,5 +1,6 @@
 //! Configuration files are inert until a reviewed selection is confirmed.
 use super::*;
+mod reu;
 use monkey_commander_infra::pick::ultimate_json;
 use monkey_commander_infra::ultimate::configuration::{
     Action as Op, Current, Local, Snapshot, Values,
@@ -28,6 +29,7 @@ enum Confirm {
 }
 pub(in crate::app) struct Configuration {
     target: UltimateTarget,
+    reu: Option<reu::Editor>,
     folder: PathBuf,
     state: Option<Current>,
     library: Library,
@@ -85,7 +87,16 @@ fn load_profile(path: &Path) -> Result<Snapshot, String> {
 
 impl MonkeyCommanderApp {
     pub(in crate::app) fn open_configuration(&mut self, ctx: &egui::Context, target: UltimateTarget) {
-        if let Some(panel) = &mut self.ultimate_config {
+        self.open_settings_window(ctx, target, false);
+    }
+
+    pub(super) fn open_reu(&mut self, ctx: &egui::Context, target: UltimateTarget) {
+        self.open_settings_window(ctx, target, true);
+    }
+
+    fn open_settings_window(&mut self, ctx: &egui::Context, target: UltimateTarget, reu: bool) {
+        let slot = if reu { &mut self.ultimate_reu } else { &mut self.ultimate_config };
+        if let Some(panel) = slot {
             panel.focus = true;
             if !Arc::ptr_eq(&panel.target.client, &target.client) {
                 self.toast("Close the other Ultimate configuration window first.", true);
@@ -101,7 +112,10 @@ impl MonkeyCommanderApp {
             root.join("Monkey Commander").join("Ultimate profiles"),
         );
         panel.start(ctx, Job::Read, self.settings.live_profile());
-        self.ultimate_config = Some(panel);
+        if reu {
+            panel.reu = Some(Default::default());
+        }
+        *slot = Some(panel);
     }
 
     pub(in crate::app) fn configuration_ui(&mut self, ctx: &egui::Context) {
@@ -112,14 +126,21 @@ impl MonkeyCommanderApp {
         }) {
             self.toast(message, false);
         }
-        let Some(mut p) = self.ultimate_config.take() else {
+        self.settings_window(ctx, false);
+        self.settings_window(ctx, true);
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context, reu: bool) {
+        let slot = if reu { &mut self.ultimate_reu } else { &mut self.ultimate_config };
+        let Some(mut p) = slot.take() else {
             return;
         };
         let connected = self
             .ultimate_sessions
             .iter()
             .any(|t| Arc::ptr_eq(&t.client, &p.target.client));
-        if !connected && p.pending.is_none() {
+        p.poll_transfer(ctx);
+        if !connected && !p.busy() {
             return;
         }
         if let Some(rx) = &p.pending {
@@ -140,6 +161,9 @@ impl MonkeyCommanderApp {
                         p.reload_library();
                     }
                     Ok(data) => {
+                        if let Some(editor) = &mut p.reu {
+                            editor.refresh();
+                        }
                         p.state = Some(data.state);
                         p.library = data.library;
                         if let Some(path) = data.saved
@@ -176,25 +200,30 @@ impl MonkeyCommanderApp {
             }
         }
         let mut keep = true;
-        let title = format!("Configuration — {}", target_label(&p.target));
+        let (name, id, size, min) = if reu {
+            ("REU and GeoRAM", "ultimate-reu", vec2(620., 680.), vec2(460., 350.))
+        } else {
+            ("Configuration", "ultimate-config", vec2(940., 710.), vec2(640., 480.))
+        };
+        let title = format!("{name} — {}", target_label(&p.target));
         if ctx.embed_viewports() {
             egui::Window::new(title)
                 .open(&mut keep)
                 .collapsible(false)
-                .default_size(vec2(900., 650.))
+                .default_size(if reu { size } else { vec2(900., 650.) })
                 .show(ctx, |ui| p.show(ui, &self.settings, self.hwnd));
         } else {
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
-                .with_inner_size(vec2(940., 710.))
-                .with_min_inner_size(vec2(640., 480.))
+                .with_inner_size(size)
+                .with_min_inner_size(min)
                 .with_visible(!crate::tray::window_hidden());
             ctx.show_viewport_immediate(
-                egui::ViewportId::from_hash_of("ultimate-config"),
+                egui::ViewportId::from_hash_of(id),
                 builder,
                 |ui, _| {
                     if ui.input(|i| i.viewport().close_requested()) {
-                        if p.pending.is_some() {
+                        if p.busy() {
                             ui.ctx()
                                 .send_viewport_cmd(egui::ViewportCommand::CancelClose);
                         } else {
@@ -211,8 +240,12 @@ impl MonkeyCommanderApp {
                 },
             );
         }
-        if keep || p.pending.is_some() {
-            self.ultimate_config = Some(p);
+        if keep || p.busy() {
+            if reu {
+                self.ultimate_reu = Some(p);
+            } else {
+                self.ultimate_config = Some(p);
+            }
         }
     }
 }
@@ -222,6 +255,7 @@ impl Configuration {
         Self {
             folder,
             target,
+            reu: None,
             state: None,
             library: vec![],
             selected: None,
@@ -351,6 +385,10 @@ impl Configuration {
     }
 
     fn show(&mut self, ui: &mut Ui, settings: &config::Settings, owner: isize) {
+        if self.reu.is_some() {
+            self.show_reu(ui, settings);
+            return;
+        }
         let local = settings.live_profile();
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing = vec2(7., 6.);

@@ -24,6 +24,11 @@ mod tests {
                         replay: i % 2 == 0,
                         disk: i == 0,
                         digest: String::new(),
+                        memory: match i {
+                            1 => Some(CheckpointMemory::Reu(131072)),
+                            3 => Some(CheckpointMemory::GeoRam(131072)),
+                            _ => None,
+                        },
                     },
                 });
             }
@@ -56,6 +61,7 @@ mod tests {
                 "Save states",
                 "Save state",
                 "Saved checkpoints (7)",
+                "REU · 128 KiB",
                 "Load",
                 "Rename",
                 "Export…",
@@ -177,6 +183,28 @@ impl States {
                             cancel.store(true, Ordering::Relaxed);
                         }
                     });
+                    if self.expansion.active() {
+                        if let Some((done, total)) = self.expansion.bytes
+                            && total > 0
+                        {
+                            ui.add(
+                                egui::ProgressBar::new(done as f32 / total as f32)
+                                    .show_percentage(),
+                            );
+                        }
+                        if let Some(path) = &self.expansion.backup {
+                            ui.small(format!("Backup · {path}"));
+                        }
+                        if let Some(cancel) = &self.cancel
+                            && !self.expansion.finishing
+                        {
+                            if cancel.load(Ordering::Relaxed) {
+                                ui.small("Cancelling…");
+                            } else if ui.button("Cancel transfer").clicked() {
+                                cancel.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
                     if !self.message.is_empty() {
                         ui.label(&self.message);
                     }
@@ -202,36 +230,31 @@ impl States {
                         ui.separator();
                     }
                 }
-                if frogger {
-                    ui.small("PAL OneLoad64 · Start a round before saving.");
-                } else if !self.prg && !replay_only(&dir) {
-                    ui.small("PAL OneLoad64 Wizball · The running game is verified before capture. Open Live View for thumbnails.");
-                }
-                if !replay_only(&dir) {
+                if let Some(game) = native_game(&dir) {
+                    ui.small("Start a PAL OneLoad64 round. Saves include active REU or GeoRAM on a cartridge-free Ultimate. Disabled expansion uses CRT.");
                     ui.horizontal_wrapped(|ui| {
-                        if frogger {
-                            if ui
-                                .add_enabled(
-                                    target.is_some() && !self.busy(),
-                                    egui::Button::new("Check compatibility"),
-                                )
-                                .on_hover_text("Check the running game without writing to the C64")
-                                .clicked()
-                                && let Some(t) = target.cloned()
-                            {
-                                self.message = "Checking Frogger…".into();
-                                self.worker = Some(std::thread::spawn(move || {
-                                    t.client.check_frogger().map(|_| {
-                                "Compatible Frogger detected · Experimental capture available"
-                                    .to_owned()
-                            })
-                                }));
-                            }
+                        let title = game.title();
+                        if ui
+                            .add_enabled(
+                                target.is_some() && !self.busy(),
+                                egui::Button::new("Check compatibility"),
+                            )
+                            .on_hover_text("Check the running game without writing to the C64")
+                            .clicked()
+                            && let Some(t) = target.cloned()
+                        {
+                            self.message = format!("Checking {title}…");
+                            self.worker = Some(std::thread::spawn(move || {
+                                t.client.game_memory(game).map(|memory| match memory {
+                                    Some(m) => format!("Compatible {title} · {} · Capture verifies the expansion.", m.label()),
+                                    None => format!("Compatible {title} · CRT save"),
+                                })
+                            }));
                         }
                         if ui
-                            .add_enabled(!busy, egui::Button::new("Import CRT…"))
+                            .add_enabled(!busy, egui::Button::new("Import save…"))
                             .clicked()
-                            && let Some(path) = pick::checkpoint_file(false)
+                            && let Some(path) = pick::native_save(None)
                         {
                             self.message = "Checking freeze…".into();
                             self.worker = Some(std::thread::spawn(move || import(&dir, &path)));
@@ -320,7 +343,11 @@ impl States {
                     egui::Label::new(RichText::new(&slot.info.name).font(semibold(15.))).truncate(),
                 )
                 .on_hover_text(&slot.info.name);
-                let kind = if slot.info.disk {
+                let label;
+                let kind = if let Some(memory) = slot.info.memory {
+                    label = memory.label();
+                    label.as_str()
+                } else if slot.info.disk {
                     "Action Replay · D64 (2 parts)"
                 } else if slot.info.replay {
                     "Action Replay · PRG"
@@ -355,7 +382,9 @@ impl States {
                 *prompt = Some(Prompt::Rename(slot.clone(), slot.info.name.clone()))
             }
             if ui.button("Export…").clicked()
-                && let Some(path) = (if slot.info.disk {
+                && let Some(path) = (if let Some(m) = slot.info.memory {
+                    pick::native_save(Some(m))
+                } else if slot.info.disk {
                     pick::checkpoint_disk(true)
                 } else if slot.info.replay {
                     pick::checkpoint_prg_save()

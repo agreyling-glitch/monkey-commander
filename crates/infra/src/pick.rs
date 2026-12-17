@@ -142,7 +142,33 @@ pub fn palette_open(owner: isize) -> Option<PathBuf> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover }
+enum Dialog { OpenNative, SaveMcReu, SaveMcGeo, OpenGeoRam, OpenExpansion, OpenReu, SaveReu, SaveGeoRam, OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover }
+
+pub fn expansion_open(mode: crate::ultimate::reu::Mode, folder: Option<&Path>) -> Option<PathBuf> {
+    use crate::ultimate::reu::Mode;
+    file_dialog_in(0, match mode {
+        Mode::Reu => Dialog::OpenReu,
+        Mode::GeoRam => Dialog::OpenGeoRam,
+        Mode::Disabled => Dialog::OpenExpansion,
+    }, folder)
+}
+
+pub fn georam_save() -> Option<PathBuf> {
+    file_dialog(0, Dialog::SaveGeoRam)
+}
+
+pub fn reu_save() -> Option<PathBuf> {
+    file_dialog(0, Dialog::SaveReu)
+}
+
+pub fn native_save(memory: Option<crate::ultimate::CheckpointMemory>) -> Option<PathBuf> {
+    use crate::ultimate::CheckpointMemory;
+    file_dialog(0, match memory {
+        None => Dialog::OpenNative,
+        Some(CheckpointMemory::Reu(_)) => Dialog::SaveMcReu,
+        Some(CheckpointMemory::GeoRam(_)) => Dialog::SaveMcGeo,
+    })
+}
 
 pub fn checkpoint_file(save: bool) -> Option<PathBuf> {
     file_dialog(0, if save { Dialog::ExportFreeze } else { Dialog::ImportFreeze })
@@ -164,22 +190,35 @@ pub fn game_cover() -> Option<PathBuf> {
     file_dialog(0, Dialog::Cover)
 }
 
-#[cfg(windows)]
 fn file_dialog(owner: isize, dialog: Dialog) -> Option<PathBuf> {
+    file_dialog_in(owner, dialog, None)
+}
+
+#[cfg(windows)]
+fn file_dialog_in(owner: isize, dialog: Dialog, folder: Option<&Path>) -> Option<PathBuf> {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let geo = matches!(dialog, Dialog::SaveGeoRam | Dialog::OpenGeoRam);
+    let expansion = dialog == Dialog::OpenExpansion;
+    let reu = matches!(dialog, Dialog::SaveReu | Dialog::OpenReu);
     let disk = matches!(dialog, Dialog::OpenDisk | Dialog::SaveDisk);
-    let save = matches!(dialog, Dialog::SaveDisk | Dialog::SavePrg | Dialog::Export | Dialog::ExportFreeze | Dialog::SaveJson);
+    let native_save = match dialog {
+        Dialog::OpenNative => Some(("Game checkpoints\0*.crt;*.mcreu;*.mcgeo\0\0", "Import trusted game checkpoint\0", "\0", "")),
+        Dialog::SaveMcGeo => Some(("GeoRAM checkpoint\0*.mcgeo\0\0", "Export game checkpoint\0", "mcgeo\0", "Game-save.mcgeo")),
+        Dialog::SaveMcReu => Some(("REU checkpoint\0*.mcreu\0\0", "Export game checkpoint\0", "mcreu\0", "Game-save.mcreu")),
+        _ => None,
+    };
+    let save = matches!(dialog, Dialog::SaveMcReu | Dialog::SaveMcGeo) || dialog == Dialog::SaveGeoRam || matches!(dialog, Dialog::SaveReu | Dialog::SaveDisk | Dialog::SavePrg | Dialog::Export | Dialog::ExportFreeze | Dialog::SaveJson);
     let json = matches!(dialog, Dialog::OpenJson | Dialog::SaveJson);
     let crt = matches!(dialog, Dialog::ActionReplay | Dialog::ImportFreeze | Dialog::ExportFreeze);
-    let filter: Vec<u16> = if disk { "Action Replay checkpoint (*.d64)\0*.d64\0\0" } else if dialog == Dialog::SavePrg { "Action Replay backup (*.prg)\0*.prg\0\0" } else if dialog == Dialog::Cover { "Cover images\0*.png;*.jpg;*.jpeg;*.webp\0\0" } else if json { "Ultimate configuration (*.json)\0*.json\0\0" } else if dialog == Dialog::Palette { "VICE (*.vpl)\0*.vpl\0\0" } else if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
+    let filter: Vec<u16> = if let Some(f) = native_save { f.0 } else if expansion { "Expansion images (*.reu, *.georam)\0*.reu;*.georam\0\0" } else if geo { "GeoRAM image (*.georam)\0*.georam\0\0" } else if reu { "REU image (*.reu)\0*.reu\0\0" } else if disk { "Action Replay checkpoint (*.d64)\0*.d64\0\0" } else if dialog == Dialog::SavePrg { "Action Replay backup (*.prg)\0*.prg\0\0" } else if dialog == Dialog::Cover { "Cover images\0*.png;*.jpg;*.jpeg;*.webp\0\0" } else if json { "Ultimate configuration (*.json)\0*.json\0\0" } else if dialog == Dialog::Palette { "VICE (*.vpl)\0*.vpl\0\0" } else if crt { "C64 cartridge (*.crt)\0*.crt\0\0" } else { tr!(
         "Настройки Monkey Commander (*.txt)\0*.txt\0Все файлы\0*.*\0\0",
         "Monkey Commander settings (*.txt)\0*.txt\0All files\0*.*\0\0"
     ) }
     .encode_utf16()
     .collect();
-    let title = if disk { "Two-part Action Replay checkpoint\0" } else if dialog == Dialog::SavePrg { "Export Action Replay backup\0" } else if dialog == Dialog::ActionReplay { "Choose Action Replay Professional v5 CRT\0" } else if dialog == Dialog::Cover { "Choose game cover\0" } else if json { "Ultimate configuration\0" } else if dialog == Dialog::Palette {
+    let title = if let Some(f) = native_save { f.1 } else if expansion { "Load expansion image\0" } else if dialog == Dialog::OpenGeoRam { "Load GeoRAM image\0" } else if geo { "Save GeoRAM image\0" } else if dialog == Dialog::OpenReu { "Load REU image\0" } else if dialog == Dialog::SaveReu { "Save REU memory\0" } else if disk { "Two-part Action Replay checkpoint\0" } else if dialog == Dialog::SavePrg { "Export Action Replay backup\0" } else if dialog == Dialog::ActionReplay { "Choose Action Replay Professional v5 CRT\0" } else if dialog == Dialog::Cover { "Choose game cover\0" } else if json { "Ultimate configuration\0" } else if dialog == Dialog::Palette {
         tr!("Загрузить палитру VICE\0", "Load VICE palette\0")
     } else if dialog == Dialog::ImportFreeze {
         "Import game save state\0"
@@ -191,16 +230,16 @@ fn file_dialog(owner: isize, dialog: Dialog) -> Option<PathBuf> {
         tr!("Импорт настроек Monkey Commander\0", "Import Monkey Commander settings\0")
     };
     let title: Vec<u16> = title.encode_utf16().collect();
-    let def_ext: Vec<u16> = if disk { "d64\0" } else if dialog == Dialog::SavePrg { "prg\0" } else if json { "json\0" } else if dialog == Dialog::Palette { "vpl\0" } else if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
+    let def_ext: Vec<u16> = if let Some(f) = native_save { f.2 } else if expansion { "\0" } else if geo { "georam\0" } else if reu { "reu\0" } else if disk { "d64\0" } else if dialog == Dialog::SavePrg { "prg\0" } else if json { "json\0" } else if dialog == Dialog::Palette { "vpl\0" } else if crt { "crt\0" } else { "txt\0" }.encode_utf16().collect();
     let mut buf = vec![0u16; 32_768];
     if save {
-        let name = if disk { "Game-save.d64" } else if dialog == Dialog::SavePrg { "Game-save.prg" } else if json { "ultimate-configuration.json" } else if crt { "Game-freeze.crt" } else { "monkey-commander-settings.txt" };
+        let name = if let Some(f) = native_save { f.3 } else if geo { "Memory.georam" } else if dialog == Dialog::SaveReu { "Memory.reu" } else if disk { "Game-save.d64" } else if dialog == Dialog::SavePrg { "Game-save.prg" } else if json { "ultimate-configuration.json" } else if crt { "Game-freeze.crt" } else { "monkey-commander-settings.txt" };
         for (i, c) in name.encode_utf16().enumerate() {
             buf[i] = c;
         }
     }
     let docs = std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")).filter(|d| d.is_dir());
-    let dir_w: Option<Vec<u16>> = docs.map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect());
+    let dir_w: Option<Vec<u16>> = folder.or(docs.as_deref()).map(|d| d.as_os_str().encode_wide().chain(Some(0)).collect());
     let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner as _;
@@ -229,6 +268,6 @@ fn file_dialog(owner: isize, dialog: Dialog) -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn file_dialog(_owner: isize, _dialog: Dialog) -> Option<PathBuf> {
+fn file_dialog_in(_owner: isize, _dialog: Dialog, _folder: Option<&Path>) -> Option<PathBuf> {
     None
 }

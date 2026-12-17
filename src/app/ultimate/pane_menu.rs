@@ -16,6 +16,7 @@ pub enum PaneCommand {
     Freeze,
     InteractiveMenu,
     Configure,
+    Reu,
     Joystick(&'static str),
     VideoStandard(&'static str),
     Machine(MachineAction),
@@ -127,6 +128,7 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
         ),
         (InteractiveMenu, menu_viewer::title(), Glyph::Desktop),
         (Configure, tr!("Конфигурация…", "Configuration…"), Glyph::Gear),
+        (Reu, "REU…", Glyph::Microchip),
         (Machine(Pause), machine_label(Pause), Glyph::Pause),
         (Machine(Resume), machine_label(Resume), Glyph::Resume),
         (Machine(Reset), machine_label(Reset), Glyph::Refresh),
@@ -188,7 +190,9 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
             menu_sep(ui);
         }
         let enabled = ready && (cmd != Freeze || freeze.enabled()) && (cmd != Wake || target.wake.is_some()) && (!matches!(cmd, Sid(_)) || target.client.sid_loaded());
-        let row = menu_item_icon(ui, Some(glyph), label, "", enabled, cmd == Machine(PowerOff));
+        // Keep the full C64 command list reachable on compact Live View windows.
+        let style = if cmd == Machine(PowerOff) { MenuRowStyle::Danger } else { MenuRowStyle::Normal };
+        let row = menu_row_sized(ui, Some(glyph), label, "", enabled, style, 25.);
         row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         if cmd == Freeze {
             row.clone().on_hover_text(freeze.hint());
@@ -278,6 +282,10 @@ impl MonkeyCommanderApp {
         else {
             return;
         };
+        if cmd == PaneCommand::Reu {
+            self.open_reu(ctx, target);
+            return;
+        }
         if cmd == PaneCommand::Configure {
             self.open_configuration(ctx, target);
             return;
@@ -327,7 +335,7 @@ impl MonkeyCommanderApp {
                     }
                     d.open_live(ctx, 0, self.settings.live_picture, self.settings.live_audio);
                 }
-                PaneCommand::InteractiveMenu | PaneCommand::Configure => unreachable!(),
+                PaneCommand::InteractiveMenu | PaneCommand::Configure | PaneCommand::Reu => unreachable!(),
                 PaneCommand::Machine(action) => {
                     d.command_only = !d.has_live_screen();
                     if !needs_confirmation(action) {

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-const TRAP: &[u8] = include_bytes!("kernal-capture.bin");
+pub(super) const TRAP: &[u8] = include_bytes!("kernal-capture.bin");
 const TAIL: &[u8] = include_bytes!("kernal-return.bin");
 const PAGE: u16 = 0xc000;
 const COMMAND: u16 = 0xc2d6;
@@ -69,6 +69,9 @@ impl Profile {
             if client.freeze_read(0xa2, 1)? != clock
                 && client.freeze_read(self.heartbeat, 32)? != first
             {
+                if client.freeze_read(PAGE, 768)? != original {
+                    return Err("Frogger workspace changed during the activity check.".into());
+                }
                 return Ok(original);
             }
         }
@@ -99,11 +102,25 @@ impl Profile {
     }
 }
 
+pub(super) fn validate_frogger(snapshot: &Snapshot) -> Result<(), String> {
+    let sp = snapshot.cpu[3] as usize;
+    let pc = u16::from_le_bytes([snapshot.ram[0x105 + sp], snapshot.ram[0x106 + sp]]);
+    if (0xc000..0xc300).contains(&pc) {
+        return Err("Interrupt inside Frogger workspace.".into());
+    }
+    FROGGER.cartridge(snapshot).map(drop)
+}
+
 impl UltimateClient {
     /// This probe never installs a hook or writes to the C64.
     pub fn check_frogger(&self) -> Result<(), String> {
         let _guard = self.lock_mount_changes()?;
-        FROGGER.check(self).map(|_| ())
+        self.check_frogger_locked().map(drop)
+    }
+
+    /// Caller holds the media session for the whole checkpoint operation.
+    pub(super) fn check_frogger_locked(&self) -> Result<Vec<u8>, String> {
+        FROGGER.check(self)
     }
 
     pub(super) fn looks_like_frogger(&self) -> Result<bool, String> {
@@ -128,6 +145,8 @@ impl UltimateClient {
         work[0x131..0x131 + TRAP.len()].copy_from_slice(TRAP);
         work[0x2d0..0x2db].fill(0);
         work[0x2d6] = 0x80;
+        work[0x2db] = 0xea;
+        work[0x2dc] = 0;
         let capture = (|| {
             self.freeze_write(PAGE, &work)?;
             if self.freeze_read(PAGE, 768)? != work || self.freeze_read(0x314, 6)? != IRQ {
@@ -143,7 +162,7 @@ impl UltimateClient {
             ram[0xc000..0xc300].copy_from_slice(&original);
             // Bank out both I/O and the KERNAL ROM for the underlying pages.
             for page in 0..48u8 {
-                self.freeze_write(COMMAND, &[page])?;
+                self.freeze_write(COMMAND, &[page + 48])?;
                 self.freeze_wait(COMMAND, 0x80)?;
                 let a = 0xd000 + page as usize * 256;
                 ram[a..a + 256].copy_from_slice(&self.freeze_read(PAGE, 256)?);

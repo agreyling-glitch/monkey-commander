@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-17
+
+### Added
+
+- **C64 → REU…** in the Ultimate FTP pane and Live View now configures REU and GeoRAM. Mode, capacity, preload path and offset, and Command Interface options come from the connected firmware. Apply creates a recovery profile and checks the temporary settings. GeoRAM warns about possible cartridge conflicts.
+- Save raw `.reu` and `.georam` images to a Windows PC or SMB share. Load from either location or Ultimate storage, or clear the configured memory while the C64 keeps running. Both formats access the same storage when expansion is disabled.
+- Loads, clears and restores back up the complete expansion before direct DMA and verify every byte through a fresh remote-menu export and FTP download. Transfer progress, cancellation, diagnostics, **Restore backup…** and **Saved backups…** help recover interrupted operations.
+- Experimental Game Library checkpoints for supported PAL OneLoad64 v5 **Frogger** and **Wizball** rounds include the active REU (`.mcreu`) or GeoRAM (`.mcgeo`). Manual and quick saves, Resume, Load, import and export preserve the checkpoint format. Save cards show the mode and capacity. Loading requires matching cartridge-free settings and verifies the expansion before resuming.
+- **Play** checks the SHA-256 of supported Frogger and Wizball CRTs before launching from RAM with an expansion active. Frogger also supports the original uncrunched PRG and uses BASIC `RUN` for the crunched PRG with GeoRAM.
+- Added a cartridge-free PAL restore engine and opt-in hardware tests for both expansion modes. A test program checks the restored interrupt frame, expansion contents and first tick after rewind. Game profiles verify idle REU registers or identify a unique, stable GeoRAM page.
+
+### Fixed
+
+- Transfer recovery handles delayed remote-menu responses and retries interrupted HTTP and verification reads without repeating DMA writes. After a confirmed save and size check, FTP recovery reuses the temporary image. Diagnostics report the failed step, timing and cleanup status.
+- Fixed a nested media lock during Frogger capture and verification. Native restore preserves the lower stack, and the GeoRAM launcher keeps the expansion window visible.
+- Wizball capture verifies hidden RAM with both supported CPU port mappings, including `$22/$3D`. Restore accepts valid interrupt frames at stack pointers `$70–$77` and checks CIA2 timing. Returning from a live save leaves the GeoRAM window untouched.
+
 ## [0.12.0] — 2026-12-16
 
 ### Security

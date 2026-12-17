@@ -31,11 +31,14 @@ parked:
 poll:
     lda command
     cmp #$fe
-    beq leave
-    cmp #$ff
-    beq leave
+    bcc checkCommand
+    jmp leave
+checkCommand:
     cmp #16
     bcc copy
+    beq window
+    cmp #17
+    beq registers
     inc ticks
     bne poll
     inc ticks+1
@@ -45,24 +48,65 @@ poll:
     cmp #32                      // self-release on loss of the PC connection
     bcc poll
     bcs leave
+window:
+    // Read the actual 6510 window without writing either selector.
+    ldx #0
+sample:
+    lda $de00,x
+    sta buffer,x
+    inx
+    bne sample
+    beq acknowledge
+registers:
+    // Never read $DF00 (clears status and pending interrupts).
+    ldx #9
+reg:
+    lda $df01,x
+    sta buffer,x
+    dex
+    bpl reg
+    bmi acknowledge
 copy:
     ora #$d0
     sta source+2
+    // DDR $22 leaves LORAM and CHAREN pulled high. Drive LORAM
+    // low alongside HIRAM. Set the latch before enabling output.
     lda #$30
     sta $01
+    lda regs+4
+    ora #1
+    sta $00
+    lda $01
+    and #3
+    bne badMap
     ldx #0
 source:
     lda $d000,x
     sta buffer,x
     inx
     bne source
+    ldx #$80
+    bne restoreMap
+badMap:
+    ldx #$81
+restoreMap:
     lda regs+5
     sta $01
+    lda regs+4
+    sta $00
+    lda $01
+    and #7
+    cmp #5
+    beq reply
+    ldx #$81
+    bne reply
+acknowledge:
+    ldx #$80
+reply:
     lda #0
     sta ticks+2
-    lda #$80
-    sta command
-    bne poll
+    stx command
+    jmp poll
 leave:
     ldx #5
 vectors:

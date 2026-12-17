@@ -564,6 +564,7 @@ pub struct MonkeyCommanderApp {
     detached_ultimate: Option<Box<ultimate::UltimateDialog>>,
     ultimate_menu: Option<ultimate::MenuViewer>,
     ultimate_config: Option<ultimate::Configuration>,
+    ultimate_reu: Option<ultimate::Configuration>,
     games: games::Library,
     drives: Vec<PathBuf>,
     /// Kind, label and (total, free) bytes per drive, read in the background for the
@@ -803,6 +804,7 @@ impl MonkeyCommanderApp {
             detached_ultimate: None,
             ultimate_menu: None,
             ultimate_config: None,
+            ultimate_reu: None,
             games: Default::default(),
             quitting: false,
             allow_close: false,
@@ -4352,6 +4354,10 @@ fn menu_item_icon(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, 
 enum MenuRowStyle { Normal, Checked, Danger, Ultimate }
 
 fn menu_row(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enabled: bool, style: MenuRowStyle) -> Response {
+    menu_row_sized(ui, icon, text, shortcut, enabled, style, MENU_ROW_H)
+}
+
+fn menu_row_sized(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enabled: bool, style: MenuRowStyle, height: f32) -> Response {
     let danger = style == MenuRowStyle::Danger;
     let ultimate = style == MenuRowStyle::Ultimate;
     let checked = style == MenuRowStyle::Checked;
@@ -4366,7 +4372,7 @@ fn menu_row(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enable
     let want = MENU_TEXT_X + galley.size().x + gap + key_galley.size().x + check_width + MENU_PAD_R;
     let w = menu_row_width(ui, want);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, MENU_ROW_H), sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, height), sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let t = ui.ctx().animate_bool_with_time(resp.id, enabled && resp.hovered(), 0.08);

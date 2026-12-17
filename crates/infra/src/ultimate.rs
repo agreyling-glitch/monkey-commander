@@ -13,11 +13,12 @@ mod discovery;
 pub mod wake;
 pub use discovery::{DiscoveredDevice, discover, discover_on_port};
 mod freeze;
-pub use freeze::{action_replay, frogger_checkpoint, wizball_checkpoint};
+pub use freeze::{CheckpointMemory, FroggerMemory, NativeGame, action_replay, frogger_checkpoint, wizball_checkpoint};
 mod hucky;
 mod sid;
 pub mod keyboard;
 pub mod menu;
+pub mod reu;
 pub mod live;
 mod mounted;
 mod playback;
@@ -809,6 +810,7 @@ struct ReplyError {
 
 #[derive(PartialEq, Eq)]
 enum ReplyKind {
+    TransientRead,
     Other,
     Incomplete,
     Firmware { status: u16, errors: Vec<String> },
@@ -851,9 +853,17 @@ fn response_interrupted(error: &ureq::Error) -> bool {
 fn parse_response<T: DeserializeOwned>(
     response: Result<Response<Body>, ureq::Error>,
 ) -> Result<T, ReplyError> {
+    parse_response_with(response, |e| ReplyKind::from_interruption(response_interrupted(e)))
+}
+
+// Only callers performing idempotent reads may opt into transport recovery.
+fn parse_response_with<T: DeserializeOwned>(
+    response: Result<Response<Body>, ureq::Error>,
+    classify: fn(&ureq::Error) -> ReplyKind,
+) -> Result<T, ReplyError> {
     let mut response = response.map_err(|e| ReplyError {
         message: format!("Ultimate HTTP request failed: {e}"),
-        kind: ReplyKind::from_interruption(response_interrupted(&e)),
+        kind: classify(&e),
     })?;
     let status = response.status();
     let body = response
@@ -863,7 +873,7 @@ fn parse_response<T: DeserializeOwned>(
         .read_to_vec()
         .map_err(|e| ReplyError {
             message: format!("Cannot read Ultimate response (HTTP {status}): {e}"),
-            kind: ReplyKind::from_interruption(status.is_success() && response_interrupted(&e)),
+            kind: if status.is_success() { classify(&e) } else { ReplyKind::Other },
         })?;
     #[derive(Deserialize)]
     struct Reply {

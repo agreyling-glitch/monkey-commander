@@ -62,7 +62,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - **C64 Ultimate** — press `Ctrl+K`, choose **Ultimate**, enter the device hostname or IP, and connect. Enable the Ultimate’s **Web Remote Control Service** and **FTP File Service**. Right-click a PRG, P00, CRT, SID, MOD or supported disk image in a local folder, on an SMB share, or in the Ultimate’s FTP pane and choose **C64 Ultimate…**. Run a program, play a tune, or mount a disk in an enabled drive. To keep game saves, use F5 to copy the image to the Ultimate, select the device copy, and enable **Save disk writes to the image on the Ultimate** before mounting it. The purple **C64 ▾ → Drives** menu in the connected FTP pane shows mounted disks and lets you eject them.
 - **C64 ▾ → Information** also shows the software IEC drive’s device number, partitions, and last DOS status, along with printer emulation and the cartridge configured for startup. Expand **Device details** for the firmware, FPGA, C64 core, build, and REST API versions. **Refresh status** reads the latest values from the selected Ultimate.
 - To start a cartridge, right-click its `.crt` file and choose **Run Cart**. In an Ultimate FTP pane, the cartridge runs on that device. For a local or SMB file with several Ultimates connected, choose the device from the **Run Cart** submenu. Starting a cartridge replaces the program currently running on the C64.
-- **C64 ▾ → Freeze** starts a quick save for the active Game Library session, just like the blue **FREEZE** key. For Action Replay, press the physical freezer when prompted. For native PAL OneLoad64 **Wizball** and experimental **Frogger** saves, use **Game Library → Save states → Export…** to create a standalone CRT. The game pauses briefly during capture, then continues. Right-click the saved file and choose **Run Cart** to return to that point. The cartridge contains the CPU interrupt frame, RAM, colour RAM, and the display and timer settings used by this game. Wizball capture mutes the SID until play resumes. Run Cart also updates the loader of older local Wizball checkpoints during upload, preserving the file on disk. SID envelopes can sound different immediately after loading. Other game cartridges need separate support.
+- **C64 ▾ → Freeze** starts a quick save for the active Game Library session, just like the blue **FREEZE** key. For Action Replay, press the physical freezer when prompted. For supported PAL **Wizball** and **Frogger** rounds, see [Native save states](#native-save-states-for-wizball-and-frogger) for the difference between a standalone CRT and a checkpoint with expansion memory.
 - To restart the C64, open **C64 ▾**, choose **Reset C64** or **Reboot C64**, and confirm. Both stop the running program. **Reset C64** keeps the active cartridge. **Reboot C64** reloads the saved cartridge configuration, which is useful after running a temporary CRT.
 - **Wake C64** — enable **Wake On Wi-Fi** on the Ultimate and leave it connected to power. While it is online, open **Ctrl+K → Ultimate → Find Ultimate devices**, select **Use this device**, and **Save** the profile. The Wi-Fi MAC is saved even if you prefer Ethernet. Repeat discovery after editing an address.
 - To start a sleeping machine, select the saved profile and choose **Wake C64** to stay in the dialog or **Wake and Connect** to log in automatically. Monkey Commander sends Wi-Fi wake packets for up to 30 seconds and checks both configured addresses. It waits up to seven seconds for the second interface before applying your connection preferences. **Cancel** stops further attempts. Ordinary **Connect** does not wake a sleeping device.
@@ -120,6 +120,101 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - **Color themes** — open **Settings → Appearance → Theme** to choose from 16 palettes, each available in light and dark variants.
 - **Transfer settings** — use **Export…** in Settings on one computer and **Import…** on the other. This transfers favorites, shortcuts, appearance, saved server profiles, and your duplicate folder name. The receiving computer keeps its open tabs. Enter saved passwords again on the new computer.
 
+### REU and GeoRAM
+
+Choose the file that fits what you want to recover.
+
+| Goal | File | Where to restore |
+| --- | --- | --- |
+| Recover expansion memory while software continues running | Raw `.reu` or `.georam` | **C64 → REU…** then **Load image…**, **Load GeoRAM image…** or **Restore backup…** |
+| Resume a supported cartridge-free PAL Wizball or Frogger round with its expansion | `.mcreu` or `.mcgeo` | **Game Library → Save states…** with the same mode and capacity |
+| Reapply device settings | Recovery profile | **C64 → Configuration… → Profiles** |
+
+REU and GeoRAM share storage. Switching modes does not give you a second copy of the data. A raw backup omits the CPU state and controller registers. Restoring it cannot undo a game reset or recover a running GEOS session.
+
+Open **C64 → REU…** from the connected Ultimate FTP pane or Live View. Select **Disabled**, **REU** or **GeoRAM** and choose a memory size. The window shows the modes, sizes and offsets reported by your firmware. Missing or read-only settings cannot be edited.
+
+- Enable **Preload** to configure a startup image. Enter an absolute Ultimate path such as `/SD/GEOS.reu` or choose **Browse…** to select a `.reu` file on the Ultimate over FTP. Select the preload offset. This sets up preloading without requesting an immediate image transfer.
+- **Command Interface** lets programs on the C64 send commands to the Ultimate. Enable it only if your software requires it.
+- Save your work before changing modes or memory size. **Apply** lets you review temporary changes, saves a recovery profile and checks the settings reported by the device afterward. The profile contains settings only and cannot recover expansion RAM contents.
+- **Refresh** discards pending edits and reads the device again. After applying changes, use **Save to flash…** to persist **all current Ultimate settings**, including changes made outside the REU window.
+
+The **REU and GeoRAM** window uses the current device settings for transfers. Pending edits disable transfers until you apply or discard them. With expansion disabled, both formats access the same storage.
+
+If a configured cartridge such as Action Replay may take priority over GeoRAM, the window warns you when selecting GeoRAM and before applying settings, loading, clearing or restoring. A configured cartridge name does not establish which cartridge is running. Confirm that the current software can safely give up the memory before writing. Transfers leave the cartridge and mode alone. The app checks the expansion and cartridge settings again after the backup and stops before DMA if they changed.
+
+#### Save a live REU image
+
+On Windows, open **C64 → REU… → Save image…** and choose a `.reu` file on your PC or an SMB share. Apply or discard any pending settings first. On C64 Ultimate firmware 1.2.1, the export uses the separate **Telnet Remote Menu Service** and FTP. It requires the F1 action menu layout, a remote browser that opens without a password prompt, and enough free space in `/Temp` for the configured REU size. Use these services only on a trusted network.
+
+The C64 keeps running. Wait for GEOS or your game to finish writing to the REU before saving. If it changes memory during export, the image can contain data from different moments. The file contains expansion memory only. It cannot resume a game by itself. Export also works with the REU disabled and leaves it disabled.
+
+Monkey Commander checks the byte count reported by the firmware, the temporary file size and the download length before publishing the local file. It removes the temporary image after success. If an export stops or cleanup fails, check the reported `/Temp` path before retrying.
+
+#### Save a GeoRAM image
+
+On Windows, choose **C64 → REU… → Save GeoRAM image…** to save a raw, headerless `.georam` file on the PC or an SMB share. This is available in **GeoRAM** and **Disabled** modes. The firmware names the temporary file `.reu` even for GeoRAM. Monkey Commander uses the same remote menu and FTP services described above, checks the configured byte count and saves the bytes in their original order. The transfer supports progress and cancellation.
+
+With expansion disabled, both save options capture the same backing memory. Saving never enables GeoRAM, replaces a cartridge, selects a bank or resets the C64. A selected cartridge such as Action Replay may take priority over GeoRAM. A successful export alone cannot confirm which memory is visible to C64 software. Wait for GEOS or your game to finish writing before saving. The image contains no bank registers or CPU state. GeoRAM mode supports saving, loading and clearing memory.
+
+#### Load and verify a live REU image
+
+Open **C64 → REU… → Load image…** and choose **PC or SMB share…** or **Ultimate storage…**. Select a nonempty `.reu` file no larger than the configured REU. Loading requires **Ultimate DMA Service** on TCP port 64 and the live export services described above.
+
+**Only load when the running software can safely accept new memory.** The C64 keeps running during the transfer. Replacing memory that GEOS uses for a RAM disk or a game uses for data can corrupt the session. Close those files or finish using the RAM disk first.
+
+Check the target, filename and byte count, then choose **Back up, load and verify**. Monkey Commander saves a complete recovery image in `%APPDATA%\Monkey Commander\REU backups` before writing. DMA starts at address `$000000` and leaves the bytes beyond the image untouched. A fresh export over FTP checks every byte, including the unchanged portion. The preload offset applies only to startup. Loading leaves REU mode and settings alone, including when disabled.
+
+A failed or interrupted write can leave a partial image. If verification fails, check for concurrent REU activity. To restore the previous contents, choose **PC or SMB share…** and load the reported backup when it is safe to do so.
+
+#### Load and verify a GeoRAM image
+
+In **C64 → REU…**, choose **Load GeoRAM image…** in GeoRAM mode or **Load image…** with expansion disabled. Select **PC or SMB share…** or **Ultimate storage…** and choose a raw `.georam` file. In REU mode the loader accepts only `.reu` files. Loading never changes the selected cartridge or expansion mode.
+
+Check that the C64 software is idle and can safely lose the existing expansion contents. A running game or GEOS RAM disk can be corrupted by a load. Choose **Back up, load and verify**. Monkey Commander saves the entire original image as `.georam` in `%APPDATA%\Monkey Commander\REU backups`, then sends the file over the Ultimate DMA Service starting at offset zero. The file must be nonempty and fit the configured capacity. A fresh GeoRAM export through the remote menu and FTP verifies every byte, including the unchanged tail after a short image.
+
+The C64 keeps running. Loading with expansion disabled writes the same backing memory and leaves it disabled. Verification checks the stored bytes and cannot confirm that the current cartridge exposes them to C64 software. Use **Restore backup…** to recover after an interrupted load.
+
+#### Clear REU memory
+
+Choose **C64 → REU… → Clear memory…**. Check the selected Ultimate and byte count, then choose **Back up, clear and verify**. This requires the same services as loading an image. The C64 keeps running, so clear only when the current software no longer needs the REU. Clearing an active GEOS RAM disk can destroy unsaved data.
+
+Monkey Commander saves a full recovery image in `%APPDATA%\Monkey Commander\REU backups` with a filename starting with `Before-clear-`. It writes zeroes over the configured capacity via direct DMA and checks every byte through a fresh remote-menu export and FTP download. This leaves the memory cleared and preserves the device settings. To restore the original contents, use **Load image… → PC or SMB share…** and select the reported backup.
+
+#### Clear GeoRAM memory
+
+In **C64 → REU…**, choose **Clear GeoRAM…** in GeoRAM mode. With expansion disabled, choose **Clear memory…** and select **GeoRAM (.georam)** for the recovery image. REU and GeoRAM share the same storage. Clearing affects both formats regardless of which backup format you choose.
+
+Wait until the running software no longer needs the data. Clearing a GEOS RAM disk in use can destroy unsaved work. Check the device and byte count, then choose **Back up, clear and verify**. Monkey Commander saves a complete `.georam` backup in `%APPDATA%\Monkey Commander\REU backups`, writes zeroes across the configured capacity via direct DMA and checks every byte through a fresh GeoRAM export. The C64 keeps running and the cartridge and expansion settings stay unchanged.
+
+Memory stays cleared after a successful operation. Choose **Restore backup…** when you want to recover the original bytes, or load the saved `.georam` file later.
+
+#### How REU and GeoRAM verification handles interruptions
+
+After a load, clear or restore, Monkey Commander closes the DMA connection before reading the memory back. The remote menu reader waits for the expected screen, filename cursor, echoed digits and save confirmation across network delays. Each menu response has a five-second deadline. A submitted firmware save has up to 60 seconds to finish.
+
+**Verification retries never repeat the DMA write.** The C64 keeps running throughout. Before submitting a firmware save, verification can retry a dropped remote-menu connection twice with a fresh session and filename.
+
+For exports, backups and verification, Monkey Commander reads the device identity, firmware version, category list and complete expansion and cartridge settings. It skips unrelated settings. A missing or changed device ID stops the transfer. A temporary HTTP connection failure can trigger two more read attempts with short, cancellable delays.
+
+After the firmware confirms a save and FTP confirms its size, recovery reuses the same image in `/Temp`. Each attempt rechecks the device, mapping, FTP session, file type, size and available modification time. A temporary download failure restarts the download from the beginning. Monkey Commander checks the file again before publishing the local copy. For verification it compares every byte before removing the temporary image. If recovery fails, keep the backup and check the reported `/Temp` path.
+
+Cancellation, a conflicting menu, an overwrite prompt, changed expansion settings or a byte mismatch stops verification. If a firmware save cannot be confirmed, check the reported file in `/Temp`. A failed verification can leave memory changed. Keep the backup and check whether running software is using the memory before deciding to restore.
+
+Expand **Transfer diagnostics** in the REU and GeoRAM window to review failed HTTP endpoints, timing, temporary filenames, recovery attempts, cleanup results and remote-menu response details. Diagnostics stay in the window for the current transfer and omit raw terminal screens.
+
+#### Cancel a transfer or recover expansion memory
+
+For loads, clears and restores, the window tracks three steps — backup, DMA write and full verification. File reads, FTP downloads and DMA writes show bytes and a percentage for that step. A full DMA progress bar means the bytes were sent. Wait for the separate verification result before relying on the contents.
+
+Choose **Cancel transfer** to stop. If a Windows file picker is open, close it first. The app waits for the current command and any temporary file cleanup. Cancelling before a save is published leaves an existing destination intact. If cleanup cannot be confirmed, check the reported file in `/Temp` on the Ultimate.
+
+DMA stops between complete 32 KB commands. Cancellation or a lost connection can leave a partial write. Cancelling verification can leave a complete but unchecked write. The C64 keeps running, so Monkey Commander never rolls back automatically.
+
+Once expansion memory is idle, choose **Restore backup…**. Check the device and backup, then choose **Back up, restore and verify**. The current contents are saved before restoration. The original remains available after **Refresh** or a failed restore. The shortcut requires the same capacity and a compatible mode.
+
+After reopening the window, choose **Load image…** or **Load GeoRAM image…**, then **Saved backups…** on Windows. This opens `%APPDATA%\Monkey Commander\REU backups` and requires a compatible full-size image. Check that you selected the right device’s backup. A raw image has no device identifier. For a shorter file, use **PC or SMB share…** instead.
+
 ### Game Library
 
 Open **Tools → Game Library…** or **C64 → Game Library…**. The first visit opens **Cover shelf**. **Library inspector** shows a compact list and details for the selected game. Both views use the same collection and remember your view choice.
@@ -161,21 +256,41 @@ Disk saves are experimental. The backup omits drive state and disk contents. A g
 2. Open **Game Library → Library settings → Save states → Choose cartridge…** and select your own Action Replay Professional v5 CRT. Monkey Commander verifies and remembers the file. Change or remove it here without deleting the cartridge or your saves. Select a compatible PRG to see **Play with Action Replay** next to **Play**. Remote programs are checked on launch. **Play with Action Replay** replaces the running program. Normal **Play** still launches the game directly.
 3. Open **Save states**, enter a checkpoint name and click **Save state**, or click the blue **FREEZE** key beside **MENU** in Live View for a quick save. Keep Live View streaming to include a thumbnail. **C64 → Freeze** in either window, **Capture → Quick save** and optional F6 use the same workflow.
 4. When prompted, trigger the **physical cartridge freezer** on the C64 within 90 seconds. The FREEZE key is blue when ready, orange while waiting for the switch and grey when unavailable. Hover for details. Firmware 1.2.1 provides no remote freezer input. If the Action Replay menu is already open, leave it there. Click **Cancel wait** or click **FREEZE** again to cancel before detection.
-5. Leave the controls alone while Monkey Commander selects the standard disk backup, verifies the PRG, removes its temporary D64 and requests **Restart program**. This can take several minutes. If a write or verification fails, check the reported `/Temp` disk before ejecting it.
-6. **Resume**, **Load** or **Quick load** runs the saved PRG independently of the cartridge. **Export…** saves a standalone PRG. To capture again with Action Replay, launch a new session with the cartridge. The library keeps backups per version, alongside native saves where supported.
+5. Leave the controls alone while Monkey Commander selects the standard disk backup, verifies and saves the checkpoint, removes its temporary D64 and requests **Restart program**. This can take several minutes. If a write or verification fails, check the reported `/Temp` disk before ejecting it.
+6. Choose **Resume**, **Load** or **Quick load** to restore a checkpoint. A single-part backup runs without the cartridge and **Export…** saves it as a standalone PRG. To capture again with Action Replay, launch a new session with the cartridge. The library keeps backups per game version.
+
+##### Two-part Action Replay checkpoints
+
+When Action Replay Professional v5 splits a backup into `MCSAVE` and `1MCSAVE`, Monkey Commander keeps both files together in one D64. Look for **Action Replay · D64 (2 parts)** under **Saved checkpoints**.
+
+- **Export…** saves the complete D64. Keep both files together. Neither PRG can restore the game on its own.
+- To import a checkpoint, select the matching game version in **Game Library** and open **Save states → Import two-part D64…**. Choose a trusted 35-track D64 containing only `MCSAVE` and `1MCSAVE`. Monkey Commander checks the disk allocation, both loaders and file lengths before accepting the backup.
+- To restore on **PAL**, choose **Resume**, **Load** or **Quick load**. Monkey Commander resets the C64 and loads both parts automatically. Leave the original game disk mounted if later levels need it. You don't need to mount the checkpoint D64.
 
 #### Native save states for Wizball and Frogger
 
-The Game Library offers save states for **PAL OneLoad64 Wizball** (CRT) and **PAL OneLoad64 Frogger** (CRT, crunched PRG and uncrunched PRG). Frogger is experimental. Capture and restore have been tested in VICE with the OneLoad64 v5 releases. Physical Ultimate testing is still needed. Sound may differ after restoring.
+The Game Library offers save states for **PAL OneLoad64 Wizball** (CRT) and **PAL OneLoad64 Frogger** (CRT, crunched PRG and uncrunched PRG). Frogger is experimental. The standalone CRT workflow has been tested in VICE with the OneLoad64 v5 releases.
 
-1. Connect the Ultimate and select a supported game and version in the Game Library. **Play** starts the game normally. Keep Live View streaming if you want a thumbnail of the frame just before capture.
+For **Wizball** with REU or GeoRAM enabled, start at idle cartridge-free PAL BASIC with REU preload and the command interface disabled. Choose the original OneLoad64 v5 PAL CRT and click **Play**. Monkey Commander verifies the CRT by SHA-256 and starts the game directly in RAM, skipping the cartridge intro. Other Wizball CRT editions are rejected in these modes. Start a round before saving. Capture supports both known Wizball memory mappings and checks the interrupt frame and timer settings during gameplay. If the stack pointer is outside the supported range, let the game advance and try again.
+
+During a cartridge-free **Wizball** or **Frogger** round, **Save state** and **Quick save** automatically include the enabled expansion. REU saves use `.mcreu` and GeoRAM saves use `.mcgeo`. With the expansion disabled, both games save standalone CRTs. Existing CRT saves omit expansion memory and loading one can hide the GeoRAM window. Action Replay PRG and two-part D64 saves do not include expansion memory. Expansion checkpoints for [Wizball](ARCHITECTURE.md#native-wizball-expansion-checkpoints) and [Frogger](ARCHITECTURE.md#frogger-expansion-checkpoints) are experimental and were tested on a PAL C64 Ultimate running firmware 1.2.1 with 128 KiB in each mode, both OneLoad64 v5 CRTs and both Frogger PRG editions.
+
+Use the matching expansion type and size, with preload and the command interface disabled. The remote menu and FTP are required for capture. Loading also requires DMA. Saving briefly holds the game at an interrupt until the memory export finishes. GeoRAM capture stops if the visible page changes or cannot be identified uniquely. No cartridge or expansion settings are changed.
+
+1. Connect the Ultimate and select a supported game and version in the Game Library. For Frogger with REU or GeoRAM, start from idle cartridge-free PAL BASIC or a supported Frogger round. **Play** checks the SHA-256 of the original OneLoad64 v5 CRT or uncrunched PRG before loading it into RAM. The CRT needs no companion PRG. Other Frogger CRTs are rejected while an expansion is active. Choose Fast or Slow when prompted. The crunched PRG uses BASIC `RUN` with GeoRAM and the firmware runner with REU. Keep Live View streaming if you want a thumbnail of the frame just before capture.
 2. Open **Save states…** on the Cover shelf or **Save states** in Library inspector. For Frogger, choose a speed and start a round. Use **Check compatibility** to inspect the running game without writing to C64 memory. Saving repeats these checks. Enter a name and click **Save state** while the game is running with the Ultimate menu closed. An empty name uses the current date and time. Each capture creates a separate checkpoint.
 3. **Resume** loads the newest checkpoint for the selected version. To choose another, click **Load** beside it. Confirm the device before continuing. Loading replaces the current program and loses any unsaved progress. The Ultimate must already be in PAL mode.
-4. **Import CRT…** copies a Monkey Commander freeze for the selected game into the library. Only import files you trust. **Export…** writes a standalone CRT that can also be started with **Run Cart**. **Rename** changes the displayed name. **Delete…** removes the library copy and thumbnail after confirmation. Original imported files are kept.
+4. **Import save…** accepts trusted CRT, `.mcreu` and `.mcgeo` files for the selected game. **Export…** keeps the original format. Only CRT files can be started with **Run Cart**. **Rename** changes the displayed name. **Delete…** removes the library copy and thumbnail after confirmation. Original imported files are kept.
+
+**Loading an expansion save replaces the entire expansion.** Start from idle cartridge-free PAL BASIC or a supported round of the same game. Loading resets a recognised round to BASIC. The Library saves a raw backup under `%APPDATA%\Monkey Commander\REU backups` before DMA and checks a fresh export before returning control to the game. **Cancel transfer** stops at a safe boundary. It cannot undo a reset or bytes already sent. If interrupted, use **Restore backup…** in the expansion settings with the reported backup file. The final machine handoff cannot be cancelled.
+
+**Standalone CRTs.** Right-click an exported CRT and choose **Run Cart** to resume. The cartridge contains the CPU interrupt frame, RAM, colour RAM and supported display and timer settings. Run Cart updates older local Wizball loaders during upload without changing the file. Wizball capture mutes the SID until play resumes. SID envelopes can sound different after loading.
+
+**Wizball timing.** Use Live View video to watch the game after loading. Repeated memory reads from external diagnostic tools may disturb Wizball’s interrupt timing. If the game stalls, return to cartridge-free PAL BASIC and load the same checkpoint again with memory polling stopped. Keep the original checkpoint and recovery image.
 
 After launching, saving or resuming a supported game through the library, open **Live View → Capture** on the same Ultimate. **Quick save** creates a new checkpoint. Select **Quick load** twice within five seconds to restore the latest quick save. Enable **Use F6 / F8 for save states** in this menu to use F6 for quick save and F8 twice for quick load. The shortcuts are off by default to preserve normal C64 function keys.
 
-Saves live under `%APPDATA%\Monkey Commander\Game saves\<game>`, grouped by the original game path or Assembly64 release and file ID. Moving the game changes that association. Use **Import CRT…** to attach an existing `state.crt` to the new location. An existing standalone freeze also needs to be imported once before it appears in the library. A missing preview does not prevent loading.
+Saves live under `%APPDATA%\Monkey Commander\Game saves\<game>`, grouped by the original game path or Assembly64 release and file ID. Moving the game changes that association. Use **Import save…** to associate an existing save with the new location. An existing standalone freeze also needs to be imported once before it appears in the library. A missing preview does not prevent loading.
 
 #### Artwork Viewer
 

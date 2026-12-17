@@ -59,12 +59,12 @@
       <div class="wrap">
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Features</p>
         <h2>Inside the file manager<span>.</span></h2>
-        <p class="tour-note">New in <strong>0.12.0</strong> · Browse the <a href="#game-library">Game Library</a>, assign <a href="#configuration">settings profiles</a> and resume supported games from <a href="#save-states">saved checkpoints</a>. <a href="changelog.html">Read the release notes</a>.</p>
+        <p class="tour-note">New in <strong>0.13.0</strong> · <a href="#expansion-memory">Back up REU and GeoRAM</a> or <a href="#native-saves">resume Wizball and Frogger with expansion memory</a>. <a href="changelog.html">Read the release notes</a>.</p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
-            <a href="#game-library" class="tour-choice"><span class="feature-icon shelf-icon" aria-hidden="true"></span>Game Library <small>New</small></a>
-            <a href="#configuration" class="tour-choice"><span class="feature-icon settings-icon" aria-hidden="true"></span>Ultimate profiles <small>New</small></a>
+            <a href="#game-library" class="tour-choice"><span class="feature-icon shelf-icon" aria-hidden="true"></span>Game Library</a>
+            <a href="#configuration" class="tour-choice"><span class="feature-icon settings-icon" aria-hidden="true"></span>Ultimate profiles</a>
             <a href="#save-states" class="tour-choice"><span class="feature-icon save-icon" aria-hidden="true"></span>Save states <small>New</small></a>
             <a href="#archives" class="tour-choice"><span class="feature-icon archive-icon" aria-hidden="true"></span>Archive files</a>
             <a href="#disk-images" class="tour-choice"><span class="feature-icon disk-icon" aria-hidden="true"></span>Commodore disks and Tapecart</a>
@@ -110,7 +110,7 @@
             <h3>See what a profile will change</h3>
             <p>Open <strong>C64 → Configuration…</strong> from a connected pane or Live View. The Settings Inspector shows current and saved values together. Select just the differences you want to apply.</p>
             <p>Keep a daily setup, link another profile to a game or save a snapshot before a firmware update. Monkey Commander makes a recovery copy before applying changes.</p>
-            <p><a href="#profiles">Save and apply profiles</a> · <a href="#backups">Restore a backup</a> · <a href="#firmware">Compare firmware settings</a></p>
+            <p><a href="#expansion-memory">Manage REU and GeoRAM</a> · <a href="#profiles">Save and apply profiles</a> · <a href="#backups">Restore a backup</a> · <a href="#firmware">Compare firmware settings</a></p>
           </article>
           <article class="preview" id="save-states">
             <div class="demo" aria-label="Example checkpoint history">
@@ -124,7 +124,7 @@
             </div>
             <h3>Return to a saved moment</h3>
             <p>Choose a supported game version in the library and name a checkpoint. Keep Live View open for a thumbnail. <strong>Resume</strong> loads the newest save for that version. Open <strong>Save states</strong> to pick an earlier one.</p>
-            <p>Native capture supports specific PAL editions of Wizball and Frogger. Experimental Action Replay Professional v5 support also works with a manually loaded cartridge and a physical freezer switch.</p>
+            <p>Native checkpoints for supported PAL editions of Wizball and Frogger can now include an active REU or GeoRAM. Experimental Action Replay Professional v5 support also works with a manually loaded cartridge and a physical freezer switch.</p>
             <p><a href="#native-saves">Check native support</a> · <a href="#action-replay">Use Action Replay</a> · <a href="#two-part">Restore a two-part save</a></p>
           </article>
           <article class="preview" id="archives">
@@ -328,10 +328,17 @@
           <p>Before updating your Ultimate, choose <strong>Configuration → Firmware → Save pre-upgrade profile</strong>. Reconnect afterward and choose <strong>Compare previous settings</strong> to see what changed. Hover over a disabled control to check availability.</p>
           <p><strong>Review a migrated copy</strong> matches compatible settings with minor name changes. Ambiguous or unsupported entries stay unselected. Review the proposed values before applying them.</p>
         </details>
+        <details id="expansion-memory">
+          <summary>Back up REU or GeoRAM on a C64 Ultimate <small>0.13.0</small></summary>
+          <p>Open <strong>C64 → REU…</strong> from a connected Ultimate FTP pane or Live View. Choose the mode and capacity offered by your firmware. <strong>Apply</strong> changes the current settings. Saving to flash is separate.</p>
+          <p>Wait for the game or GEOS to finish writing. Use <strong>Save image…</strong> or <strong>Save GeoRAM image…</strong> to copy raw memory to a PC or SMB share. Enable the Telnet remote menu and FTP on a trusted network. Loading and clearing also need the Ultimate DMA service.</p>
+          <p>The C64 keeps running. Only load or clear memory when the running software can give it up. Both modes share storage. Monkey Commander backs up the entire expansion and verifies the result. If a write stops partway through, use <strong>Restore backup…</strong> to recover the original bytes.</p>
+        </details>
         <details id="native-saves">
           <summary>Save Wizball or Frogger without a freezer</summary>
           <p>Select PAL OneLoad64 Wizball (CRT) or Frogger (CRT, crunched PRG or uncrunched PRG). For experimental Frogger support, start a round and choose <strong>Check compatibility</strong>.</p>
-          <p>With the game running and the Ultimate menu closed, open <strong>Save states</strong>, enter a name and choose <strong>Save state</strong>. Open the same version later and select <strong>Load</strong> on a checkpoint. Loading replaces current progress. Export a native checkpoint as a CRT to keep a separate copy.</p>
+          <p>With the game running and the Ultimate menu closed, open <strong>Save states</strong>, enter a name and choose <strong>Save state</strong>. Open the same version later and select <strong>Load</strong> on a checkpoint. Loading replaces current progress. With expansion disabled, export a standalone CRT.</p>
+          <p>For experimental expansion saves, start at cartridge-free PAL BASIC with preload and the command interface disabled. Choose <strong>Play</strong> for the supported OneLoad64 v5 release. Saving briefly pauses play and includes the entire REU (<code>.mcreu</code>) or GeoRAM (<code>.mcgeo</code>). Load these files in the Game Library with the same mode and capacity. Loading replaces the whole expansion after backing it up.</p>
         </details>
         <details id="action-replay">
           <summary>Capture a game with Action Replay v5</summary>

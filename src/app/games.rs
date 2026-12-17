@@ -333,7 +333,19 @@ fn launch(g: &Game, disk: usize, t: &UltimateTarget, run: bool) -> Result<(), St
     } else {
         ultimate::source_on(p, &t.site).ok_or("Connect to the Ultimate that holds this game.")?
     };
-    if run && ext(p) == "D64" {
+    if matches!(action, MediaAction::RunPrg | MediaAction::RunCrt)
+        && disk == 0
+        && states::title(g) == Some("Frogger")
+    {
+        let limit = if action == MediaAction::RunCrt {
+            65728
+        } else {
+            65538
+        };
+        t.client.launch_frogger(action, &source, || read(p, limit))
+    } else if action == MediaAction::RunCrt && disk == 0 && states::title(g) == Some("Wizball") {
+        t.client.launch_wizball(&source, || read(p, 90352))
+    } else if run && ext(p) == "D64" {
         let bytes = match source {
             MediaSource::Memory { bytes, .. } => bytes,
             _ => read(p, 1024 * 1024)?.into(),

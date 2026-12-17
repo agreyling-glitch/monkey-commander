@@ -19,6 +19,20 @@ fn mock(status: &'static str, reply: &'static str) -> (UltimateClient, JoinHandl
     (client, worker)
 }
 
+// Reach the Frogger branch with a non-counter IRQ vector, then stop at
+// its menu check. No game data is needed to exercise lock ownership.
+pub(super) fn frogger_probe_machine() -> (UltimateClient, JoinHandle<()>) {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        let pal = r#"{"U64 Specific Settings":{"System Mode":{"current":"PAL","values":["PAL","NTSC"]}},"errors":[]}"#;
+        assert!(respond(&server, "404 Not Found", "{}").line.contains("menu_screen"));
+        assert!(respond(&server, "200 OK", pal).line.contains("/configs/"));
+        assert!(respond(&server, "200 OK", "xx").line.contains("address=0314"));
+        assert!(respond(&server, "200 OK", "{}").line.contains("menu_screen"));
+    });
+    (client, worker)
+}
+
 fn listener() -> (UltimateClient, TcpListener) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1387,6 +1401,44 @@ mod configuration_tests {
             let request=respond(server,"200 OK",&data.to_string());
             assert_eq!(request.line,format!("GET /v1/{path} HTTP/1.1"));
         }
+    }
+
+    #[test]
+    fn reu_dynamic_choices_and_checked_image_write() {
+        let (client, server) = listener();
+        let dir = tempfile::tempdir().unwrap();
+        let worker = thread::spawn(move || {
+            for pass in 0..3 {
+                if pass == 2 {
+                    let req = respond(&server, "200 OK", r#"{"errors":[]}"#);
+                    assert_eq!(req.line, "POST /v1/configs HTTP/1.1");
+                    assert_eq!(serde_json::from_slice::<serde_json::Value>(&req.body).unwrap(),
+                        json!({"C64 and Cartridge Settings":{"RAM Expansion Unit":"GeoRAM Mode","REU Preload Image":"/SD/Test.REU"}}));
+                }
+                respond(&server, "200 OK", r#"{"errors":[],"product":"C64 Ultimate","firmware_version":"1.2.1"}"#);
+                respond(&server, "200 OK", r#"{"errors":[],"categories":["C64 and Cartridge Settings"]}"#);
+                let data = json!({"errors":[],"C64 and Cartridge Settings":{
+                    "RAM Expansion Unit":{"current":if pass == 2 {"GeoRAM Mode"} else {"Disabled"},"values":["Disabled","Enabled","GeoRAM Mode"]},
+                    "REU Size":{"current":"2 MB","values":["2 MB","32 MB"]},
+                    "REU Preload Image":{"current":if pass == 2 {"/SD/Test.REU"} else {"/Usb0/preload.reu"}},
+                    "Command Interface":{"current":"Disabled","values":["Enabled","Disabled"],"readonly":true}
+                }});
+                respond(&server, "200 OK", &data.to_string());
+            }
+        });
+        let c = client.configuration().unwrap();
+        let cat = "C64 and Cartridge Settings";
+        assert!(c.accepts(cat, "REU Size", &json!("32 MB")));
+        assert!(!c.accepts(cat, "REU Size", &json!("16 MB")));
+        assert!(!c.accepts(cat, "Command Interface", &json!("Enabled")));
+        for bad in ["relative.reu", "/SD/../x.reu", "/SD/x.prg", "/SD/a\nb.reu", "//test.reu"] {
+            assert!(!c.accepts(cat, "REU Preload Image", &json!(bad)));
+        }
+        let changes = serde_json::from_value(json!({(cat):{"RAM Expansion Unit":"GeoRAM Mode","REU Preload Image":"/SD/Test.REU"}})).unwrap();
+        let (after, backup) = client.change_configuration(Action::Apply, &c.snapshot, &changes, dir.path()).unwrap();
+        assert_eq!(after.snapshot.settings[cat]["RAM Expansion Unit"], "GeoRAM Mode");
+        assert_eq!(Snapshot::load(&backup).unwrap().settings[cat]["RAM Expansion Unit"], "Disabled");
+        worker.join().unwrap();
     }
 
     #[test]

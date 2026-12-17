@@ -411,6 +411,12 @@ impl UltimateClient {
         self.clear_sid();
         self.ar_startup()?;
         // run_prg replaces the resident cartridge. Load BASIC memory directly instead.
+        self.run_basic_locked(prg)
+    }
+
+    /// Caller holds the media lock and has established an idle BASIC prompt.
+    pub(super) fn run_basic_locked(&self, prg: &[u8]) -> Result<(), String> {
+        check_program(prg)?;
         let data = &prg[2..];
         for (i, chunk) in data.chunks(4096).enumerate() {
             self.freeze_write(0x801 + (i * 4096) as u16, chunk)?
@@ -418,7 +424,11 @@ impl UltimateClient {
         if self.freeze_read(0x801, data.len())? != data {
             return Err("PRG readback failed.".into());
         }
-        self.freeze_write(0x2d, &(0x801 + data.len() as u16).to_le_bytes().repeat(3))?;
+        let pointers = (0x801 + data.len() as u16).to_le_bytes().repeat(3);
+        self.freeze_write(0x2d, &pointers)?;
+        if self.freeze_read(0x2d, 6)? != pointers {
+            return Err("BASIC pointer readback failed.".into());
+        }
         self.ar_type(b"RUN\r")
     }
 

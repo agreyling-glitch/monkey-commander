@@ -12,20 +12,48 @@
     tsx
     inx
     stx regs+3
-    lda #$ea
+    lda $c2db                 // original IRQ vector high byte
     sta $0315
     lda $00
     sta regs+4
     lda $01
     sta regs+5
+    lda $c2dc
+    beq parked
+    cmp #2
+    bne readReu
+    // Snapshot the actual GeoRAM window before the host borrows $c000.
+    ldx #0
+window:
+    lda $de00,x
+    sta $c000,x
+    inx
+    bne window
+    lda #1
+    sta state
+    jmp acknowledge
+readReu:
+    // Idle REU controller only. Reading $df00 would clear pending flags.
+    ldx #9
+controller:
+    lda $df01,x
+    sta $c2e0,x
+    dex
+    bpl controller
+parked:
     lda #1
     sta state
 poll:
     lda command
     cmp #$ff
     beq leave
-    cmp #48
+    cmp #96
     bcc copy
+    bne watchdog
+    // Re-sample the visible GeoRAM page without touching its selectors.
+    ldx #0
+    jmp window
+watchdog:
     inc ticks
     bne poll
     inc ticks+1
@@ -41,11 +69,11 @@ leave:
     ldy regs+2
     lda regs
     plp
-    jmp $ea31
+    jmp ($0314)
 copy:
     cld
     clc
-    adc #$d0
+    adc #$a0
     sta source+2
     lda #$30
     sta $01
@@ -57,6 +85,10 @@ source:
     bne source
     lda regs+5
     sta $01
+    // Return the self-modified operand to its assembled value before ack.
+    lda #$d0
+    sta source+2
+acknowledge:
     lda #0
     sta ticks+2
     lda #$80
