@@ -61,26 +61,19 @@ fn probes(site: &Site, profile: &Connection, password: &str) -> Result<(Probe, P
     Ok((a, b))
 }
 
+/// Ethernet, then Wi-Fi. An unconfigured interface has no test result.
+pub(super) type InterfaceResults = [Option<Result<(), String>>; 2];
+
 pub(super) fn check_interfaces(
     site: &Site,
     profile: &Connection,
     password: &str,
-) -> Result<String, String> {
-    let (a, b) = probes(site, profile, password)?;
-    let status = |response: &Probe| match response {
-        Ok(_) => tr!("Доступен", "Online").to_owned(),
-        Err(e) => e.clone(),
-    };
-    let report = format!(
-        "HTTP · Ethernet — {}\nHTTP · Wi-Fi — {}",
-        status(&a),
-        status(&b)
-    );
-    if a.is_err() && b.is_err() {
-        Err(report)
-    } else {
-        Ok(report)
-    }
+) -> Result<InterfaceResults, String> {
+    let (lan, wifi) = probes(site, profile, password)?;
+    Ok([
+        (site.host != profile.ultimate_wifi).then(|| lan.map(|_| ())),
+        (!profile.ultimate_wifi.is_empty()).then(|| wifi.map(|_| ())),
+    ])
 }
 
 pub(super) fn connect_profile(

@@ -31,11 +31,11 @@ try {
     if ($profile -eq 'DomainAuthenticated') { $profile = 'Domain' }
     if ($profile -notin @('Domain','Private','Public')) { throw 'Windows could not determine the network profile.' }
     if (-not $apply) {
-        $message = "Allow Live screen video and sound from $address on $($connection.InterfaceAlias) ($profile)?`n`nProgram: $app`nInbound UDP source ports: 53248 and 54272"
+        $message = "Allow Live screen video, sound and Native SID from $address on $($connection.InterfaceAlias) ($profile)?`n`nProgram: $app`nInbound UDP source ports: 53248 (video), 54272 (audio), 6510 (Native SID)"
         if ([Windows.Forms.MessageBox]::Show($message, $title, 'YesNo', 'Question', 'Button2') -ne 'Yes') { exit 0 }
         $child = Start-Process -FilePath $app -ArgumentList @('--apply-live-firewall', $address, $route.InterfaceIndex, $profile) -Verb RunAs -Wait -PassThru
         if ($child.ExitCode -ne 0) { exit 1 }
-        [void][Windows.Forms.MessageBox]::Show('The video and audio rules are ready. Start or restart the live stream.', $title)
+        [void][Windows.Forms.MessageBox]::Show('The video, audio and Native SID rules are ready. Start or restart the live stream.', $title)
         exit 0
     }
     if ($route.InterfaceIndex -ne [int]$env:MC_RULE_INDEX -or $profile -ne $env:MC_RULE_PROFILE) {
@@ -46,7 +46,7 @@ try {
     $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($key)).Replace('-','')
     $created = @()
     try {
-        foreach ($stream in @(@('Video',53248),@('Audio',54272))) {
+        foreach ($stream in @(@('Video',53248),@('Audio',54272),@('NativeSID',6510))) {
             $name = "MonkeyCommander-Live-$hash-$address-$($stream[0])"
             $scope = @{
                 Name=$name; Program=$app; Direction='Inbound'; Action='Allow'; Enabled='True'

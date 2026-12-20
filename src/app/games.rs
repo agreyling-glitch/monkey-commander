@@ -1,6 +1,9 @@
 //! PC-side catalogue. Scanning never writes to the source folders.
 use super::*;
 mod inspector;
+mod shelf;
+pub(super) mod joystick;
+pub(crate) mod freezer;
 mod panels;
 mod metadata;
 mod states;
@@ -78,6 +81,8 @@ impl Game {
             .unwrap_or_default()
     }
 }
+const SAVED:usize=7;
+const CONTINUE:usize=8;
 const FILTERS: [&str; 7] = [
     "All games",
     "Favourites",
@@ -90,7 +95,17 @@ const FILTERS: [&str; 7] = [
 #[derive(Default, Serialize, Deserialize)]
 struct Collection {
     #[serde(default)]
+    category: usize,
+    #[serde(default)]
+    joystick_ports: HashMap<String, joystick::Mode>,
+    #[serde(default)]
     action_replay: Option<PathBuf>,
+    #[serde(default)]
+    developer_tools: bool,
+    #[serde(default)]
+    freeze_options: FreezeOptions,
+    #[serde(default)]
+    freeze_overrides: HashMap<String, freezer::Mode>,
     games: Vec<Game>,
     inspector: bool,
     #[serde(default)]
@@ -351,7 +366,7 @@ fn launch(g: &Game, disk: usize, t: &UltimateTarget, run: bool) -> Result<(), St
             _ => read(p, 1024 * 1024)?.into(),
         };
         t.client
-            .mount_and_run_d64(Drive::A, p, bytes, None)
+            .mount_and_run_disk(Drive::A, p, bytes, None)
             .map(|_| ())
     } else {
         t.client.perform(action, &source)
@@ -359,12 +374,42 @@ fn launch(g: &Game, disk: usize, t: &UltimateTarget, run: bool) -> Result<(), St
 }
 enum Reply {
     Scan(Vec<Game>, usize),
-    Played(usize, bool, UltimateTarget, bool),
+    Played(usize, bool, UltimateTarget, bool, Option<joystick::Event>),
     Checked(Vec<(usize, Option<[u8; 32]>)>),
 }
 type Task = JoinHandle<Result<Reply, String>>;
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct FreezeOptions {
+    pub remember: bool,
+    pub resume_save: bool,
+    pub resume_load: bool,
+    pub keep_recovery: bool,
+    pub previous_saves: u8,
+    pub confirm_reset: bool,
+    pub technical: bool,
+}
+impl Default for FreezeOptions {
+    fn default()->Self {
+        Self { remember:true,resume_save:true,resume_load:true,keep_recovery:true,previous_saves:3,confirm_reset:true,technical:false }
+    }
+}
+#[derive(Default, Clone)]
+pub(crate) struct LaunchInfo {
+    pub options: FreezeOptions,
+    pub(in crate::app) ports: Option<joystick::Preference>,
+    pub title: String,
+    pub cover: Option<egui::TextureHandle>,
+    pub metadata:String,
+    pub version:String,
+    pub rating: Option<&'static str>,
+}
 #[derive(Default)]
 pub(super) struct Library {
+    playing: HashMap<String, String>,
+    session_modes: HashMap<String, freezer::Mode>,
+    freezer: freezer::Browser,
+    frozen: bool,
     visible: bool,
     reviewing: bool,
     viewer: viewer::Viewer,
@@ -385,6 +430,7 @@ pub(super) struct Library {
     selected: usize,
     disk: usize,
     filter: usize,
+    continue_sort: usize,
     query: String,
     sort: usize,
     target: usize,
@@ -394,7 +440,80 @@ pub(super) struct Library {
     covers: HashMap<PathBuf, Option<egui::TextureHandle>>,
     loading: Option<(PathBuf, JoinHandle<Result<egui::ColorImage, String>>)>,
 }
+
+fn toolbar_button(ui: &mut Ui, id: Id) -> Response {
+    let (_, rect) = ui.allocate_space(vec2(34., 28.));
+    ui.interact(rect, id, Sense::click())
+}
+
+fn toolbar_ink(ui: &Ui, response: &Response, selected: bool) -> Color32 {
+    let rect = response.rect;
+    let p = ui.painter();
+    let hot = response.hovered() || response.has_focus();
+    if selected || hot {
+        p.rect_filled(rect, rad(6.), if selected { NAV_SEL() } else { TRACK() });
+    }
+    if response.has_focus() {
+        p.rect_stroke(rect, rad(6.), Stroke::new(1., BLUE()), egui::StrokeKind::Inside);
+    }
+    if selected { BLUE() } else { TEXT_SOFT() }
+}
+
+fn toolbar_menu(ui: &mut Ui, label: &'static str, glyph: Glyph, contents: impl FnOnce(&mut Ui)) {
+    let response = toolbar_button(ui, Id::unique(("library-menu", label)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let menu = egui::Popup::menu(&response);
+    let ink = toolbar_ink(ui, &response, menu.is_open());
+    icons::glyph(ui.painter(),Rect::from_center_size(response.rect.center(),vec2(24.,24.)),glyph,ink);
+    if !menu.is_open() {
+        response.on_hover_text(label);
+    }
+    menu.show(contents);
+}
+
+fn view_button(ui: &mut Ui, inspector: bool, selected: bool) -> Response {
+    let label = if inspector { "Library inspector" } else { "Cover shelf" };
+    let response = toolbar_button(ui, Id::unique(("library-view", inspector)));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    let ink = toolbar_ink(ui, &response, selected);
+    let p = ui.painter();
+    let center = response.rect.center();
+    if inspector {
+        // List on the left, detail pane on the right.
+        for y in [-5., 0., 5.] {
+            p.line_segment([center + vec2(-9., y), center + vec2(-1., y)], Stroke::new(1.7, ink));
+        }
+        p.rect_stroke(Rect::from_center_size(center + vec2(5.5, 0.), vec2(7., 14.)),
+            2., Stroke::new(1.5, ink), egui::StrokeKind::Inside);
+    } else {
+        for x in [-4.5, 4.5] {
+            for y in [-4., 4.] {
+                p.rect_filled(Rect::from_center_size(center + vec2(x, y), vec2(7., 6.)), 1.5, ink);
+            }
+        }
+    }
+    response.on_hover_text(label)
+}
+
 impl Library {
+    pub(super) fn launch_info(&self,path:Option<&Path>,id:Option<&str>)->LaunchInfo {
+        let mut result=LaunchInfo {options:self.db.freeze_options,rating:self.freezer.rating(path,id),..Default::default()};
+        let index=id.and_then(|key| self.freezer.version_for_save(key)).or_else(||path.map(|_|self.selected));
+        if let Some(i)=index && let Some(game)=self.db.games.get(i)
+            && path.is_none_or(|path|game.files.iter().any(|p|p==path)) {
+            result.title=game.title.clone();
+            let title=self.index.title(i);
+            result.ports=Some(self.port_preference(i));
+            result.version=game.description().replace(" · Local PC · "," · ");
+            if let Some(details)=self.metadata.details(&title.key){
+                result.metadata=[details.year.as_str(),details.publisher.as_str()].into_iter().filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" · ");
+            }
+            let online=self.metadata.pick_asset(&self.db,&title.key,false,|p|matches!(self.covers.get(p),Some(Some(_))));
+            result.cover=title.art.as_ref().and_then(|p|self.covers.get(p)).cloned().flatten()
+                .or_else(||online.and_then(|(p,_,_)| self.covers.get(&p).cloned().flatten()));
+        }
+        result
+    }
     fn init(&mut self) {
         if self.path.is_some() {
             return;
@@ -406,6 +525,8 @@ impl Library {
             fs::create_dir_all(&root).map_err(|e| e.to_string())?;
             let p = root.join("game-library.json");
             self.db = Collection::load(&p)?;
+            self.filter=if self.db.category<=CONTINUE{self.db.category}else{0};
+            if self.filter==2{self.sort=1;}
             self.rebuild();
             self.reselect = true;
             self.detect_copies();
@@ -414,10 +535,15 @@ impl Library {
         })();
         self.error = result.err().unwrap_or_default();
     }
+    pub(in crate::app) fn open_freeze_saves(&mut self,id:String){
+        self.open();
+        self.freezer.for_game(id);
+    }
     pub(super) fn open(&mut self) {
         self.init();
         self.covers.retain(|_, image| image.is_some());
         self.reselect = true;
+        self.freezer.invalidate();
         if self.metadata.needs_init()
             && let Some(root) = self.path.as_ref().and_then(|p| p.parent())
         {
@@ -488,14 +614,8 @@ impl Library {
             {
                 Ok(Reply::Checked(results)) => {
                     let total = results.len();
-                    let mut checked = 0;
-                    for (i, digest) in results {
-                        if digest.is_some() {
-                            checked += 1;
-                        }
-                        self.db.games[i].digest = digest;
-                    }
-                    self.rebuild();
+                    let checked = results.iter().filter(|(_, digest)| digest.is_some()).count();
+                    self.index.apply_hashes(&mut self.db, results);
                     self.status = format!(
                         "Checked {checked} of {total} locations. Unavailable files kept separate."
                     );
@@ -514,7 +634,7 @@ impl Library {
                     self.save();
                     self.detect_copies();
                 }
-                Ok(Reply::Played(i, mount, target, replay)) => {
+                Ok(Reply::Played(i, mount, target, replay, ports)) => {
                     self.states
                         .played(self.path.as_deref(), &self.db.games[i], &target, replay);
                     let g = &mut self.db.games[i];
@@ -525,6 +645,13 @@ impl Library {
                         g.title,
                         if mount { "Mounted" } else { "Started" }
                     );
+                    if let Some(event) = ports {
+                        if let Err(e) = self.port_event(&target, event) {
+                            self.status.push_str(&format!(" · {e}"));
+                        }
+                    } else if !mount {
+                        self.playing.remove(&states::device(&target));
+                    }
                     self.save()
                 }
                 Err(e) => {
@@ -553,6 +680,12 @@ impl Library {
         }
     }
     fn cover(&mut self, ui: &mut Ui, i: usize, r: Rect, preview: bool) {
+        self.paint_cover(ui,i,r,preview);
+        if !preview && r.width() >= 72. && ui.is_rect_visible(r) {
+            self.freezer.badge(ui, r, &self.db.games[i].files[0],i);
+        }
+    }
+    fn paint_cover(&mut self, ui: &mut Ui, i: usize, r: Rect, preview: bool) {
         if !ui.is_rect_visible(r) {
             return;
         }
@@ -673,6 +806,62 @@ impl Library {
             self.rebuild();
         }
         self.poll(ui.ctx());
+        self.freezer.previous_saves=self.db.freeze_options.previous_saves;
+        self.freezer.poll(ui.ctx(), &self.db.games,self.path.as_deref(),&self.index.titles);
+        let bar = egui::Panel::bottom("game-library-status")
+            .exact_size(30.)
+            .resizable(false)
+            .show_separator_line(true)
+            .frame(egui::Frame::NONE.fill(CARD()).inner_margin(egui::Margin {
+                right: 20,
+                ..egui::Margin::symmetric(10, 0)
+            }))
+            .show(ui, |ui| self.status_bar(ui, targets.is_empty()));
+        let action = if ui.ctx().embed_viewports() {
+            self.contents(ui, targets, folder)
+        } else {
+            window_resize_grip(ui, bar.response.rect.right_bottom());
+            egui::CentralPanel::default()
+                .show(ui, |ui| self.contents(ui, targets, folder))
+                .inner
+        };
+        action.or(bar.inner)
+    }
+
+    fn status_bar(&self, ui: &mut Ui, disconnected: bool) -> Option<Command> {
+        let mut cmd = None;
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
+            if disconnected {
+                if ui.link("Disconnected · Connect Ultimate…")
+                    .on_hover_text("Connect to play or load saved games.").clicked()
+                {
+                    cmd = Some(Command::Connect);
+                }
+                ui.separator();
+            }
+            ui.small(format!(
+                "{} games · {} files · {} music titles · {} copies",
+                self.index.counts[0], self.index.files, self.index.counts[MUSIC], self.index.duplicates
+            ));
+            if self.job.is_some() || self.hashing.is_some() || !self.status.is_empty() {
+                ui.separator();
+                if self.job.is_some() || self.hashing.is_some() {
+                    ui.add(egui::Spinner::new().size(14.));
+                }
+                let message = match (self.hashing.is_some(), self.status.is_empty()) {
+                    (true, true) => "Checking copies…".to_owned(),
+                    (true, false) => format!("Checking copies… · {}", self.status),
+                    _ => self.status.clone(),
+                };
+                ui.add(egui::Label::new(RichText::new(&message).small()).truncate())
+                    .on_hover_text(message);
+            }
+        });
+        cmd
+    }
+
+    fn contents(&mut self, ui: &mut Ui, targets: &[UltimateTarget], folder: &Path) -> Option<Command> {
         if !self.error.is_empty() {
             ui.colored_label(RED, &self.error);
             return None;
@@ -681,118 +870,174 @@ impl Library {
         let mut dirty = false;
         self.states.refresh_cart(ui.ctx(), self.db.action_replay.as_deref());
         self.target = self.target.min(targets.len().saturating_sub(1));
-        ui.horizontal_wrapped(|ui| {
-            ui.heading("Game Library");
-            ui.separator();
-            dirty |= ui
-                .selectable_value(&mut self.db.inspector, false, "Cover shelf")
-                .changed();
-            dirty |= ui
-                .selectable_value(&mut self.db.inspector, true, "Library inspector")
-                .changed();
-            ui.separator();
-            if self
-                .metadata
-                .toolbar(ui, &mut self.db, &self.index)
-            {
-                self.covers.retain(|_, img| img.is_some());
+        if self.metadata.poll(ui.ctx(), &mut self.db, &self.index) {
+            self.covers.retain(|_, img| img.is_some());
+        }
+        let previous_view = self.db.inspector;
+        let toolbar_size = vec2(ui.available_width(), 36.);
+        ui.allocate_ui_with_layout(toolbar_size, Layout::left_to_right(Align::Center), |ui| {
+            let heading_threshold = if targets.is_empty() { 930. } else { 1110. };
+            if ui.available_width() >= heading_threshold {
+                ui.heading("Game Library");
+                ui.separator();
             }
-            if ui.button("Library settings").clicked() {
-                self.settings_open = true;
-            }
-            if targets.is_empty() {
-                if ui.button("Connect Ultimate…").clicked() {
-                    cmd = Some(Command::Connect)
+            if self.filter!=CONTINUE{ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                for inspector in [false, true] {
+                    let selected = self.db.inspector == inspector;
+                    if view_button(ui, inspector, selected).clicked() && !selected {
+                        self.db.inspector = inspector;
+                    }
                 }
-            } else {
-                ui.colored_label(TEAL, "●");
-                egui::ComboBox::from_id_salt("device")
-                    .selected_text(&targets[self.target].name)
-                    .show_ui(ui, |ui| {
-                        for (i, t) in targets.iter().enumerate() {
-                            ui.selectable_value(&mut self.target, i, ultimate::target_label(t));
-                        }
-                    });
-            }
-        });
-        let target = targets.get(self.target);
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search games…")
-                    .desired_width(172.),
-            );
-            ui.menu_button("Format priority", |ui| {
-                ui.label("First choice for games without a preferred version");
-                for (i, item) in PRIORITIES.iter().enumerate() {
-                    if ui
-                        .selectable_value(&mut self.db.priority, i, *item)
-                        .changed()
-                    {
-                        dirty = true;
-                        self.reselect = true;
+            });}
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.;
+                let saved = if toolbar_size.x < 865. {
+                    icon_btn(ui,Glyph::Archive,TEXT_SOFT(),"Saved Games")
+                } else {
+                    ui.button("Saved Games").on_hover_text("Browse Monkey Freeze, native and Action Replay saves")
+                };
+                if saved.clicked(){
+                    self.freezer.all();
+                }
+                toolbar_menu(ui, "Manage", Glyph::Gear, |ui| {
+                    ui.set_min_width(170.);
+                    self.metadata.artwork_button(ui);
+                    if ui.button("Library settings…").clicked() {
+                        self.settings_open = true;
                         ui.close();
                     }
-                }
-            });
-            self.metadata.genre_filter(ui);
-            let sorts = ["Title", "Last played", "Most played"];
-            egui::ComboBox::from_id_salt("order")
-                .selected_text(sorts[self.sort])
-                .show_ui(ui, |ui| {
-                    for (i, s) in sorts.iter().enumerate() {
-                        ui.selectable_value(&mut self.sort, i, *s);
+                    if targets.is_empty() {
+                        ui.separator();
+                        if ui.button("Connect Ultimate…").clicked() {
+                            cmd = Some(Command::Connect);
+                            ui.close();
+                        }
                     }
                 });
-            ui.add_enabled_ui(self.job.is_none(), |ui| {
-                if ui.button("Add folder…").clicked() {
-                    let start = if is_remote(folder) {
-                        Path::new("")
-                    } else {
-                        folder
-                    };
-                    match pick::explorer_folder(0, start, "Choose a game folder", || true) {
-                        Ok(Some(p)) => self.scan(p),
-                        Err(e) => self.status = e,
-                        _ => {}
+                ui.add_enabled_ui(self.job.is_none(), |ui| {
+                    toolbar_menu(ui, "Add games", Glyph::Plus, |ui| {
+                        ui.set_min_width(170.);
+                        if ui.button("Add folder…").clicked() {
+                            ui.close();
+                            let start = if is_remote(folder) {
+                                Path::new("")
+                            } else {
+                                folder
+                            };
+                            match pick::explorer_folder(0, start, "Choose a game folder", || true) {
+                                Ok(Some(p)) => self.scan(p),
+                                Err(e) => self.status = e,
+                                _ => {}
+                            }
+                        }
+                        if let Some(t) = targets.get(self.target) {
+                            let location = url::split(folder)
+                                .filter(|(site, p)| {
+                                    site == &t.site && (p == "/SD" || p.starts_with("/SD/"))
+                                })
+                                .map(|(_, p)| p)
+                                .unwrap_or("/SD".into());
+                            if ui
+                                .button("Scan SD folder")
+                                .on_hover_text(format!("Scan {location} and subfolders"))
+                                .clicked()
+                            {
+                                ui.close();
+                                self.scan(t.site.path(&location))
+                            }
+                        }
+                        if ui.button("Assembly64…").clicked() {
+                            ui.close();
+                            cmd = Some(Command::Assembly)
+                        }
+                    });
+                });
+                ui.spacing_mut().item_spacing.x = 6.;
+                ui.add_space(4.);
+                if let Some(device) = targets.get(self.target) {
+                    let compact = toolbar_size.x < 840.;
+                    let name = elide_with_suffix(ui.painter(), &device.name, &regular(14.),
+                        if compact { 43. } else { 92. }, "…");
+                    egui::ComboBox::from_id_salt("device")
+                        .width(if compact { 88. } else { 140. })
+                        .selected_text(name)
+                        .show_ui(ui, |ui| {
+                            for (i, t) in targets.iter().enumerate() {
+                                ui.selectable_value(&mut self.target, i, ultimate::target_label(t));
+                            }
+                        }).response.on_hover_text(&device.name);
+                    if !compact {
+                        ui.colored_label(TEAL, "●").on_hover_text("Connected Ultimate");
                     }
                 }
-                if let Some(t) = target {
-                    let location = url::split(folder)
-                        .filter(|(site, p)| {
-                            site == &t.site && (p == "/SD" || p.starts_with("/SD/"))
-                        })
-                        .map(|(_, p)| p)
-                        .unwrap_or("/SD".into());
-                    if ui
-                        .button("Scan SD folder")
-                        .on_hover_text(format!("Scan {location} and subfolders"))
-                        .clicked()
-                    {
-                        self.scan(t.site.path(&location))
-                    }
-                }
-                if ui.button("Assembly64…").clicked() {
-                    cmd = Some(Command::Assembly)
+                let (sorts,order)=if self.filter==CONTINUE{
+                    (["Newest save","Oldest save","Title"],&mut self.continue_sort)
+                }else{(["Title", "Last played", "Most played"],&mut self.sort)};
+                egui::ComboBox::from_id_salt("order")
+                    .width(132.)
+                    .selected_text(sorts[*order])
+                    .show_ui(ui, |ui| {
+                        for (i, s) in sorts.iter().enumerate() {
+                            ui.selectable_value(order, i, *s);
+                        }
+                    }).response.on_hover_text("Sort games");
+                self.metadata.genre_filter(ui);
+                let mut clear = false;
+                let has_query = !self.query.is_empty();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    jb_field(ui, Id::unique("game-search"), &mut self.query, "Search games…",
+                        Glyph::Search, regular(13.), &[], |ui| {
+                            if has_query {
+                                clear = icon_btn(ui, Glyph::Close, TEXT_SOFT(), "Clear search").clicked();
+                            }
+                        });
+                });
+                if clear {
+                    self.query.clear();
                 }
             });
         });
+        let target = targets.get(self.target);
+        let ready = target.filter(|_|self.job.is_none() && !self.states.busy());
+
         ui.separator();
         if let Some(stop) = &self.stop {
             if ui.button("Cancel scan").clicked() {
                 stop.store(true, Ordering::Relaxed)
             }
         }
-        let rail = !self.db.inspector
-            && !self.db.games.is_empty()
+        let rail = (self.filter==CONTINUE || !self.db.inspector)
+            && (self.filter==CONTINUE || !self.db.games.is_empty())
             && ui.available_width() >= 840.
             && ui.available_height() >= 500.;
         if !rail {
-            ui.horizontal_wrapped(|ui| self.filters(ui, false));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().button_padding.x=5.;
+                ui.spacing_mut().item_spacing.x=3.;
+                self.filters(ui, false)
+            });
             ui.separator();
         }
         let query = self.query.trim().to_lowercase();
-        let mut ids: Vec<_> = self
+        let mut ids=Vec::new();
+        if self.filter==CONTINUE {
+            let height=ui.available_height().max(100.);
+            ui.horizontal_top(|ui|{
+                if rail{
+                    inset_panel(ui,188.,height,|ui|{
+                        egui::ScrollArea::vertical().id_salt("shelf-filters").auto_shrink([false,false]).show(ui,|ui|self.filters(ui,true));
+                    });
+                }
+                if self.filter==CONTINUE{
+                    shelf::thumbnail_panel(ui,ui.available_width(),height,false,|ui|{
+                        self.freezer.grid(ui,ready,&mut self.states,&mut cmd,&self.index,&self.metadata,&query,self.continue_sort,self.frozen,
+                            !self.settings_open && !self.viewer.active() && !egui::Popup::is_any_open(ui.ctx()));
+                    });
+                }
+            });
+        }else{
+        ids = self
             .index
             .titles
             .iter()
@@ -804,8 +1049,8 @@ impl Library {
                             .details(&t.key)
                             .is_some_and(|d| d.genre == self.metadata.genre))
             })
-            .filter_map(|t| t.pick(&self.db, self.filter))
-            .collect();
+            .filter_map(|t| if self.filter==SAVED {t.members.iter().copied().find(|&j|self.freezer.has_saves(j))}else{t.pick(&self.db,self.filter)})
+            .collect::<Vec<_>>();
         ids.sort_by(|&a, &b| {
             let x = self.index.title(a);
             let y = self.index.title(b);
@@ -818,6 +1063,7 @@ impl Library {
         });
         if !ids.is_empty()
             && (std::mem::take(&mut self.reselect)
+                || (self.filter==SAVED && !self.freezer.has_saves(self.selected))
                 || self.selected >= self.db.games.len()
                 || !ids
                     .iter()
@@ -829,17 +1075,9 @@ impl Library {
         }
         let detail = self.db.inspector;
         let w = ui.available_width();
-        let h = (ui.available_height()
-            - if detail {
-                34.
-            } else if w < 1220.
-                || (w < 1352. && !ids.is_empty() && self.index.title(self.selected).art.is_some())
-            {
-                238.
-            } else {
-                203.
-            })
-        .max(100.);
+        let h = (ui.available_height() - if detail { 4. } else {
+            shelf::reserve(w, ui.ctx().content_rect().height(), !ids.is_empty() && !self.db.games[self.selected].music())
+        }).max(100.);
         if ids.is_empty() {
             if rail {
                 ui.horizontal_wrapped(|ui| self.filters(ui, false));
@@ -847,31 +1085,29 @@ impl Library {
             ui.add_space(26.);
             ui.vertical_centered(|ui|{
  if self.db.games.is_empty(){ui.heading("Add your first game");ui.label("Choose a local folder, scan an Ultimate SD folder or add a file from Assembly64.");ui.small("Place a matching JPG or PNG next to a game, or choose cover art after scanning.");}
- else{ui.label("No matching games");}
+ else if self.filter == SAVED && self.freezer.checking_saves() {
+     ui.spinner();
+     ui.weak("Checking saved games…");
+ } else {ui.label("No matching games");}
  });
         } else {
             ui.horizontal_top(|ui| {
                 if rail {
-                    ui.allocate_ui_with_layout(vec2(166., h), Layout::top_down(Align::Min), |ui| {
-                        ui.set_width(166.);
-                        egui::Frame::new()
-                            .fill(NAV_BG())
-                            .inner_margin(6)
-                            .corner_radius(6.)
-                            .show(ui, |ui| {
-                                ui.set_min_height(h - 12.);
-                                self.filters(ui, true)
-                            });
+                    inset_panel(ui, 188., h, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("shelf-filters")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| self.filters(ui, true));
                     });
                 }
-                let panel_width = (w * 0.35).clamp(394., 520.);
+                let panel_width = (w * 0.35).clamp(424., 520.);
                 let width = if detail {
                     w - panel_width - ui.spacing().item_spacing.x
                 } else {
                     ui.available_width()
                 };
-                ui.allocate_ui_with_layout(vec2(width, h), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(width);
+                shelf::thumbnail_panel(ui, width, h, detail, |ui| {
+                    let width = ui.available_width();
                     let columns = if detail {
                         1
                     } else {
@@ -893,7 +1129,7 @@ impl Library {
                     let rh = if detail { 44. } else { cell * 1.08 + 52. };
                     egui::ScrollArea::vertical()
                         .id_salt(("games", detail, self.filter, &self.query, self.sort))
-                        .max_height(if detail { h - 32. } else { h })
+                        .max_height(ui.available_height())
                         .auto_shrink([false, false])
                         .show_rows(ui, rh, ids.len().div_ceil(columns), |ui, range| {
                             for row in range {
@@ -1050,7 +1286,7 @@ impl Library {
                 ui.add_space(3.);
                 egui::ScrollArea::vertical()
                     .id_salt("shelf-actions")
-                    .max_height((ui.available_height() - 30.).max(70.))
+                    .max_height(ui.available_height().max(70.))
                     .show(ui, |ui| {
                         egui::Frame::new()
                             .fill(NAV_BG())
@@ -1064,32 +1300,41 @@ impl Library {
                     });
             }
         }
-        if dirty {
-            self.save()
         }
-        ui.horizontal(|ui| {
-            if self.job.is_some() {
-                ui.spinner();
+        // View and filter preferences do not alter title membership. Rebuilding
+        // here would discard the preview links, including pending cache results.
+        let view_changed = previous_view != self.db.inspector || self.db.category != self.filter;
+        self.db.category = self.filter;
+        if dirty {
+            self.save();
+        } else if view_changed && let Some(path) = &self.path && let Err(e) = self.db.save(path) {
+            self.status = format!("Could not remember library view · {e}");
+        }
+        let legacy=target.filter(|_|!self.frozen && self.job.is_none()).map(|t|(t,self.freeze_status(t)));
+        if let Some(save) = self.freezer.show(ui, ready, &mut self.states,&self.db.games,self.selected,self.db.developer_tools,legacy,self.frozen).or_else(||cmd.take()) {
+            if let Command::Cover(owner, image) = save {
+                match self.use_saved_cover(owner, image) {
+                    Ok(()) => {
+                        self.status = format!("Updated cover · {}", self.index.titles[owner].name);
+                        self.freezer.cover_notice = Some(self.status.clone());
+                    }
+                    Err(e) => {
+                        self.status = e.clone();
+                        self.freezer.error = e;
+                    }
+                }
+            } else {
+                cmd = Some(save);
             }
-            ui.small(format!(
-                "{} games · {} files · {} music titles · {} copies",
-                self.index.counts[0],
-                self.index.files,
-                self.index.counts[MUSIC],
-                self.index.duplicates
-            ));
-            if self.hashing.is_some() {
-                ui.small("Checking copies…");
-            }
-            ui.add(egui::Label::new(&self.status).truncate())
-                .on_hover_text(&self.status);
-        });
+        }
         self.edit_metadata(ui);
         self.providers_ui(ui);
-        self.settings_panel(ui);
+        if let Some(tool) = self.settings_panel(ui, ready.filter(|_| !self.frozen)) {
+            cmd = Some(tool);
+        }
         self.artwork_viewer(ui, &ids);
         self.states
-            .dialogs(ui, target.filter(|_| self.job.is_none()));
+            .dialogs(ui, target.filter(|_| self.job.is_none() && !self.frozen));
         if self.states.cart_changed {
             self.states.cart_changed = false;
             self.db.action_replay.clone_from(&self.states.cart);
@@ -1108,6 +1353,7 @@ impl Library {
             self.states.launching = true;
             self.states.message = "Starting Action Replay…".into();
             self.states.active = None;
+            let ports = self.port_preference(i);
             self.status = format!("Starting {} with Action Replay", game.title);
             self.job = Some(std::thread::spawn(move || {
                 let bytes = if let Some((release, file)) = &game.release {
@@ -1119,18 +1365,23 @@ impl Library {
                 };
                 t.client
                     .launch_action_replay(&t.site, read(&cart, 32896)?, &bytes)?;
-                Ok(Reply::Played(i, false, t, true))
+                let event = ports.apply(&t);
+                Ok(Reply::Played(i, false, t, true, Some(event)))
             }));
         }
         cmd
     }
     fn filters(&mut self, ui: &mut Ui, rail: bool) {
-        for (i, name) in FILTERS.iter().enumerate() {
+        for i in [0,1,2,CONTINUE,SAVED,3,4,5,6] {
+            let name=match i{CONTINUE=>&"Continue playing",SAVED=>&"Saved games",_=>&FILTERS[i]};
             if rail && (i == 0 || i == 3) {
                 ui.add_space(9.);
                 ui.small(if i == 0 { "LIBRARY" } else { "SOURCES" });
             }
-            let count = self.index.counts[i];
+            let count=match i{CONTINUE=>self.freezer.continue_count(self.frozen),SAVED=>self.freezer.saved_count(),_=>self.index.counts[i]};
+            let count = if matches!(i, CONTINUE | SAVED) && self.freezer.checking_saves() {
+                "…".to_string()
+            } else { count.to_string() };
             let clicked = if rail {
                 let (r, resp) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
@@ -1166,105 +1417,54 @@ impl Library {
                 );
                 resp.clicked()
             } else {
-                ui.selectable_value(&mut self.filter, i, format!("{name}  {count}"))
+                ui.selectable_value(&mut self.filter, i, RichText::new(format!("{name}  {count}")).small())
                     .clicked()
             };
             if clicked {
                 self.reselect = true;
                 self.tab = 0;
                 self.filter = i;
-                if i == 2 {
-                    self.sort = 1;
-                }
+                match i {2=>self.sort=1,SAVED=>self.sort=0,CONTINUE=>self.continue_sort=0,_=>{}}
+                ui.ctx().request_repaint();
             }
         }
     }
-    fn shelf_options(&mut self, ui: &mut Ui, dirty: &mut bool) {
-        let local = self.index.title(self.selected).art.is_some();
-        let reserve = if local { 736. } else { 604. };
-        let wide = ui.available_width() >= reserve + 576.;
-        let actions = |lib: &mut Self, ui: &mut Ui, dirty: &mut bool| {
-            lib.cover_button(ui, dirty);
-            lib.metadata_line(ui);
-        };
-        if wide {
-            ui.horizontal_top(|ui| {
-                let width = ui.available_width() - reserve;
-                ui.allocate_ui_with_layout(vec2(width, 28.), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(width);
-                    self.version_picker(ui, dirty);
-                });
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 28.),
-                    Layout::right_to_left(Align::Center),
-                    |ui| actions(self, ui, dirty),
-                );
-            });
-        } else {
-            self.version_picker(ui, dirty);
-            ui.horizontal(|ui| {
-                if local {
-                    ui.spacing_mut().button_padding.x = 8.;
-                } else {
-                    ui.small("Artwork");
-                    ui.separator();
-                }
-                actions(self, ui, dirty);
-            });
-        }
-    }
-    fn controls(
-        &mut self,
-        ui: &mut Ui,
-        target: Option<&UltimateTarget>,
-        dirty: &mut bool,
-        cmd: &mut Option<Command>,
-    ) {
-        self.game_header(ui, target, dirty);
-        self.shelf_options(ui, dirty);
-        self.profile_controls(ui, target, dirty, cmd);
-    }
-
-    fn game_header(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>, dirty: &mut bool) {
+    fn game_header(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>, dirty: &mut bool, cmd: &mut Option<Command>) {
         let shelf = !self.db.inspector;
         let i = self.selected;
         let t = self.index.title(i);
         let mut fav = t.fav;
         let g = &self.db.games[i];
         self.disk = self.disk.min(g.files.len() - 1);
+        let current=&g.files[self.disk];
+        let mode = if g.release.is_none() && !g.music() {
+            self.freezer.mode(current,if self.db.freeze_options.remember {&self.db.freeze_overrides} else {&self.session_modes})
+        } else {
+            None
+        };
         let mut favourite = |ui: &mut Ui| {
             let star = ui.allocate_response(vec2(22., 24.), Sense::click());
+            star.widget_info(||egui::WidgetInfo::selected(egui::Role::Button, true, fav, "Favourite"));
             icons::glyph(
                 ui.painter(),
                 star.rect.shrink(3.),
                 Glyph::Star,
                 if fav { ORANGE } else { TEXT_SOFT() },
             );
-            if star.on_hover_text("Toggle favourite").clicked()
-                || ui.selectable_label(fav, "Favourite").clicked()
-            {
+            if star.on_hover_text("Toggle favourite").clicked() {
                 fav = !fav;
             }
         };
-        let current_disk = self.disk;
+        let mut switch = None;
+        let mut freeze_changed = false;
+        let ready = target.filter(|_| self.job.is_none() && !self.states.busy());
         self.states
             .select(self.path.as_deref().and_then(|p| states::folder(p, g)));
         self.states.prg = ext(&g.files[0]) == "PRG" && g.files.len() == 1;
         self.states.detect_manual(ui.ctx(), target, g, self.job.is_none());
         self.states.check_selection(ui.ctx(), g);
-        let replay_button = self.states.can_launch();
-        let replay_width = if replay_button { 198. } else { 0. };
-        let save_width = replay_width + if self.states.available() {
-            if self.states.has_resume() { 248. } else { 142. }
-        } else {
-            0.
-        };
+        let mut port_change = None;
         let mut launch_buttons = |ui: &mut Ui| {
-            if shelf {
-                self.states
-                    .header(ui, target.filter(|_| self.job.is_none()), shelf);
-            }
-
             let disk_picker = |ui: &mut Ui, disk: &mut usize| {
                 if g.files.len() > 1 {
                     egui::ComboBox::from_id_salt("disk")
@@ -1287,9 +1487,11 @@ impl Library {
             let mount = matches!(MediaAction::for_path(path), Some(MediaAction::Mount { .. }));
             let available =
                 target.filter(|t| url::split(path).is_none_or(|(site, _)| site == t.site));
-            if shelf && replay_button {
-                self.states.play_replay(ui, available.filter(|_| self.job.is_none()));
-            }
+            let mut freeze_toggle = |ui: &mut Ui, browser: &freezer::Browser, dirty: &mut bool| {
+                if !g.music() {
+                    *dirty |= browser.launch_checkbox(ui, path, mode, if self.db.freeze_options.remember {&mut self.db.freeze_overrides} else {&mut self.session_modes}).changed();
+                }
+            };
             for run in [true, false] {
                 if !run && !d64 {
                     continue;
@@ -1304,6 +1506,9 @@ impl Library {
                 } else {
                     "Play"
                 };
+                let key = &self.index.title(i).key;
+                let mut mode_saved = self.db.joystick_ports.get(key).copied();
+                let show_ports = run && !just_mount && !g.music();
                 let mut button = egui::Button::new(caption);
                 if run {
                     button = egui::Button::new(
@@ -1314,101 +1519,117 @@ impl Library {
                     .fill(BLUE());
                 }
                 let button_width = if shelf {
-                    if run { 122. } else { 100. }
+                    if run { 99. } else { 100. }
+                } else if !g.music() && !mount {
+                    66.
                 } else {
-                    let room = ui.available_width() - replay_width
-                        - if self.states.has_resume() { 100. } else { 0. }
+                    let room = ui.available_width()
                         - if g.files.len() > 1 { 114. } else { 0. };
-                    if d64 { (room - 6.) / 2. } else { room.max(58.) }
+                    if d64 { ((room - 122.) / 2.).max(90.) } else { room.max(58.) }
                 };
                 button = button.min_size(vec2(button_width, 38.));
+                let indexing = g.release.is_none() && self.freezer.indexing(path);
                 let play = ui
                     .add_enabled(
-                        available.is_some() && self.job.is_none() && !self.states.busy(),
+                        !indexing && !self.frozen && available.is_some() && self.job.is_none() && !self.states.busy(),
                         button,
                     )
-                    .on_disabled_hover_text("Connect the matching Ultimate first.")
+                    .on_disabled_hover_text(if self.frozen {"Resume the paused game first."} else if indexing {"Checking this PRG version…"} else {"Connect the matching Ultimate first."})
                     .on_hover_text(
                         "Play uses current settings. Review linked profiles separately.",
                     );
+                if shelf && run && !g.music() {
+                    self.freezer.continue_button(ui, i, ready, &mut self.states, cmd, self.frozen);
+                }
+                if show_ports && joystick::selector(ui, &mut mode_saved) {
+                    port_change = Some((key.clone(), mode_saved));
+                }
+                let developer = self.db.developer_tools;
+                let prg = ext(path) == "PRG";
+                if run && !just_mount && !g.music() && play.enabled()
+                    && let Some(t) = available {
+                    let label = mode_saved.map_or("Learn on launch", joystick::Mode::name);
+                    play.clone().on_hover_text(format!("Joystick ports · {label}. Right-click to change."));
+                    play.context_menu(|ui| {
+                        ui.menu_button(format!("Joystick ports · {label}"), |ui| {
+                            if joystick::choices(ui, &mut mode_saved) {
+                                port_change = Some((key.clone(), mode_saved));
+                            }
+                        });
+                        if prg && ui.button("Saved Games…").clicked() {
+                            self.freezer.version(i);
+                            ui.close();
+                        }
+                        if developer {
+                            ui.weak("Starts 6510 tracking before launch. Debug traffic may be multicast. Use a trusted network.");
+                            if ui.button("Play with hardware tracking").clicked() {
+                                *cmd = Some(Command::TrackedPlay(t.clone(), i, self.disk));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
                 if play.clicked()
                     && let Some(t) = available
                 {
+                    if mode == Some(freezer::Mode::Always) && path == current {
+                        *cmd=Some(Command::Tool(t.clone(),FreezeTool::Game(Some(path.clone()))));
+                        continue;
+                    }
                     let t = t.clone();
                     let game = g.clone();
                     let disk = self.disk;
+                    let ports = (!just_mount && !game.music()).then(|| joystick::Preference {key:key.clone(),mode:mode_saved});
                     self.status = format!("Opening {}", g.title);
                     self.job = Some(std::thread::spawn(move || {
-                        launch(&game, disk, &t, run).map(|_| Reply::Played(i, just_mount, t, false))
+                        launch(&game, disk, &t, run)?;
+                        let event = ports.map(|p| p.apply(&t));
+                        Ok(Reply::Played(i, just_mount, t, false, event))
                     }));
                 }
             }
-            if !shelf && replay_button {
-                self.states.play_replay(ui, available.filter(|_| self.job.is_none()));
-            }
-            disk_picker(ui, &mut self.disk);
-            if !shelf {
-                self.states
-                    .header(ui, target.filter(|_| self.job.is_none()), shelf);
-            }
+            if !shelf {freeze_toggle(ui,&self.freezer,&mut freeze_changed);}
+            disk_picker(ui,&mut self.disk);
         };
         if shelf {
-            let disk_space = if g.files.len() > 1 { 122. } else { 0. };
-            let buttons = if ext(&g.files[0]) == "D64" {
-                260.
-            } else {
-                170.
-            };
-            let remaining = ui.available_width() - buttons - disk_space - save_width;
-            let stack = replay_button && remaining < 225.;
-            let info_width = if stack { ui.available_width() } else { remaining.max(180.) };
+            ui.horizontal(|ui| {
+                let room = (ui.available_width() - 34.).max(70.);
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(RichText::new(&t.name).size(21.).strong()).truncate())
+                        .on_hover_text(&t.name);
+                });
+                favourite(ui);
+            });
             let mut summary = self.metadata.summary(&t.key);
             if summary.is_empty() {
-                summary = g.files[current_disk]
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
+                summary = format!("{} · {}", g.format(), FILTERS[g.source()]);
+                if t.plays > 0 { summary.push_str(&format!(" · {} plays",t.plays)); }
             }
-            let mut header = |ui: &mut Ui| {
-                ui.allocate_ui_with_layout(
-                    vec2(info_width, 46.),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(info_width);
-                        ui.horizontal(|ui| {
-                            let room = (ui.available_width() - 140.).max(70.);
-                            ui.scope(|ui| {
-                                ui.set_max_width(room);
-                                ui.add(
-                                    egui::Label::new(RichText::new(&t.name).size(19.).strong())
-                                        .truncate(),
-                                )
-                                .on_hover_text(&t.name);
-                            });
-                            favourite(ui);
-                        });
-                        ui.add(
-                            egui::Label::new(RichText::new(&summary).small().color(TEXT_SOFT()))
-                                .truncate(),
-                        )
-                        .on_hover_text(&summary);
-                    },
-                );
-                if !stack {
-                    ui.with_layout(Layout::right_to_left(Align::Center), &mut launch_buttons);
-                }
-            };
-            ui.horizontal(&mut header);
-            if stack {
+            ui.add(egui::Label::new(RichText::new(summary).small().color(TEXT_SOFT())).truncate())
+                .on_hover_text(g.location());
+            ui.add_space(4.);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().button_padding.x = 6.;
+                launch_buttons(ui);
+            });
+            if !g.music() {
+                ui.add_space(3.);
                 ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), &mut launch_buttons);
+                    freeze_changed |= self.freezer.launch_checkbox(ui,current,mode,
+                        if self.db.freeze_options.remember {&mut self.db.freeze_overrides} else {&mut self.session_modes}).changed();
+                    if mode.is_none() && let Some(j) = self.freezer.alternative(&self.db.games, &t.members, i) {
+                        let alt = &self.db.games[j];
+                        if ui.link("Switch to PRG").on_hover_text(format!("Enable Monkey Freeze for this version without launching it.\n{}", alt.location())).clicked() {
+                            switch = Some(j);
+                        }
+                    }
                 });
+                self.freezer.compatibility(ui, current, mode.is_some());
             }
-            ui.separator();
         } else {
             ui.horizontal(|ui| {
-                let room = ui.available_width() - 135.;
+                let room = ui.available_width() - 34.;
                 ui.scope(|ui| {
                     ui.set_max_width(room);
                     ui.add(egui::Label::new(RichText::new(&t.name).strong().size(20.)).truncate())
@@ -1430,16 +1651,36 @@ impl Library {
             ui.add(egui::Label::new(RichText::new(&subtitle).color(TEXT_SOFT())).truncate())
                 .on_hover_text(&subtitle);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.;
-                ui.spacing_mut().button_padding.x = 8.;
+                ui.spacing_mut().item_spacing.x = 4.;
+                ui.spacing_mut().button_padding.x = 6.;
                 launch_buttons(ui);
             });
+        }
+        if !shelf && !g.music(){
+            self.freezer.summary(ui,i,current,self.filter==SAVED,target.filter(|_|self.job.is_none()&&!self.states.busy()),&mut self.states,cmd,self.frozen);
         }
         if fav != t.fav {
             for &j in &t.members {
                 self.db.games[j].favourite = fav;
             }
             *dirty = true;
+        }
+        if let Some(j) = switch {
+            self.selected = j;
+            self.disk = 0;
+            let path = &self.db.games[j].files[0];
+            let overrides = if self.db.freeze_options.remember {&mut self.db.freeze_overrides} else {&mut self.session_modes};
+            freeze_changed |= self.freezer.enable(path, overrides);
+        }
+        if freeze_changed && self.db.freeze_options.remember
+            && let Some(path) = &self.path && let Err(e) = self.db.save(path)
+        {
+            self.status = format!("Could not save Monkey Freeze preference · {e}");
+        }
+        if let Some((key, choice)) = port_change
+            && let Err(error) = self.set_ports(key, choice)
+        {
+            self.status = error;
         }
     }
     fn profile_controls(
@@ -1449,7 +1690,6 @@ impl Library {
         dirty: &mut bool,
         cmd: &mut Option<Command>,
     ) {
-        let shelf = !self.db.inspector;
         let i = self.selected;
         let t = self.index.title(i);
         let mut base = t.base.clone();
@@ -1464,29 +1704,17 @@ impl Library {
                          id: &str,
                          profile: &mut Option<PathBuf>,
                          default: &str| {
-                if shelf {
-                    ui.label(label);
-                    choose_profile(ui, &self.profiles, id, profile, default, None);
-                } else {
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(
-                            vec2(84., 28.),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_width(84.);
-                                ui.label(label);
-                            },
-                        );
-                        choose_profile(
-                            ui,
-                            &self.profiles,
-                            id,
-                            profile,
-                            default,
-                            Some(ui.available_width()),
-                        );
-                    });
-                }
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(84., 28.),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_width(84.);
+                            ui.label(label);
+                        },
+                    );
+                    choose_profile(ui, &self.profiles, id, profile, default, Some(ui.available_width()));
+                });
             };
             field(ui, "Profile", "game-profile", &mut base, "Current settings");
             if t.members.len() > 1 || g.profile.is_some() {
@@ -1521,29 +1749,11 @@ impl Library {
                 self.disk = 0;
             }
         };
-        if shelf {
-            ui.horizontal_top(|ui| {
-                let w = ui.available_width() - 112.;
-                ui.allocate_ui_with_layout(vec2(w, 28.), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(w);
-                    ui.horizontal_wrapped(|ui| {
-                        let profile = selectors(ui);
-                        review(ui, profile);
-                    });
-                });
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), 28.),
-                    Layout::right_to_left(Align::Center),
-                    &mut remove_button,
-                );
-            });
-        } else {
-            let effective = selectors(ui);
-            ui.horizontal(|ui| {
-                review(ui, effective);
-                ui.with_layout(Layout::right_to_left(Align::Center), &mut remove_button);
-            });
-        }
+        let effective = selectors(ui);
+        ui.horizontal(|ui| {
+            review(ui, effective);
+            ui.with_layout(Layout::right_to_left(Align::Center), &mut remove_button);
+        });
         if base != t.base {
             for &j in &t.members {
                 self.db.games[j].base = base.clone();
@@ -1593,7 +1803,17 @@ fn choose_profile(
             .on_hover_text(name);
     });
 }
+pub(super) enum FreezeTool {
+    Game(Option<PathBuf>),
+    Diagnostics,
+    TestCartridges,
+}
 enum Command {
+    Cover(usize, image::RgbImage),
+    Tool(UltimateTarget, FreezeTool),
+    Legacy(UltimateTarget),
+    Cold(UltimateTarget, freezer::SavedGame),
+    TrackedPlay(UltimateTarget,usize,usize),
     Connect,
     Assembly,
     Profile(UltimateTarget, Option<PathBuf>),
@@ -1672,6 +1892,106 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn library_status_stays_at_the_bottom_across_views_and_resizes() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &Default::default());
+        let mut lib = Library::default();
+        lib.db.games = group(vec!["Demo.prg".into()]);
+        lib.rebuild();
+        lib.status = "Checking a long library path ".repeat(20);
+        for (filter, inspector) in [(0, false), (0, true), (CONTINUE, false), (SAVED, false)] {
+            lib.filter = filter;
+            lib.db.inspector = inspector;
+            for size in [vec2(740., 540.), vec2(1450., 1050.)] {
+                let mut out = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                }, |ui| { lib.show(ui, &[], Path::new("")); });
+                out.textures_delta.clear();
+                for prefix in ["Disconnected", "1 games", "Checking a long"] {
+                    assert!(out.shapes.iter().any(|shape| {
+                        let egui::Shape::Text(text) = &shape.shape else { return false };
+                        let rect = Rect::from_min_size(text.pos, text.galley.size());
+                        text.galley.job.text.starts_with(prefix) && rect.top() >= size.y - 31.
+                            && rect.bottom() <= size.y && rect.right() <= size.x
+                            && shape.clip_rect.contains(rect.center())
+                    }), "{prefix} at {size:?}, filter {filter}, inspector {inspector}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn library_view_icons_show_labels_and_switch_views() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &Default::default());
+        let mut lib = Library::default();
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(740., 540.))),
+                events,
+                ..Default::default()
+            }, |ui| { lib.show(ui, &[], Path::new("")); });
+            output.textures_delta.clear();
+            (lib.db.inspector, output.shapes)
+        };
+        frame(vec![]);
+        for (mode, label) in [(true, "Library inspector"), (false, "Cover shelf")] {
+            let pos = ctx.read_response(Id::unique(("library-view", mode))).unwrap().rect.center();
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            assert!((0..60).any(|_| frame(vec![]).1.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.job.text == label)
+            })), "Missing tooltip for {label}");
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            frame(vec![button(true)]);
+            assert_eq!(frame(vec![button(false)]).0, mode);
+            // egui suppresses tooltips for pointer movements within 100 ms of a click.
+            for _ in 0..8 {
+                frame(vec![]);
+            }
+        }
+    }
+
+    #[test]
+    fn library_toolbar_menus_expose_secondary_actions() {
+        for (menu, items) in [
+            ("Add games", &["Add folder…", "Assembly64…"][..]),
+            ("Manage", &["Artwork & data…", "Library settings…", "Connect Ultimate…"][..]),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx, &Default::default());
+            let mut lib = Library::default();
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(740., 540.))),
+                    events,
+                    ..Default::default()
+                }, |ui| { lib.show(ui, &[], Path::new("")); });
+                output.textures_delta.clear();
+                output.shapes.iter().filter_map(|s| {
+                    let egui::Shape::Text(t) = &s.shape else { return None };
+                    Some((t.galley.job.text.clone(), t.pos + t.galley.size() * 0.5))
+                }).collect::<HashMap<_, _>>()
+            };
+            frame(vec![]);
+            let pos = ctx.read_response(Id::unique(("library-menu", menu))).unwrap().rect.center();
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            assert!((0..60).any(|_| frame(vec![]).contains_key(menu)), "Missing tooltip for {menu}");
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![button(false)]);
+            let visible = frame(vec![]);
+            for item in items {
+                assert!(visible.contains_key(*item), "{item} missing from {menu}");
+            }
+        }
+    }
+
+    #[test]
     fn both_views_keep_actions_visible() {
         for inspector in [false, true] {
             for size in [
@@ -1698,6 +2018,8 @@ mod tests {
                     ]));
                 }
                 lib.db.games[0].art = Some("custom.png".into());
+                lib.rebuild();
+                lib.db.joystick_ports.insert(lib.index.title(0).key.clone(), joystick::Mode::Swapped);
                 if inspector && size.x > 800. {
                     lib.profiles.push(("wide.json".into(),"Daily Driver with a very long profile name and a custom game configuration".into()));
                     lib.db.games[0].profile = Some("wide.json".into());
@@ -1733,7 +2055,7 @@ mod tests {
                         }
                     }
                 }
-                if !inspector || size.x > 800. {
+                if inspector && size.x > 800. {
                     for name in ["Soundtrack", "Preferred", "Manage…", "Override"] {
                         assert!(
                             names.contains(name),
@@ -1741,14 +2063,10 @@ mod tests {
                         );
                     }
                 }
+                assert!(names.contains("Swapped"), "Joystick mode missing at {size:?}");
+                assert!((positions["Swapped"].y - positions["Play"].y).abs() < 5.);
                 if !inspector {
-                    for name in [
-                        "Details…",
-                        "Enlarge · F3",
-                        "Match sources…",
-                        "Favourite",
-                        "Profile",
-                    ] {
+                    for name in ["Preferred", "Saved Games", "View all", "•••", "Profile"] {
                         assert!(
                             names.contains(name),
                             "Missing {name} at {size:?}: {names:?}"
@@ -1769,29 +2087,39 @@ mod tests {
                     }
                 }
                 if !inspector {
-                    assert!(positions["Play"].x > size.x - 120.);
-                    assert!(positions["Remove"].x > size.x - 120.);
-                    assert!(
-                        (positions["Manage…"].y - positions["Version"].y).abs() < 4.,
-                        "{size:?} {positions:?}"
-                    );
-                    if size.x > 1220. {
-                        assert!(positions["Choose custom cover…"].x > size.x - 130.);
-                        assert!(
-                            (positions["Manage…"].y - positions["Choose custom cover…"].y).abs()
-                                < 4.
-                        );
+                    let toggle = positions["Launch with Monkey Freeze"];
+                    assert!(toggle.y > positions["Play"].y);
+                    assert!((positions["Profile"].y - positions["Version"].y).abs() < 5., "{size:?} {positions:?}");
+                    assert!(positions["•••"].x > positions["Profile"].x);
+                    assert!(positions["Profile"].y > toggle.y);
+                    assert!(positions["View all"].x > positions["Saved Games"].x);
+                    for hidden in ["Favourite","Override","Remove","Details…","Choose custom cover…","Match sources…"] {
+                        assert!(!names.contains(hidden));
                     }
+                    let gear=ctx.read_response(Id::unique(("library-menu","Game settings"))).unwrap();
+                    assert!(Rect::from_min_size(egui::Pos2::ZERO,size).contains_rect(gear.rect));
+                }
+                for mode in [false, true] {
+                    let button = ctx.read_response(Id::unique(("library-view", mode))).unwrap();
+                    assert!(Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(button.rect));
+                }
+                for menu in ["Add games", "Manage"] {
+                    let button = ctx.read_response(Id::unique(("library-menu", menu))).unwrap();
+                    assert!(Rect::from_min_size(egui::Pos2::ZERO, size).contains_rect(button.rect));
+                }
+                for hidden in ["Add games", "Manage", "Cover shelf", "Library inspector", "Add folder…", "Assembly64…", "Format priority", "Library settings…", "Connect Ultimate…"] {
+                    assert!(!names.contains(hidden), "{hidden} visible with menus closed");
                 }
                 for text in [
                     "Play",
+                    "Launch with Monkey Freeze",
                     "Review…",
                     "Choose custom cover…",
                     "Restore cover",
                     "Remove",
                     "Game 0",
-                    "Library inspector",
                 ] {
+                    if !inspector && !matches!(text,"Play"|"Launch with Monkey Freeze"|"Game 0") {continue;}
                     assert!(
                         names.contains(text),
                         "{text} missing in {size:?} inspector={inspector}: {names:?}"
@@ -1803,12 +2131,18 @@ mod tests {
 }
 impl MonkeyCommanderApp {
     pub(super) fn game_library_ui(&mut self, ctx: &egui::Context) {
+        if self.games.visible || self.games.freezer.root.as_os_str().is_empty() {
+            let root = self.settings.live_capture.folder.clone()
+                .filter(|_| self.settings.live_capture.enabled).unwrap_or_else(config::home)
+                .join("Monkey Freeze").join("Games");
+            self.games.freezer.prepare(root);
+        }
         self.games.states.poll(ctx);
         if let Some((message, error)) = self.games.states.pane_notice.take() {
             self.toast(message, error);
         }
         if !self.games.visible {
-            if self.games.states.launching {
+            if self.games.job.is_some() {
                 self.games.poll(ctx);
             }
             return;
@@ -1817,6 +2151,9 @@ impl MonkeyCommanderApp {
         let folder = self.ap_ref().path.clone();
         let mut cmd = None;
         let mut keep = true;
+        self.games.frozen = self.has_frozen_game();
+        let active = self.linked_game_id().map(str::to_owned);
+        self.games.freezer.active_game(active);
         let lib = &mut self.games;
         if lib.reviewing && self.ultimate_config.is_none() {
             lib.refresh_profiles();
@@ -1827,7 +2164,7 @@ impl MonkeyCommanderApp {
                 .default_size(vec2(980., 720.))
                 .min_size(vec2(720., 520.))
                 .open(&mut keep)
-                .show(ctx, |ui| cmd = lib.show(ui, &targets, &folder));
+                .show_with_grip(ctx, |ui| cmd = lib.show(ui, &targets, &folder));
         } else {
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("game-library"),
@@ -1852,8 +2189,7 @@ impl MonkeyCommanderApp {
                     if std::mem::take(&mut lib.focus) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
-                    egui::CentralPanel::default()
-                        .show(ui, |ui| cmd = lib.show(ui, &targets, &folder));
+                    cmd = lib.show(ui, &targets, &folder);
                 },
             );
         }
@@ -1864,6 +2200,35 @@ impl MonkeyCommanderApp {
             lib.states.dismiss();
         }
         match cmd {
+            Some(Command::Legacy(t)) => self.games.status=self.games.pane_freeze(&t),
+            Some(Command::Tool(t, tool)) => {
+                match self.library_freeze(ctx, &t, tool) {
+                    Ok(()) => self.games.visible = false,
+                    Err(e) => self.games.status = e,
+                }
+            }
+            Some(Command::Cold(t, save)) => {
+                match self.open_saved_game(ctx, &t, save) {
+                    Ok(()) => {self.games.visible=false;self.games.freezer.dismiss();},
+                    Err(e) => { self.games.status=e.clone(); self.games.freezer.error=e; },
+                }
+            }
+            Some(Command::TrackedPlay(t,i,disk)) => {
+                let game=self.games.db.games[i].clone();
+                let ports=self.games.port_preference(i);
+                let ready=match self.track_before_play(ctx,&t) {
+                    Ok(rx)=>rx,
+                    Err(error)=>{self.games.status=error;return;}
+                };
+                self.games.status=format!("Waiting for 6510 tracking before starting {}",game.title);
+                self.games.job=Some(std::thread::spawn(move || {
+                    ready.recv_timeout(std::time::Duration::from_secs(20))
+                        .map_err(|_|"Tracking did not start. Game launch cancelled.".to_string())??;
+                    launch(&game,disk,&t,true)?;
+                    let event=ports.apply(&t);
+                    Ok(Reply::Played(i,false,t,false,Some(event)))
+                }));
+            }
             Some(Command::Profile(t, p)) => {
                 if self.ultimate_config.is_some() {
                     self.games.status =

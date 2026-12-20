@@ -439,7 +439,7 @@ pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<
                         title.push_str(&format!(" ({bus})"));
                     }
                     ui.horizontal(|ui| {
-                        ui.strong(title);
+                        ui.label(RichText::new(title.to_uppercase()).font(semibold(10.5)).color(TEXT_SOFT()));
                         if !disk.enabled {
                             ui.weak(tr!("Отключён", "Disabled"));
                         } else if disk.image_file.is_empty() {

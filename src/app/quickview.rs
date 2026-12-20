@@ -55,7 +55,7 @@ struct PreviewFile {
 
 impl From<&Entry> for PreviewFile {
     fn from(e: &Entry) -> Self {
-        Self { path: e.path.clone(), disk_revision: (e.ext == "d64").then_some((e.size, e.modified)) }
+        Self { path: e.path.clone(), disk_revision: DiskFormat::for_path(&e.path).map(|_| (e.size, e.modified)) }
     }
 }
 
@@ -86,7 +86,7 @@ impl Drop for QuickView {
 
 /// Whether quick view can draw the contents of this file.
 fn previewable(e: &Entry) -> bool {
-    !e.is_dir && !e.is_drive && !e.is_parent && (e.ext == "d64" || is_photo(e) || preview::is_text_extension(&e.ext))
+    !e.is_dir && !e.is_drive && !e.is_parent && (DiskFormat::for_path(&e.path).is_some() || is_photo(e) || preview::is_text_extension(&e.ext))
 }
 
 fn is_photo(e: &Entry) -> bool {
@@ -94,10 +94,10 @@ fn is_photo(e: &Entry) -> bool {
 }
 
 fn load(path: &Path, cancel: &AtomicBool) -> Result {
-    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("d64")) {
+    let Some(format) = DiskFormat::for_path(path) else {
         return preview::load(path, cancel, MAX_SIDE).map_err(|e| e.to_string());
-    }
-    preview::disk::load(DiskFormat::D64, path, cancel)
+    };
+    preview::disk::load(format, path, cancel)
 }
 
 impl QuickView {
@@ -314,7 +314,7 @@ impl QuickView {
                     });
                 });
             }
-            Some(Loaded { shown: Shown::Error(err), .. }) if !stale && e.ext == "d64" => {
+            Some(Loaded { shown: Shown::Error(err), .. }) if !stale && DiskFormat::for_path(&e.path).is_some() => {
                 #[allow(deprecated)]
                 ui.scope_builder(egui::UiBuilder::new().max_rect(body.shrink(10.0)), |ui| {
                     ui.label(RichText::new(tr!("Не удалось прочитать каталог D64", "Could not read the D64 directory")).strong());

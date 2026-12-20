@@ -227,9 +227,9 @@ impl States {
         if active {
             ui.colored_label(TEAL, "Linked to this version");
             ui.small(if self.manual.frozen() {
-                "Choose Save state or FREEZE now. Leave the freezer menu open."
+                "Choose Save state or C64 → Freeze now. Leave the freezer menu open."
             } else {
-                "Choose Save state or FREEZE, then press the physical freezer switch."
+                "Choose Save state or C64 → Freeze, then press the physical freezer switch."
             });
             if self.manual.linked
                 && ui

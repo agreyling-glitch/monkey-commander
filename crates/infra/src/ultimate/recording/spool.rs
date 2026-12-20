@@ -74,8 +74,8 @@ fn stage(rx: mpsc::Receiver<Item>, buffer: Buffer, start: Instant, native: [usiz
         let time = start + Duration::from_nanos(u64::from_le_bytes(header[..8].try_into().unwrap()));
         let n = u32::from_le_bytes(header[9..].try_into().unwrap()) as usize;
         let packet = if header[8] == 0 {
-            let mut data = vec![0; frame_len];
-            reader.read_exact(&mut data)?;
+            let mut data: Arc<[u8]> = std::iter::repeat_n(0, frame_len).collect();
+            reader.read_exact(Arc::get_mut(&mut data).unwrap())?;
             Packet::Video(data, pictures[n])
         } else {
             let mut bytes = [0; 768];
@@ -103,7 +103,7 @@ fn scaled_packets_keep_timestamps_and_changes_in_order() {
         tx.send((
             time,
             Packet::Video(
-                vec![i as u8; 8],
+                vec![i as u8; 8].into(),
                 Picture {
                     brightness: i as i32,
                     ..Default::default()
@@ -134,7 +134,7 @@ fn scaled_packets_keep_timestamps_and_changes_in_order() {
             panic!()
         };
         assert_eq!(t, start + Duration::from_millis(i));
-        assert_eq!(data, vec![i as u8; 8]);
+        assert_eq!(&*data, &[i as u8; 8]);
         assert_eq!(pic.brightness, i as i32);
         let (audio_time, Packet::Audio(mut samples, playback)) = stream.next().unwrap().unwrap() else {
             panic!()

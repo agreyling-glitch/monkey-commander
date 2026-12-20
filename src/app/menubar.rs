@@ -6,34 +6,9 @@ use super::*;
 
 const BAR_H: f32 = 30.0;
 
-/// What the menu bar asked for that is not a plain [`Action`].
-#[derive(Default)]
-struct BarOut {
-    actions: Vec<Action>,
-    sort: Option<SortKey>,
-    toggle_regex: bool,
-    toggle_case: bool,
-}
-
-impl BarOut {
-    /// A menu row that runs `a` and closes the menu.
-    fn item(&mut self, ui: &mut Ui, g: Option<Glyph>, text: &str, key: &str, enabled: bool, a: Action) {
-        self.item_ex(ui, g, text, key, enabled, false, a);
-    }
-
-    fn item_ex(&mut self, ui: &mut Ui, g: Option<Glyph>, text: &str, key: &str, enabled: bool, danger: bool, a: Action) {
-        let key = super::hotkeys::menu_key(&a, key);
-        if menu_item_icon(ui, g, text, &key, enabled, danger).clicked() {
-            self.actions.push(a);
-            ui.close();
-        }
-    }
-
-    /// A menu row with a check mark in the icon column while `on`.
-    fn check(&mut self, ui: &mut Ui, text: &str, key: &str, on: bool, a: Action) {
-        self.item(ui, on.then_some(Glyph::Check), text, key, true, a);
-    }
-}
+mod commands;
+pub(super) use commands::{Finder, context_item, context_item_sized, context_option, group_heading};
+use commands::{Menu, CommandList};
 
 /// One top-level entry of the bar with its drop-down.
 pub(super) fn top_menu(ui: &mut Ui, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
@@ -170,17 +145,38 @@ impl MonkeyCommanderApp {
         }
     }
 
-    pub(super) fn menu_bar(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn menu_bar(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        bar(ui, "menubar", |ui| {
+            for menu in Menu::ALL {
+                top_menu(ui, menu.title(), menu.width(), |ui| {
+                    let list = self.menu_commands(menu);
+                    if let Some(action) = list.show(ui, self.ap_ref().asc) {
+                        chosen = Some(action);
+                    }
+                });
+            }
+        });
+        if let Some(action) = chosen {
+            self.actions.push(action);
+        }
+    }
+
+    fn menu_commands(&self, menu: Menu) -> CommandList {
         #[cfg(windows)]
         let update_enabled = self.update_check.is_none();
         #[cfg(not(windows))]
         let update_enabled = true;
-        let (has_cur, has_targets, marked, is_pc, can_back, can_fwd, can_up, tabs, sort, asc, sizing) = {
+        let (has_cur, has_targets, marked, is_pc, can_back, can_fwd, can_up, tabs, sort, sizing) = {
             let p = self.ap_ref();
             let cur = p.current().is_some_and(|e| !e.is_parent);
             (
                 cur,
-                !p.targets().is_empty(),
+                if p.marked.is_empty() {
+                    p.current().is_some_and(|e| !e.is_parent && !e.is_drive)
+                } else {
+                    p.all.iter().any(|e| p.marked.contains(&e.path))
+                },
                 !p.marked.is_empty(),
                 p.is_pc(),
                 !p.back.is_empty(),
@@ -188,7 +184,6 @@ impl MonkeyCommanderApp {
                 parent_of(&p.path).is_some(),
                 self.sides[self.active].tabs.len(),
                 p.sort,
-                p.asc,
                 !p.folder_sizes.pending.is_empty(),
             )
         };
@@ -201,79 +196,65 @@ impl MonkeyCommanderApp {
         let thumbnails = self.ap_ref().thumbnails;
         let quick_view = self.quick_view.is_some();
         let (regex, case) = (self.settings.regex, self.settings.case_sensitive);
-        let mut out = BarOut::default();
-
-        bar(ui, "menubar", |ui| {
-            top_menu(ui, tr!("Файл", "File"), 300.0, |ui| {
-                out.item(ui, Some(Glyph::Folder), tr!("Открыть", "Open"), "Enter", has_cur, Action::Open);
-                out.item(ui, Some(Glyph::Eye), tr!("Просмотр", "View"), "F3", has_cur, Action::View);
-                out.item(ui, Some(Glyph::Pencil), tr!("Правка во внешнем редакторе", "Edit in external editor"), "F4", has_cur, Action::Edit);
-                out.item(ui, None, tr!("Правка во встроенном редакторе", "Edit in built-in editor"), "Shift+F4", has_cur, Action::EditBuiltin);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::FolderPlus), tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
-                out.item(ui, Some(Glyph::Document), tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
-                out.item(ui, Some(Glyph::Drive), tr!("Создать пустой D64…", "Create blank D64…"), "", self.can_create_blank_d64(), Action::CreateBlankD64);
-                out.item(ui, Some(Glyph::Game), tr!("Создать том Tapecart…", "Create Tapecart volume…"), "", self.can_create_blank_d64(), Action::CreateBlankTapecart);
-                menu_sep(ui);
-                out.item(ui, None, tr!("Переименовать", "Rename"), "F2", has_cur, Action::Rename);
-                out.item(ui, None, tr!("Групповое переименование…", "Multi-rename…"), "Ctrl+M", has_targets, Action::MultiRename);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Copy), tr!("Копировать в другую панель…", "Copy to other pane…"), "F5", has_targets, Action::Copy);
-                out.item(ui, Some(Glyph::ArrowRight), tr!("Переместить в другую панель…", "Move to other pane…"), "F6", has_targets, Action::Move);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Archive), tr!("Создать ZIP-архив…", "Create ZIP archive…"), "Alt+F5", has_targets, Action::Pack(ArchiveFormat::Zip));
-                out.item(ui, Some(Glyph::Image), tr!("Конвертировать изображения…", "Convert images…"), "Ctrl+Shift+E", has_targets, Action::ConvertImages);
-                out.item(ui, Some(Glyph::Unpack), tr!("Распаковать архив…", "Extract archive…"), "Alt+F6", has_targets, Action::Unzip);
-                menu_sep(ui);
-                out.item_ex(ui, Some(Glyph::Trash), tr!("Удалить в корзину", "Move to Recycle Bin"), "F8 / Del", has_targets, true, Action::Delete);
-                out.item_ex(ui, None, tr!("Удалить навсегда", "Delete permanently"), "Shift+Del", has_targets, true, Action::DeletePermanent);
-                menu_sep(ui);
-                out.item(ui, None, tr!("Открыть в Проводнике", "Open in Explorer"), "", !is_pc, Action::OpenInExplorer);
-                if cfg!(windows) {
-                    out.item(ui, Some(Glyph::Info), tr!("Свойства", "Properties"), "Ctrl+Alt+Enter", has_cur || !is_pc, Action::Properties);
-                }
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Close), tr!("Выход", "Exit"), "F10", true, Action::Quit);
-            });
-
-            top_menu(ui, tr!("Правка", "Edit"), 260.0, |ui| {
-                out.item(ui, None, tr!("Отменить", "Undo"), "Ctrl+Z", has_undo, Action::UndoDelete);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Copy), tr!("Копировать", "Copy"), "Ctrl+C", has_targets, Action::ClipboardCopy);
-                out.item(ui, Some(Glyph::Scissors), tr!("Вырезать", "Cut"), "Ctrl+X", has_targets, Action::ClipboardCut);
-                out.item(ui, Some(Glyph::Clipboard), tr!("Вставить", "Paste"), "Ctrl+V", folder_actions, Action::ClipboardPaste);
-                menu_sep(ui);
-                out.item(ui, None, tr!("Отметить", "Mark"), "Space", has_cur, Action::Mark);
-                out.item(ui, None, tr!("Отметить и вниз", "Mark and move down"), "Insert", has_cur, Action::MarkMove);
-                out.item(ui, Some(Glyph::Check), tr!("Выделить всё", "Select all"), "Ctrl+A", true, Action::MarkAll);
-                out.item(ui, Some(Glyph::Minus), tr!("Снять выделение", "Clear selection"), "Esc", marked, Action::ClearMarks);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Check), tr!("Выделить по маске…", "Select by mask…"), "Ctrl+S", true, Action::SelectMask);
-                out.item(ui, Some(Glyph::Minus), tr!("Снять выделение по маске…", "Deselect by mask…"), "Ctrl+Shift+S", true, Action::UnselectMask);
-                out.item(ui, None, tr!("Инвертировать выделение", "Invert selection"), "Ctrl+Shift+I", true, Action::InvertSelection);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Search), tr!("Поиск по имени…", "Search by name…"), "Ctrl+F", true, Action::FocusSearch);
-                if menu_item_icon(ui, case.then_some(Glyph::Check), tr!("Учитывать регистр", "Match case"), "", true, false).clicked() {
-                    out.toggle_case = true;
-                    ui.close();
-                }
-                if menu_item_icon(ui, regex.then_some(Glyph::Check), tr!("Регулярные выражения", "Regular expressions"), "Alt+R", true, false).clicked() {
-                    out.toggle_regex = true;
-                    ui.close();
-                }
-                out.item(ui, Some(Glyph::Search), tr!("Найти файлы…", "Find files…"), "Alt+F7", !browsing_shares, Action::FindFiles);
-            });
-
-            top_menu(ui, tr!("Вид", "View"), 270.0, |ui| {
-                out.check(ui, tr!("Две панели", "Two panes"), "F12", dual, Action::ToggleDual);
-                out.check(ui, tr!("Миниатюры", "Thumbnail View"), "Ctrl+Shift+T", thumbnails, Action::ThumbnailView);
-                out.check(ui, tr!("Быстрый просмотр", "Quick view"), "Ctrl+Q", quick_view, Action::QuickView);
-                out.check(ui, tr!("Скрытые файлы", "Hidden files"), "F11", hidden, Action::ToggleHidden);
-                out.check(ui, tr!("Очередь операций", "Operation queue"), "Ctrl+J", queue_open, Action::ToggleQueue);
-                menu_sep(ui);
-                ui.menu_button(RichText::new(tr!("Сортировка", "Sort")).color(TEXT()), |ui| {
-                    menu_style(ui, 210.0);
-                    for (label, key) in [
+        let mut out = CommandList::new(menu);
+        match menu {
+            Menu::File => {
+                out.group(tr!("Открытие и правка", "Open & edit"));
+                out.item(Glyph::Folder, tr!("Открыть", "Open"), "Enter", has_cur, Action::Open);
+                out.item(Glyph::Eye, tr!("Просмотр", "View"), "F3", has_cur, Action::View);
+                out.item(Glyph::Pencil, tr!("Правка во внешнем редакторе", "Edit in external editor"), "F4", has_cur, Action::Edit);
+                out.item(Glyph::Document, tr!("Правка во встроенном редакторе", "Edit in built-in editor"), "Shift+F4", has_cur, Action::EditBuiltin);
+                out.group(tr!("Создание", "Create"));
+                out.item(Glyph::FolderPlus, tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
+                out.item(Glyph::Document, tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
+                out.item(Glyph::Drive, tr!("Создать пустой D64…", "Create blank D64…"), "", self.can_create_blank_d64(), Action::CreateBlankD64);
+                out.item(Glyph::Game, tr!("Создать том Tapecart…", "Create Tapecart volume…"), "", self.can_create_blank_d64(), Action::CreateBlankTapecart);
+                out.group(tr!("Организация", "Organize"));
+                out.item(Glyph::Pencil, tr!("Переименовать", "Rename"), "F2", has_cur, Action::Rename);
+                out.item(Glyph::Columns, tr!("Групповое переименование…", "Multi-rename…"), "Ctrl+M", has_targets, Action::MultiRename);
+                out.item(Glyph::Copy, tr!("Копировать в другую панель…", "Copy to other pane…"), "F5", has_targets, Action::Copy);
+                out.item(Glyph::ArrowRight, tr!("Переместить в другую панель…", "Move to other pane…"), "F6", has_targets, Action::Move);
+                out.group(tr!("Архивы и изображения", "Archives & images"));
+                out.item(Glyph::Archive, tr!("Создать ZIP-архив…", "Create ZIP archive…"), "Alt+F5", has_targets, Action::Pack(ArchiveFormat::Zip));
+                out.item(Glyph::Unpack, tr!("Распаковать архив…", "Extract archive…"), "Alt+F6", has_targets, Action::Unzip);
+                out.item(Glyph::Image, tr!("Конвертировать изображения…", "Convert images…"), "Ctrl+Shift+E", has_targets, Action::ConvertImages);
+                out.group(tr!("Удаление", "Remove"));
+                out.item(Glyph::Trash, tr!("Удалить в корзину", "Move to Recycle Bin"), "F8 / Del", has_targets, Action::Delete);
+                out.item(Glyph::Trash, tr!("Удалить навсегда", "Delete permanently"), "Shift+Del", has_targets, Action::DeletePermanent);
+                out.group(tr!("Дополнительно", "More"));
+                if cfg!(windows) { out.item(Glyph::Folder, tr!("Открыть в Проводнике", "Open in Explorer"), "", !is_pc, Action::OpenInExplorer); }
+                out.item(Glyph::Info, tr!("Свойства", "Properties"), "Ctrl+Alt+Enter", has_cur || !is_pc, Action::Properties);
+                out.item(Glyph::Close, tr!("Выход", "Exit"), "F10", true, Action::Quit);
+            }
+            Menu::Edit => {
+                out.group(tr!("Буфер обмена", "Clipboard"));
+                out.item(Glyph::ArrowLeft, tr!("Отменить", "Undo"), "Ctrl+Z", has_undo, Action::UndoDelete);
+                out.item(Glyph::Copy, tr!("Копировать", "Copy"), "Ctrl+C", has_targets, Action::ClipboardCopy);
+                out.item(Glyph::Scissors, tr!("Вырезать", "Cut"), "Ctrl+X", has_targets, Action::ClipboardCut);
+                out.item(Glyph::Clipboard, tr!("Вставить", "Paste"), "Ctrl+V", folder_actions, Action::ClipboardPaste);
+                out.group(tr!("Выделение", "Selection"));
+                out.item(Glyph::Check, tr!("Отметить", "Mark"), "Space", has_cur, Action::Mark);
+                out.item(Glyph::ArrowDown, tr!("Отметить и вниз", "Mark and move down"), "Insert", has_cur, Action::MarkMove);
+                out.item(Glyph::Check, tr!("Выделить всё", "Select all"), "Ctrl+A", true, Action::MarkAll);
+                out.item(Glyph::Minus, tr!("Снять выделение", "Clear selection"), "Esc", marked, Action::ClearMarks);
+                out.item(Glyph::Check, tr!("Выделить по маске…", "Select by mask…"), "Ctrl+S", true, Action::SelectMask);
+                out.item(Glyph::Minus, tr!("Снять выделение по маске…", "Deselect by mask…"), "Ctrl+Shift+S", true, Action::UnselectMask);
+                out.item(Glyph::Refresh, tr!("Инвертировать выделение", "Invert selection"), "Ctrl+Shift+I", true, Action::InvertSelection);
+                out.group(tr!("Поиск", "Search"));
+                out.item(Glyph::Search, tr!("Поиск по имени…", "Search by name…"), "Ctrl+F", true, Action::FocusSearch);
+                out.check(Glyph::Search, tr!("Учитывать регистр", "Match case"), "", case, Action::ToggleCase);
+                out.check(Glyph::Code, tr!("Регулярные выражения", "Regular expressions"), "Alt+R", regex, Action::ToggleRegex);
+                out.item(Glyph::Search, tr!("Найти файлы…", "Find files…"), "Alt+F7", !browsing_shares, Action::FindFiles);
+            }
+            Menu::View => {
+                out.group(tr!("Отображение", "Layout"));
+                out.check(Glyph::Columns, tr!("Две панели", "Two panes"), "F12", dual, Action::ToggleDual);
+                out.check(Glyph::Image, tr!("Миниатюры", "Thumbnail View"), "Ctrl+Shift+T", thumbnails, Action::ThumbnailView);
+                out.check(Glyph::Eye, tr!("Быстрый просмотр", "Quick view"), "Ctrl+Q", quick_view, Action::QuickView);
+                out.check(Glyph::Document, tr!("Скрытые файлы", "Hidden files"), "F11", hidden, Action::ToggleHidden);
+                out.check(Glyph::Download, tr!("Очередь операций", "Operation queue"), "Ctrl+J", queue_open, Action::ToggleQueue);
+                out.group(tr!("Порядок", "Order"));
+                for (label, key) in [
                         (tr!("По имени", "By name"), SortKey::Name),
                         (tr!("По дате изменения", "By date modified"), SortKey::Modified),
                         (tr!("По размеру", "By size"), SortKey::Size),
@@ -283,288 +264,66 @@ impl MonkeyCommanderApp {
                         (tr!("По расширению", "By extension"), SortKey::Extension),
                         (tr!("По атрибутам", "By attributes"), SortKey::Attributes),
                     ] {
-                        let on = sort == key;
-                        let arrow = if on { if asc { "  ↑" } else { "  ↓" } } else { "" };
-                        if menu_item_icon(ui, on.then_some(Glyph::Check), &format!("{label}{arrow}"), "", true, false).clicked() {
-                            out.sort = Some(key);
-                            ui.close();
-                        }
+                        out.check(Glyph::ArrowDown, label, "", sort == key, Action::SortBy(key));
                     }
-                });
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Drive), tr!("Размер выбранных папок", "Size of selected folders"), "Alt+Enter", folder_actions, Action::CalculateSizes);
-                out.item(ui, None, tr!("Размеры всех папок", "Sizes of all folders"), "", folder_actions, Action::CalculateAllSizes);
-                out.item(ui, None, tr!("Отменить расчёт размеров", "Cancel size calculation"), "", sizing, Action::CancelSizes);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Refresh), tr!("Обновить", "Refresh"), "Ctrl+R", true, Action::Refresh);
-            });
-
-            top_menu(ui, tr!("Переход", "Go"), 250.0, |ui| {
-                out.item(ui, Some(Glyph::ArrowLeft), tr!("Назад", "Back"), "Alt+←", can_back, Action::Back);
-                out.item(ui, Some(Glyph::ArrowRight), tr!("Вперёд", "Forward"), "Alt+→", can_fwd, Action::Forward);
-                out.item(ui, Some(Glyph::ArrowUp), tr!("Папка выше", "Parent folder"), "Backspace", can_up, Action::GoUp);
-                out.item(ui, Some(Glyph::Pencil), tr!("Ввести путь", "Enter path"), "Ctrl+L", true, Action::EditPath);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Columns), tr!("Другая панель", "Other pane"), "Tab", dual, Action::SwitchPanel);
-                out.item(ui, Some(Glyph::Plus), tr!("Новая вкладка", "New tab"), "Ctrl+T", true, Action::NewTab);
-                out.item(ui, Some(Glyph::Close), tr!("Закрыть вкладку", "Close tab"), "Ctrl+W", tabs > 1, Action::CloseTab);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Star), tr!("Добавить в избранное", "Add to favorites"), "Ctrl+D", true, Action::AddFavorite);
-            });
-
-            top_menu(ui, tr!("Сервис", "Tools"), 280.0, |ui| {
-                out.item(ui, Some(Glyph::Cloud), tr!("Подключение к серверу…", "Connect to a server…"), "Ctrl+K", true, Action::Connect);
-                out.item(ui, None, tr!("Отключиться от сервера", "Disconnect from server"), "", on_server, Action::Disconnect);
-                out.item(ui, Some(Glyph::Game), "Game Library…", "", true, Action::GameLibrary);
-                out.item(ui, Some(Glyph::Cloud), "Assembly64…", "", true, Action::Assembly64);
-                out.item(ui, Some(Glyph::Music), tr!("Обновить длительности HVSC", "Update HVSC song lengths"), "", self.hvsc_update.is_none(), Action::UpdateHvsc);
-                menu_sep(ui);
+                out.item(Glyph::Refresh, tr!("Обновить", "Refresh"), "Ctrl+R", true, Action::Refresh);
+                out.group(tr!("Размеры папок", "Folder sizes"));
+                out.item(Glyph::Drive, tr!("Размер выбранных папок", "Size of selected folders"), "Alt+Enter", folder_actions, Action::CalculateSizes);
+                out.item(Glyph::Folder, tr!("Размеры всех папок", "Sizes of all folders"), "", folder_actions, Action::CalculateAllSizes);
+                out.item(Glyph::Close, tr!("Отменить расчёт размеров", "Cancel size calculation"), "", sizing, Action::CancelSizes);
+            }
+            Menu::Go => {
+                out.group(tr!("Навигация", "Navigation"));
+                out.item(Glyph::ArrowLeft, tr!("Назад", "Back"), "Alt+←", can_back, Action::Back);
+                out.item(Glyph::ArrowRight, tr!("Вперёд", "Forward"), "Alt+→", can_fwd, Action::Forward);
+                out.item(Glyph::ArrowUp, tr!("Папка выше", "Parent folder"), "Backspace", can_up, Action::GoUp);
+                out.item(Glyph::Pencil, tr!("Ввести путь", "Enter path"), "Ctrl+L", true, Action::EditPath);
+                out.group(tr!("Панели и вкладки", "Panes & tabs"));
+                out.item(Glyph::Columns, tr!("Другая панель", "Other pane"), "Tab", dual, Action::SwitchPanel);
+                out.item(Glyph::Plus, tr!("Новая вкладка", "New tab"), "Ctrl+T", true, Action::NewTab);
+                out.item(Glyph::Close, tr!("Закрыть вкладку", "Close tab"), "Ctrl+W", tabs > 1, Action::CloseTab);
+                out.group(tr!("Избранное", "Favorites"));
+                out.item(Glyph::Star, tr!("Добавить в избранное", "Add to favorites"), "Ctrl+D", true, Action::AddFavorite);
+            }
+            Menu::Tools => {
+                out.group(tr!("C64 и игры", "C64 & games"));
+                out.item(Glyph::Game, "Game Library…", "", true, Action::GameLibrary);
+                out.item(Glyph::Cloud, "Assembly64…", "", true, Action::Assembly64);
+                out.item(Glyph::Music, tr!("Обновить длительности HVSC", "Update HVSC song lengths"), "", self.hvsc_update.is_none(), Action::UpdateHvsc);
+                out.group(tr!("Подключения", "Connections"));
+                out.item(Glyph::Cloud, tr!("Подключение к серверу…", "Connect to a server…"), "Ctrl+K", true, Action::Connect);
+                out.item(Glyph::Close, tr!("Отключиться от сервера", "Disconnect from server"), "", on_server, Action::Disconnect);
                 if on_sftp {
-                    out.item(ui, Some(Glyph::Terminal), tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)"), "Ctrl+Shift+P", true, Action::OpenTerminal);
+                    out.item(Glyph::Terminal, tr!("SSH-терминал (PuTTY / ssh)", "SSH terminal (PuTTY / ssh)"), "Ctrl+Shift+P", true, Action::OpenTerminal);
                 } else {
-                    out.item(ui, None, tr!("Открыть PowerShell / Terminal", "Open PowerShell / Terminal"), "Ctrl+Shift+P", folder_actions && !on_server, Action::OpenTerminal);
+                    out.item(Glyph::Terminal, tr!("Открыть PowerShell / Terminal", "Open PowerShell / Terminal"), "Ctrl+Shift+P", folder_actions && !on_server, Action::OpenTerminal);
                 }
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Search), tr!("Найти файлы…", "Find files…"), "Alt+F7", !browsing_shares, Action::FindFiles);
-                out.item(ui, Some(Glyph::Copy), tr!("Найти дубликаты фото и видео…", "Find duplicate photos and videos…"), "", true, Action::FindDuplicates);
-                out.item(ui, Some(Glyph::Download), tr!("Очередь операций", "Operation queue"), "Ctrl+J", true, Action::ToggleQueue);
-                menu_sep(ui);
-                out.item(ui, Some(Glyph::Gear), tr!("Настройки…", "Settings…"), "", true, Action::Settings);
-            });
-
-            top_menu(ui, tr!("Справка", "Help"), 230.0, |ui| {
-                out.item(ui, Some(Glyph::Question), tr!("Горячие клавиши", "Keyboard shortcuts"), "F1", true, Action::Help);
-                menu_sep(ui);
-                if menu_item_icon(ui, Some(Glyph::Refresh), tr!("Проверить обновления…", "Check for updates…"), "", update_enabled, false).clicked() {
-                    #[cfg(windows)]
-                    self.check_for_update();
-                    #[cfg(not(windows))]
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(concat!(
-                        "https://commander.monkeytactics.com/?installed=", env!("CARGO_PKG_VERSION"), "#download"
-                    )));
-                    ui.close();
-                }
-                out.item(ui, Some(Glyph::Book), tr!("История изменений", "Changelog"), "", true, Action::Changelog);
-                out.item(ui, Some(Glyph::AboutMonkey), tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
-            });
-        });
-
-        if let Some(key) = out.sort {
-            self.ap().set_sort(key);
-        }
-        if out.toggle_regex || out.toggle_case {
-            if out.toggle_regex {
-                self.settings.regex = !self.settings.regex;
+                out.group(tr!("Утилиты", "Utilities"));
+                out.item(Glyph::Search, tr!("Поиск команд…", "Command finder…"), "Ctrl+P", true, Action::CommandFinder);
+                out.item(Glyph::Search, tr!("Найти файлы…", "Find files…"), "Alt+F7", !browsing_shares, Action::FindFiles);
+                out.item(Glyph::Copy, tr!("Найти дубликаты фото и видео…", "Find duplicate photos and videos…"), "", true, Action::FindDuplicates);
+                out.check(Glyph::Download, tr!("Очередь операций", "Operation queue"), "Ctrl+J", queue_open, Action::ToggleQueue);
+                out.item(Glyph::Gear, tr!("Настройки…", "Settings…"), "", true, Action::Settings);
             }
-            if out.toggle_case {
-                self.settings.case_sensitive = !self.settings.case_sensitive;
+            Menu::Help => {
+                out.group(tr!("Справка", "Learn"));
+                out.item(Glyph::Book, tr!("Руководство пользователя (в разработке)", "User guide (WIP)"), "", true, Action::UserGuide);
+                out.item(Glyph::Question, tr!("Горячие клавиши", "Keyboard shortcuts"), "F1", true, Action::Help);
+                out.item(Glyph::Book, tr!("История изменений", "Changelog"), "", true, Action::Changelog);
+                out.group(tr!("Приложение", "Application"));
+                out.item(Glyph::Refresh, tr!("Проверить обновления…", "Check for updates…"), "", update_enabled, Action::CheckUpdates);
+                out.item(Glyph::AboutMonkey, tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
             }
-            self.sync_settings();
-            self.save_settings();
         }
-        self.actions.extend(out.actions);
+        out
     }
 
-    pub(super) fn changelog_ui(&self, ctx: &egui::Context, mut close: bool) -> bool {
-        let screen = ctx.content_rect();
-        let width = (screen.width() - 48.0).clamp(240.0, 760.0);
-        dialog(ctx, "changelog", width, |ui| {
-            dialog_header(ui, Glyph::Book, BLUE(), tr!("История изменений", "Changelog"), None);
-            egui::ScrollArea::vertical().id_salt("changelog-notes")
-                .max_height((screen.height() - 180.0).clamp(96.0, 640.0)).show(ui, |ui| {
-                    for line in include_str!("../../CHANGELOG.md").lines().skip_while(|line| !line.starts_with("## ")) {
-                        if let Some(version) = line.strip_prefix("## ") {
-                            ui.add_space(8.0);
-                            ui.heading(version.replace(['[', ']'], ""));
-                        } else if let Some(section) = line.strip_prefix("### ") {
-                            ui.strong(section);
-                        } else if let Some(note) = line.strip_prefix("- ") {
-                            let note = note.replace("**", "").replace('`', "");
-                            let (body, source) = note.split_once(" [").unwrap_or((&note, ""));
-                            ui.horizontal_top(|ui| {
-                                ui.label("•");
-                                ui.vertical(|ui| {
-                                    ui.add(egui::Label::new(body).wrap());
-                                    if let Some((title, url)) = source.trim_end_matches(')').split_once("](") {
-                                        ui.hyperlink_to(title, url);
-                                    }
-                                });
-                            });
-                        } else if !line.is_empty() {
-                            ui.separator();
-                            ui.label(line);
-                        }
-                    }
-                });
-            buttons_row(ui, |ui| {
-                if btn(ui, tr!("Закрыть", "Close"), BLUE(), Color32::WHITE).clicked() { close = true; }
-            });
-        });
-        !close
-    }
-
-    pub(super) fn about_ui(&mut self, ctx: &egui::Context, dismiss: bool) -> bool {
-        let screen = ctx.content_rect().size();
-        let width = (screen.x - 24.0).clamp(1.0, 774.0);
-        let height = (screen.y - 24.0).clamp(1.0, 460.0);
-        let logo = self.logo.as_ref().map(|t| t.id());
-        let description = tr!(
-            "Двухпанельный файловый менеджер для Windows с вкладками и фоновой передачей файлов. Просматривайте образы дисков C64, меняйте диски на C64 Ultimate, смотрите и слушайте трансляцию с него и управляйте им с ПК.",
-            "A dual-pane file manager for Windows with tabs and background transfers. Browse C64 disk images, swap disks on your C64 Ultimate, and watch, hear, and control it live from your PC."
-        );
-        let closed = flat_dialog(ctx, "about", width, |ui| {
-            let (page, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            let compact = width < 640.0 || height < 440.0;
-            let (cover, notes) = if compact {
-                page.split_top_bottom_at_y(page.top() + 74.0)
-            } else {
-                page.split_left_right_at_x(page.left() + 282.0)
-            };
-            about_cover(ui, cover, logo, compact, description);
-
-            let body = notes.shrink2(vec2(22.0, 16.0));
-            let (body, footer) = body.split_top_bottom_at_y(body.bottom() - 40.0);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
-                egui::ScrollArea::vertical().id_salt("about-highlights").auto_shrink([false, false]).show(ui, |ui| {
-                    if compact {
-                        ui.add(egui::Label::new(RichText::new(description).size(13.0).color(TEXT())).wrap());
-                        ui.add_space(12.0);
-                    }
-                    fork_highlights(ui);
-                });
-            });
-            ui.painter().hline(footer.x_range(), footer.top(), Stroke::new(1.0, BORDER()));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(footer).layout(Layout::left_to_right(Align::Center)), |ui| {
-                ui.label(RichText::new("Rust  /  egui").size(12.0).color(TEXT_SOFT()));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    btn(ui, tr!("Закрыть", "Close"), BLUE(), on_accent(BLUE())).clicked()
-                }).inner
-            }).inner
-        });
-        !(dismiss || closed)
-    }
-}
-
-const COVER_INK: Color32 = Color32::from_rgb(24, 38, 53);
-const COVER_AMBER: Color32 = Color32::from_rgb(255, 192, 93);
-const COVER_PAPER: Color32 = Color32::from_rgb(246, 242, 228);
-
-fn about_cover(ui: &mut Ui, r: Rect, logo: Option<egui::TextureId>, compact: bool, description: &str) {
-    let p = ui.painter_at(r);
-    let radius = rad_u8(FLAT_R as u8);
-    let corners = CornerRadius { nw: radius, ne: if compact { radius } else { 0 },
-        sw: if compact { 0 } else { radius }, se: 0 };
-    p.rect_filled(r, corners, COVER_INK);
-    let version = trf!("Версия {}", "Version {}", env!("CARGO_PKG_VERSION"));
-    if compact {
-        let mark = Rect::from_min_size(r.min + vec2(12.0, 10.0), vec2(52.0, 52.0));
-        if let Some(id) = logo { p.image(id, mark, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE); }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(r.min + vec2(72.0, 9.0), r.max - vec2(40.0, 0.0))), |ui| {
-            ui.label(RichText::new("Monkey Commander").font(semibold(19.0)).color(COVER_PAPER));
-            ui.label(RichText::new(format!("{version}  /  Windows")).size(12.0).color(COVER_AMBER));
-        });
-        return;
-    }
-
-    // A file jacket in the colors of the app icon, with the mascot on its face.
-    let inset = r.shrink2(vec2(23.0, 20.0));
-    let art = Rect::from_min_size(inset.min, vec2(inset.width(), r.height() * 0.30));
-    let grid = Stroke::new(1.0, Color32::from_rgb(48, 66, 80));
-    for i in 1..=(art.width() / 16.0) as usize {
-        p.vline(art.left() + i as f32 * 16.0, art.y_range(), grid);
-    }
-    for i in 1..=(art.height() / 16.0) as usize {
-        p.hline(art.x_range(), art.top() + i as f32 * 16.0, grid);
-    }
-    let h = art.height() * 0.70;
-    let folder = Rect::from_center_size(art.center(), vec2(h * 1.44, h));
-    p.rect_filled(folder, 6, Color32::from_rgb(178, 110, 52));
-    p.rect_filled(Rect::from_min_size(folder.min - vec2(0.0, 7.0), vec2(h * 0.57, 16.0)), 4, Color32::from_rgb(178, 110, 52));
-    let front = folder.translate(vec2(0.0, 7.0));
-    p.rect_filled(front, 6, COVER_AMBER);
-    if let Some(id) = logo {
-        p.image(id, Rect::from_center_size(front.center(), vec2(h, h) * 0.85),
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    }
-    let text = Rect::from_min_max(pos2(inset.left(), art.bottom() + 13.0), inset.max);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text), |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new("Monkey\nCommander").font(semibold(29.0)).color(COVER_PAPER));
-        ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(description).size(13.0).color(COVER_PAPER)).wrap());
-    });
-    p.hline(inset.x_range(), inset.bottom() - 27.0, grid);
-    p.text(inset.left_bottom(), Align2::LEFT_BOTTOM, version, semibold(13.0), COVER_AMBER);
-}
-
-fn fork_highlights(ui: &mut Ui) {
-    ui.add(egui::Label::new(RichText::new(tr!("Что добавил Monkey Commander", "What Monkey Commander adds"))
-        .font(semibold(22.0)).color(TEXT())).wrap());
-    ui.hyperlink_to(tr!("На основе Quokka File Manager 0.4.0", "Built on Quokka File Manager 0.4.0"),
-        "https://github.com/Natterum/quokka-file-manager");
-    ui.small(tr!("Оригинал © 2026 Natterum", "Original software © 2026 Natterum"));
-    ui.small(tr!("Изменения и улучшения © 2026 Monkey Tactics",
-        "Modifications and enhancements © 2026 Monkey Tactics"));
-
-    for (title, detail) in [
-        (tr!("Управление C64 Ultimate", "C64 Ultimate control"),
-         tr!("Запускайте программы и картриджи, слушайте SID и переключайте диски, пока игра работает.",
-             "Run programs and cartridges, play SID music, and swap disks without interrupting a game.")),
-        (tr!("Экран и клавиатура C64", "Live screen and keyboard"),
-         tr!("Смотрите изображение и слушайте стереозвук с C64 по сети. Вводите текст и символы PETSCII, даже когда файловые панели открыты.",
-             "Stream video and stereo sound over Ethernet. Type on the C64 with your PC keyboard or the on-screen PETSCII keyboard while the file panes stay open.")),
-        (tr!("Образы дисков Commodore", "Commodore disk images"),
-         tr!("Создавайте образы D64, извлекайте файлы и добавляйте PRG и SEQ на ПК или через FTP на Ultimate. Просматривайте каталоги D71 и D81.",
-             "Create D64 images, extract files, and add PRG and SEQ files locally or over Ultimate FTP. View D71 and D81 directories.")),
-        (tr!("Фото и видео", "Photo and video tools"),
-         tr!("Находите точные дубликаты фото и видео. Просматривайте и конвертируйте снимки HEIC и TIFF. При экспорте в JPEG и PNG можно сохранить EXIF.",
-             "Find exact duplicate photos and videos. Preview and convert HEIC and TIFF photos, and keep EXIF metadata in JPEG and PNG exports.")),
-        (tr!("Сетевые папки и передача файлов", "Network shares and transfers"),
-         tr!("Открывайте общие папки SMB и быстрее возвращайтесь к каталогам FTP. При сбое загрузки или распаковки ZIP прежние файлы сохраняются.",
-             "Browse SMB shares and revisit FTP folders faster. Interrupted downloads and ZIP extractions preserve existing files.")),
-    ] {
-        ui.add_space(10.0);
-        ui.add(egui::Label::new(RichText::new(title).font(semibold(14.0)).color(TEXT())).wrap());
-        ui.add(egui::Label::new(RichText::new(detail).size(13.0).color(TEXT_SOFT())).wrap());
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn about_description_fits_both_layouts() {
-    let ctx = egui::Context::default();
-    let mut app = MonkeyCommanderApp::with_settings(
-        &eframe::CreationContext::_new_kittest(ctx.clone()), None, Settings::default(),
-    );
-    let mut time = 0.0;
-    for (size, compact) in [(vec2(800.0, 464.0), false), (vec2(560.0, 390.0), true)] {
-        let mut render = || {
-            time += 0.3;
-            ctx.run_ui(egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
-                time: Some(time),
-                ..Default::default()
-            }, |_| { assert!(app.about_ui(&ctx, false)); })
-        };
-        render().textures_delta.clear();
-        let mut output = render();
-        output.textures_delta.clear();
-        let visible = |needle: &str| {
-            output.shapes.iter().find_map(|s| {
-                let egui::Shape::Text(t) = &s.shape else { return None };
-                let bounds = Rect::from_min_size(t.pos, t.galley.size());
-                (t.galley.job.text.contains(needle) && s.clip_rect.contains_rect(bounds)).then_some(bounds)
-            }).unwrap_or_else(|| panic!("Missing or clipped About text: {needle}"))
-        };
-        let description = visible(tr!("Двухпанельный", "A dual-pane"));
-        let credit = visible("Quokka File Manager 0.4.0");
-        visible("2026 Natterum");
-        visible("2026 Monkey Tactics");
-        if compact {
-            assert!(description.bottom() < credit.top());
-        } else {
-            let version = visible(env!("CARGO_PKG_VERSION"));
-            assert!(description.right() < credit.left() && description.bottom() < version.top());
-        }
+    pub(super) fn request_update_check(&mut self, _ctx: &egui::Context) {
+        #[cfg(windows)]
+        self.check_for_update();
+        #[cfg(not(windows))]
+        _ctx.open_url(egui::OpenUrl::new_tab(concat!(
+            "https://commander.monkeytactics.com/?installed=", env!("CARGO_PKG_VERSION"), "#download"
+        )));
     }
 }

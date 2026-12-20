@@ -2,6 +2,7 @@
 //! as the executable's icon (shown in Explorer, the taskbar and shortcuts).
 
 fn main() {
+    embed_guide();
     println!("cargo:rerun-if-changed=assets/monkey-commander.svg");
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
@@ -17,6 +18,27 @@ fn main() {
     res.set("ProductName", "Monkey Commander");
     res.set("OriginalFilename", "monkey-commander.exe");
     res.compile().expect("failed to embed Windows resources");
+}
+
+// Ship the editable starter chapters in both portable and installed builds.
+fn embed_guide() {
+    let mut files = Vec::new();
+    for dir in ["manual/chapters", "manual/images"] {
+        println!("cargo:rerun-if-changed={dir}");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            if entry.file_type().unwrap().is_file() && !name.starts_with('.') &&
+                matches!(entry.path().extension().and_then(|v| v.to_str()), Some("md" | "png" | "jpg" | "jpeg" | "webp")) {
+                let file = format!("{dir}/{name}");
+                let relative = file.strip_prefix("manual/").unwrap();
+                files.push(format!("({relative:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {file:?})) as &[u8]),"));
+            }
+        }
+    }
+    files.sort();
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    std::fs::write(out.join("manual.rs"), format!("&[{}]", files.join("\n"))).unwrap();
 }
 
 fn write_ico(path: &std::path::Path) {

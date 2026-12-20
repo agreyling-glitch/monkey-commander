@@ -33,6 +33,8 @@ impl egui::Plugin for LiveKeyboardInput {
 #[derive(Default)]
 pub(super) struct KeyboardCapture {
     worker: Option<Keyboard>,
+    #[cfg(windows)]
+    priority: monkey_commander_infra::ultimate::live::LatencyProfile,
     streaming: bool,
     focused: bool,
     released_until_blur: bool,
@@ -57,6 +59,7 @@ pub(super) struct KeyboardCapture {
     pub(super) checkpoint_load: Option<bool>,
     checkpoint_down: [bool; 2],
     pub(super) toggle_fullscreen: bool,
+    pub(super) toggle_gaming: bool,
     pub(super) error: Option<String>,
 }
 
@@ -78,11 +81,20 @@ impl KeyboardCapture {
         self.capture_host = false;
         self.mouse_modifiers.clear();
         self.mapping.shift_lock = false;
+        self.mapping.commodore_down = false;
         self.shift_reset = None;
         if let Some(worker) = &self.worker {
             worker.stop();
         }
         self.mapping.held.clear();
+    }
+
+    pub(super) fn suspend_for_menu(&mut self) {
+        if self.streaming {
+            self.streaming = false;
+            self.uncapture();
+        }
+        self.released_until_blur = false;
     }
 
     fn uncapture(&mut self) {
@@ -91,10 +103,19 @@ impl KeyboardCapture {
         self.capture_host = false;
         self.mouse_modifiers.clear();
         self.mapping.shift_lock = false;
+        self.mapping.commodore_down = false;
         self.shift_reset = None;
         self.mapping.held.clear();
         if let Some(worker) = &self.worker {
             worker.release_inputs();
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn set_priority(&mut self, profile: monkey_commander_infra::ultimate::live::LatencyProfile) {
+        self.priority = profile;
+        if let Some(worker) = &self.worker {
+            worker.set_priority(profile);
         }
     }
 
@@ -149,6 +170,7 @@ impl KeyboardCapture {
         self.capture_host = false;
         self.mouse_modifiers.clear();
         self.mapping.shift_lock = false;
+        self.mapping.commodore_down = false;
         self.shift_reset = None;
         self.mapping.held.clear();
         failed
@@ -216,7 +238,10 @@ impl KeyboardCapture {
         ctx: &egui::Context,
     ) -> Result<(), String> {
         if self.worker.is_none() {
-            self.worker = Some(Keyboard::start(Arc::clone(client), waker(ctx))?);
+            let worker = Keyboard::start(Arc::clone(client), waker(ctx))?;
+            #[cfg(windows)]
+            worker.set_priority(self.priority);
+            self.worker = Some(worker);
         }
         Ok(())
     }
@@ -296,12 +321,33 @@ impl KeyboardCapture {
         petscii::legend(key, shifted, self.mouse_selected("commodore"))
     }
 
+    // The virtual C= key and Alt chords may own the same matrix position.
+    pub(super) fn commodore_down(&self) -> bool { self.mapping.commodore_down }
+
+    pub(super) fn set_commodore(&mut self, down: bool, client: &Arc<UltimateClient>, ctx: &egui::Context) {
+        if self.mapping.commodore_down == down { return; }
+        self.mapping.commodore_down = down;
+        self.mouse_modifiers.retain(|&m| m != "commodore");
+        if self.mapping.held.values().any(|keys| keys.contains(&"commodore")) { return; }
+        let event = if down { KeyEvent::Press(vec!["commodore"]) } else { KeyEvent::Release(vec!["commodore"]) };
+        if let Err(error) = self.ensure_worker(client, ctx).and_then(|()| self.worker.as_ref().unwrap().send(event)) {
+            self.error = Some(error);
+            self.release();
+        }
+    }
+
     pub(super) fn click_key(
         &mut self,
         key: &'static str,
         client: &Arc<UltimateClient>,
         ctx: &egui::Context,
     ) {
+        if key == "commodore" {
+            self.set_commodore(true, client, ctx);
+            self.set_commodore(false, client, ctx);
+            return;
+        }
+        let key = if key == "commodore_modifier" { "commodore" } else { key };
         if key == "shift_lock" {
             self.error = None;
             if let Err(error) = self.ensure_worker(client, ctx) {
@@ -404,8 +450,12 @@ impl KeyboardCapture {
                 return false;
             }
             if let Event::Key { key: Key::F11, pressed, repeat, modifiers, .. } = event {
-                if focused && *pressed && !self.f11_down && !repeat && modifiers.is_none() {
-                    self.toggle_fullscreen ^= true;
+                if focused && *pressed && !self.f11_down && !repeat {
+                    if modifiers.ctrl && !modifiers.shift && !modifiers.alt && !modifiers.mac_cmd {
+                        self.toggle_gaming ^= true;
+                    } else if modifiers.is_none() {
+                        self.toggle_fullscreen ^= true;
+                    }
                 }
                 self.f11_down = *pressed && focused;
                 return false;
@@ -488,7 +538,7 @@ fn route(
         } = event
             && (active || *escape_down)
         {
-            escape |= *pressed;
+            escape |= *pressed && !*escape_down;
             *escape_down = *pressed;
             swallowed_escape = true;
             return false;
@@ -535,6 +585,7 @@ const SHIFT: &str = "left_shift";
 #[derive(Default)]
 struct KeyMap {
     shift_lock: bool,
+    commodore_down: bool,
     // The release event can have different modifiers or a different logical key.
     held: BTreeMap<Key, Chord>,
 }
@@ -554,6 +605,7 @@ impl KeyMap {
     fn unheld(&self, keys: &[&'static str]) -> Chord {
         keys.iter()
             .copied()
+            .filter(|k| !self.commodore_down || *k != "commodore")
             .filter(|k| !self.shift_lock || *k != SHIFT)
             .filter(|k| !self.held.values().any(|held| held.contains(k)))
             .collect()

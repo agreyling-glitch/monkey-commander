@@ -65,8 +65,8 @@ impl ProgramDisk {
         Self { bytes: bytes.into(), directory, selected }
     }
 
-    pub(super) fn load(path: &Path, cancel: &AtomicBool) -> Result<(Self, String), String> {
-        let (bytes, directory, info) = read(DiskFormat::D64, path, cancel)?;
+    pub(super) fn load(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<(Self, String), String> {
+        let (bytes, directory, info) = read(format, path, cancel)?;
         Ok((Self::new(bytes, directory), info))
     }
 
@@ -122,8 +122,9 @@ impl ProgramDisk {
                         run = Some(slot);
                     }
                     response.context_menu(|ui| {
-                        let button = egui::Button::new(tr!("Запустить на Ultimate", "Run on Ultimate"));
-                        if ui.add_enabled(connected, button).on_hover_text(tip).clicked() {
+                        menu_style(ui, 210.0);
+                        let label = tr!("Запустить на Ultimate", "Run on Ultimate");
+                        if menubar::context_item(ui, Glyph::Resume, label, "", connected, false).on_hover_text(tip).clicked() {
                             run = Some(slot);
                             ui.close();
                         }

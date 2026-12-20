@@ -1,7 +1,9 @@
 use super::audio::Playback;
 mod render;
+mod signal;
+pub use signal::{Signal, PhosphorHistory};
 mod spool;
-pub use render::{Picture, Resolution, pixel_aspect, visible_area};
+pub use render::{Crt, Mask, Picture, Resolution, pixel_aspect, visible_area};
 use render::Format;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -10,6 +12,16 @@ pub struct Options {
     pub displayed: bool,
     pub heard: bool,
 }
+impl Options {
+    fn picture(self, current: Picture) -> Picture {
+        if self.displayed { current } else { Picture::default() }
+    }
+
+    fn playback(self, current: Playback) -> Playback {
+        if self.heard { current } else { Playback::default() }
+    }
+}
+
 #[cfg(not(windows))]
 use image::codecs::jpeg::JpegEncoder;
 #[cfg(not(windows))]
@@ -23,10 +35,10 @@ use std::time::Instant;
 
 mod replay;
 mod wav;
-pub use replay::{Replay, ReplayClip};
+pub use replay::{Replay, ReplayClip, ReplayExport};
 
 enum Packet {
-    Video(Vec<u8>, Picture),
+    Video(Arc<[u8]>, Picture),
     Audio([[i16; 2]; 192], Playback),
 }
 
@@ -50,12 +62,12 @@ impl Input {
         }
     }
 
-    pub(super) fn video(&self, packed: &[u8]) {
-        self.send(|| Packet::Video(packed.to_vec(), *self.picture.lock().unwrap()));
+    pub(super) fn video(&self, packed: Arc<[u8]>) {
+        self.send(|| Packet::Video(packed, *self.picture.lock().unwrap()));
     }
 
     pub(super) fn audio(&self, samples: &[[i16; 2]; 192], playback: Playback) {
-        self.send(|| Packet::Audio(*samples, if self.options.heard { playback } else { Playback::default() }));
+        self.send(|| Packet::Audio(*samples, self.options.playback(playback)));
     }
 }
 
@@ -68,13 +80,16 @@ pub struct Recording {
 
 impl Recording {
     pub(super) fn start(path: &Path, size: [usize; 2], lossless: bool, options: Options, picture: Picture) -> Result<Self, String> {
-        Self::start_at(path, size, Instant::now(), lossless, options, picture)
+        Self::start_at(path, size, None, lossless, options, picture)
     }
 
-    fn start_at(path: &Path, size: [usize; 2], start: Instant, lossless: bool, options: Options, picture: Picture) -> Result<Self, String> {
-        let picture = if options.displayed { picture } else { Picture::default() };
+    fn start_at(path: &Path, size: [usize; 2], replay_start: Option<Instant>, lossless: bool, options: Options, picture: Picture) -> Result<Self, String> {
+        let start = replay_start.unwrap_or_else(Instant::now);
+        let picture = options.picture(picture);
         let format = Format::new(size, options.resolution, picture.hide_border);
-        let spool = if format.scaled {
+        // Replay already owns the packed frames and uses a blocking sender. Only
+        // live producers need a disk spool to avoid dropping frames during scaling.
+        let spool = if format.scaled && replay_start.is_none() {
             let file = tempfile::tempfile_in(path.parent().ok_or("Missing recording folder")?).map_err(|e| e.to_string())?;
             Some(spool::Buffer { file, progress: Default::default() })
         } else { None };
@@ -87,7 +102,7 @@ impl Recording {
         let mut wav = lossless.then(|| wav::StereoWav::new(path, rate)).transpose().map_err(|e| e.to_string())?;
         #[cfg(not(windows))]
         let file = File::create_new(path).map_err(|e| e.to_string())?;
-        let (tx, rx) = mpsc::sync_channel::<(Instant, Packet)>(96);
+        let (tx, rx) = mpsc::sync_channel::<(Instant, Packet)>(if replay_start.is_some() { 2 } else { 96 });
         #[cfg(windows)]
         let path = path.to_owned();
         #[cfg(windows)]
@@ -105,6 +120,7 @@ impl Recording {
                     header(&mut out, format.output, rate).map_err(|e| e.to_string())?;
                     let mut payload = Vec::new();
                     let mut audio_end = Duration::ZERO;
+                    let mut history = PhosphorHistory::default();
                     let mut pixels = Vec::new();
                     for item in spool::packets(rx, spool, start, format.native)? {
                         let (time, packet) = item?;
@@ -112,7 +128,7 @@ impl Recording {
                         payload.clear();
                         let (track, timestamp) = match packet {
                             Packet::Video(frame, picture) => {
-                                render::render::<false>(format, &frame, picture, &mut pixels)?;
+                                render::render_frame::<false>(format, &frame, picture, &mut pixels, &mut history)?;
                                 JpegEncoder::new_with_quality(&mut payload, 90)
                                     .encode(
                                         &pixels,
@@ -326,7 +342,7 @@ mod capture_tests {
             let picture = Picture { hide_border: true, scanlines: 40, crt: true, sharp: true, ..Default::default() };
             let mut rec = Recording::start(&path, [384,240], true, options, picture)
                 .unwrap_or_else(|e| panic!("{resolution:?}: {e}"));
-            rec.input.video(&vec![0x62; 384*240/2]);
+            rec.input.video(vec![0x62; 384*240/2].into());
             for _ in 0..8 {
                 rec.input.audio(&[[1234,-4567];192], Playback { muted:true, ..Default::default() });
             }

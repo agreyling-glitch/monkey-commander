@@ -557,6 +557,8 @@ pub fn apply_style(ctx: &egui::Context, look: &Appearance) {
     let v = &mut style.visuals;
     v.panel_fill = BG();
     v.window_fill = CARD();
+    // DottedWindow draws the resize dots instead of egui's diagonal lines.
+    v.resize_corner_size = 0.;
     v.window_stroke = Stroke::new(1.0, BORDER());
     v.window_corner_radius = CornerRadius::same(rad_u8(16));
     v.menu_corner_radius = CornerRadius::same(rad_u8(14));

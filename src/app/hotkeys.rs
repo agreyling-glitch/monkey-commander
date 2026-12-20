@@ -212,6 +212,7 @@ pub fn commands() -> Vec<Command> {
         c("connect", Action::Connect, Tools, tr!("Подключение к серверу", "Connect to a server"), &[ctrl(Key::K)]),
         c("explorer", Action::OpenInExplorer, Tools, tr!("Открыть в Проводнике", "Open in Explorer"), &[]),
         c("settings", Action::Settings, Tools, tr!("Настройки", "Settings"), &[]),
+        c("command_finder", Action::CommandFinder, Tools, tr!("Поиск команд", "Command finder"), &[ctrl(Key::P)]),
         c("help", Action::Help, Tools, tr!("Справка", "Help"), &[k(Key::F1)]),
         c("quit", Action::Quit, Tools, tr!("Выход", "Exit"), &[k(Key::F10)]),
     ]
@@ -571,7 +572,8 @@ pub fn page(ui: &mut egui::Ui, overrides: &mut BTreeMap<String, String>, st: &mu
                         action = Some(Box::new(move |_, st| *st = EditState { capture: Some((i, Some(slot))), ..Default::default() }));
                     }
                     r.context_menu(|ui| {
-                        if ui.button(tr!("Убрать это сочетание", "Remove this shortcut")).clicked() {
+                        super::menu_style(ui, 230.0);
+                        if super::menubar::context_item(ui, crate::icons::Glyph::Trash, tr!("Убрать это сочетание", "Remove this shortcut"), "", true, true).clicked() {
                             let c = *combo;
                             action = Some(Box::new(move |m, _| m.keys[i].retain(|k| *k != c)));
                             ui.close();

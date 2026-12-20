@@ -125,7 +125,8 @@ pub(super) fn record(
     let (_runtime, (writer, video, audio)) = setup.map_err(|e| e.to_string())?;
     let mut audio_bytes = Vec::new();
     let mut pixels = Vec::new();
-    let mut previous = None;
+    let mut history = super::PhosphorHistory::default();
+    let mut previous: Option<(std::sync::Arc<[u8]>, super::Picture)> = None;
     let mut phase = 0;
     let mut audio_end = 0;
     const SECOND: i64 = 10_000_000;
@@ -137,8 +138,16 @@ pub(super) fn record(
                 Packet::Video(frame, picture) => {
                     // A stationary VIC picture can span hundreds of identical video frames.
                     let current = (frame, picture);
-                    if previous.as_ref() != Some(&current) {
-                        super::render::render::<true>(format, &current.0, picture, &mut pixels)?;
+                    if previous.as_ref().is_some_and(|(_, last)|
+                        last.palette != picture.palette || last.hide_border != picture.hide_border
+                        || last.effects.signal.persistence != picture.effects.signal.persistence
+                        || last.effects.signal.noise != picture.effects.signal.noise) {
+                        history = Default::default();
+                    }
+                    if history.decaying || (picture.crt && picture.effects.signal.noise > 0)
+                        || previous.as_ref() != Some(&current)
+                    {
+                        super::render::render_frame::<true>(format, &current.0, picture, &mut pixels, &mut history)?;
                         previous = Some(current);
                     }
                     (video, elapsed, SECOND / i64::from(fps), &pixels)

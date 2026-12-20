@@ -20,7 +20,7 @@ pub(super) mod configuration;
 pub(super) use configuration::Configuration;
 pub(super) use menu_viewer::MenuViewer;
 mod pane_menu;
-pub(super) use pane_menu::{button_fill, pane_menu};
+pub(super) use pane_menu::pane_menu;
 pub use pane_menu::PaneCommand;
 
 use super::*;
@@ -34,12 +34,7 @@ use monkey_commander_domain::remote::{self as remote_path, Protocol, Site};
 use monkey_commander_infra::ultimate::{DeviceInfo, Drive, MachineAction, MachineReply, MediaAction, MediaSource, MountMode, PeripheralStatus, SidControl, UltimateClient};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-fn live_option(ui: &mut Ui, icon: Glyph, label: &str, selected: bool, enabled: bool, shortcut: &str) -> Response {
-    let style = if selected { MenuRowStyle::Checked } else { MenuRowStyle::Normal };
-    let row = menu_row(ui, Some(icon), label, shortcut, enabled, style);
-    row.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, selected, label));
-    row
-}
+use menubar::context_option as live_option;
 
 pub(super) fn supports_file(path: &Path) -> bool {
     if remote_path::is_d64_view(path) { return false; }
@@ -127,6 +122,11 @@ fn menu_snapshot<T: Send + Sync + 'static>(ui: &mut Ui, target: &UltimateTarget,
     snapshot
 }
 
+enum DiskProgram {
+    Preview(PathBuf, Arc<[u8]>, Option<usize>),
+    Member(PathBuf),
+}
+
 enum Request {
     Performance(PerformanceChange),
     Wake,
@@ -140,7 +140,7 @@ enum Request {
     Eject(Drive),
     Remount(Drive, String, MountMode),
     Perform(MediaAction, MediaSource),
-    MountRun(Drive, PathBuf, Arc<[u8]>, Option<usize>),
+    MountRun(Drive, DiskProgram),
     MountSet(DiskMount),
 }
 
@@ -186,7 +186,7 @@ fn peripheral_row(ui: &mut Ui, name: &str, number: Option<u8>, enabled: Option<b
 }
 
 impl Status {
-    fn show_peripherals(&self, ui: &mut Ui) {
+    fn show_peripherals(&self, ui: &mut Ui, temporary: Option<&str>) {
         match &self.peripherals {
             Ok(peripherals) => {
                 if peripherals.drives.is_empty() {
@@ -221,6 +221,14 @@ impl Status {
                 status_row(ui, label, tr!("Недоступно", "Unavailable")).on_hover_text(error);
             }
         }
+        status_row(
+            ui,
+            tr!("Временный картридж", "Temporary cartridge"),
+            temporary.unwrap_or(tr!("Нет данных о запуске", "No launch recorded")),
+        ).on_hover_text(tr!(
+            "Последний успешный запуск в Monkey Commander за этот сеанс. Изменения на самом устройстве могут не отображаться.",
+            "Last successful cartridge launch by Monkey Commander this session. Changes made on the Ultimate may not appear here."
+        ));
     }
 
     fn show_details(&self, ui: &mut Ui) {
@@ -246,7 +254,7 @@ impl Status {
                 }
                 if !peripherals.drives.is_empty() { ui.separator(); }
             }
-            self.show_peripherals(ui);
+            self.show_peripherals(ui, client.temporary_cartridge().as_deref());
         });
         ui.add_space(8.0);
         information_section(ui, Glyph::Code, tr!("Прошивка и версии", "Firmware and versions"), |ui| self.version_rows(ui));
@@ -285,6 +293,7 @@ impl Notice {
 }
 
 struct Update {
+    ports: Option<super::games::joystick::Event>,
     command: Result<Option<Notice>, String>,
     status: Option<Status>,
 }
@@ -327,7 +336,10 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
         }
         Request::SetJoystickMode(mode) => {
             client.set_joystick_mode(mode)?;
-            let mode = client.joystick_mode()?.current;
+            let actual = client.joystick_mode()?.current;
+            if actual != mode {
+                return Err(format!("Requested {mode}, Ultimate reports {actual}"));
+            }
             Some(trf!("Порты джойстиков: {}", "Joystick ports: {}", mode))
         }
         Request::Sid(control) => {
@@ -378,8 +390,16 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
             client.remount_image(drive, &image, mode)?;
             Some(format!("{} · {}", drive_name(drive), drives::label(mode)))
         }
-        Request::MountRun(drive, path, bytes, slot) => {
-            let name = client.mount_and_run_d64(drive, &path, bytes, slot)?;
+        Request::MountRun(drive, program) => {
+            let (path, bytes, slot) = match program {
+                DiskProgram::Preview(path, bytes, slot) => (path, bytes, slot),
+                DiskProgram::Member(member) => {
+                    let (path, bytes, slot) = monkey_commander_infra::archive::disk_program(&member)
+                        .map_err(|e| e.to_string())?;
+                    (path, bytes, Some(slot))
+                }
+            };
+            let name = client.mount_and_run_disk(drive, &path, bytes, slot)?;
             Some(trf!("{} · Запущена программа {name}", "{} · Started {name}", drive_name(drive)))
         }
         Request::Perform(action, source) => {
@@ -429,7 +449,7 @@ fn execute(
         info: client.info(),
         api_version: client.api_version(),
     });
-    Ok(Update { command, status })
+    Ok(Update { command, status, ports: None })
 }
 
 pub(super) struct UltimateDialog {
@@ -475,6 +495,10 @@ impl UltimateDialog {
         if matches!(request, Request::SetJoystickMode(_)) && let Some(screen) = &mut self.live_screen {
             screen.invalidate_joystick_mode();
         }
+        let preference = match &request {
+            Request::Perform(MediaAction::RunCrt, _) => self.live_screen.as_ref().and_then(LiveScreen::starting_ports),
+            _ => None,
+        };
         let changes_device = !matches!(&request, Request::Refresh);
         let disk_change = match &request {
             Request::DriveCommand(drive, _) => Some(DiskChange::Other(*drive)),
@@ -495,6 +519,7 @@ impl UltimateDialog {
             Request::Machine(MachineAction::Reset | MachineAction::Reboot | MachineAction::PowerOff)
             | Request::Perform(MediaAction::RunPrg | MediaAction::RunCrt | MediaAction::PlaySid | MediaAction::PlayMod, _)
             | Request::MountRun(..));
+        if replaces_game && let Some(screen) = &mut self.live_screen { screen.stop_monkey_link(); }
         let shift_reset = self.live_screen.as_ref()
             .filter(|screen| matches!(request, Request::Machine(MachineAction::Reset | MachineAction::Reboot))
                 && screen.target.http_port == target.http_port
@@ -506,7 +531,15 @@ impl UltimateDialog {
         self.error = None;
         match std::thread::Builder::new().name("ultimate-control".into()).spawn(move || {
             if let Some(finish) = stop_preview { finish(); }
-            let _ = tx.send(execute(target, request, shift_reset));
+            let change = match &request {
+                Request::SetJoystickMode(mode) => Some(super::games::joystick::Event::Changed(*mode)),
+                _ => None,
+            };
+            let mut result = execute(target.clone(), request, shift_reset);
+            if let Ok(update) = &mut result && update.command.is_ok() {
+                update.ports = change.or_else(|| preference.map(|p| p.apply(&target)));
+            }
+            let _ = tx.send(result);
             wake.wake();
         }) {
             Ok(worker) => {
@@ -517,16 +550,16 @@ impl UltimateDialog {
         }
     }
 
-    fn poll(&mut self, sets: &mut Vec<DiskSet>) {
-        let Some(pending) = self.pending.as_ref() else { return };
+    fn poll(&mut self, sets: &mut Vec<DiskSet>) -> Option<super::games::joystick::Event> {
+        let pending = self.pending.as_ref()?;
         let update = match pending.receiver.try_recv() {
             Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Empty) => return None,
             Err(TryRecvError::Disconnected) => Err(tr!("Поток управления Ultimate остановлен", "The Ultimate worker stopped").into()),
         };
         let disk_change = self.pending.take().and_then(|pending| pending.disk_change);
         match update {
-            Ok(update) => {
+            Ok(mut update) => {
                 if let Some(index) = self.selected {
                     let client = &self.targets[index].client;
                     match disk_change {
@@ -557,9 +590,14 @@ impl UltimateDialog {
                         }
                     }
                 }
+                let ports = update.ports.take();
+                if ports.is_some() && let Some(screen) = &mut self.live_screen {
+                    screen.invalidate_joystick_mode();
+                }
                 self.apply(update);
+                ports
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => { self.error = Some(e); None },
         }
     }
 
@@ -745,7 +783,7 @@ impl UltimateDialog {
         }
         ui.add_space(4.0);
         egui::CollapsingHeader::new(tr!("Периферия и картридж", "Peripherals and cartridge"))
-            .show(ui, |ui| status.show_peripherals(ui));
+            .show(ui, |ui| status.show_peripherals(ui, target.client.temporary_cartridge().as_deref()));
         if let Some((action, source)) = media {
             let label = match action {
                 MediaAction::RunPrg => tr!("Запустить PRG", "Run PRG"),
@@ -767,14 +805,19 @@ impl UltimateDialog {
 }
 
 fn context_row(ui: &mut Ui, glyph: Glyph, label: &str, shortcut: &str) -> Response {
-    let response = menu_row(ui, Some(glyph), label, shortcut, true, MenuRowStyle::Ultimate);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    response
+    menubar::context_item(ui, glyph, label, shortcut, true, false)
+}
+
+fn disk_program(path: &Path) -> bool {
+    MediaAction::for_path(path) == Some(MediaAction::RunPrg)
+        && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("prg"))
+        && monkey_commander_infra::archive::is_d64_member(path)
 }
 
 pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_commander_domain::Entry>, sessions: &[UltimateTarget]) -> Option<Action> {
-    if let Some(game) = entry.filter(|e| !e.is_dir && monkey_commander_infra::tapecart::is_game(&e.path)) {
-        menu_sep(ui);
+    if let Some(game) = entry.filter(|e| !e.is_dir && (monkey_commander_infra::tapecart::is_game(&e.path)
+        || ((3..=65538).contains(&e.size) && disk_program(&e.path)))) {
+        context_group(ui, "C64 Ultimate");
         let action = launch_media_item(ui, &game.path, sessions);
         if action.is_some() { ui.close(); }
         return action;
@@ -784,7 +827,7 @@ pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_co
     let blank = blank_d64::available(panel);
     if media.is_none() && !blank { return None; }
 
-    menu_sep(ui);
+    context_group(ui, "C64 Ultimate");
     let mut chosen = None;
     if let Some(e) = media {
         chosen = launch_media_item(ui, &e.path, sessions);
@@ -803,7 +846,6 @@ pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_co
     if blank && context_row(ui, Glyph::Game, tr!("Создать том Tapecart…", "Create Tapecart volume…"), "").clicked() {
         chosen = Some(Action::CreateBlankTapecart);
     }
-    menu_sep(ui);
     if chosen.is_some() { ui.close(); }
     chosen
 }
@@ -827,7 +869,14 @@ fn launch_media_item(ui: &mut Ui, path: &Path, sessions: &[UltimateTarget]) -> O
         return None;
     };
     let choose = |ui: &mut Ui, target: &UltimateTarget, text: &str| {
-        if context_row(ui, glyph, text, "").clicked() {
+        let mut row = context_row(ui, glyph, text, "");
+        if disk_program(path) {
+            row = row.on_hover_text(tr!(
+                "Подключить образ в дисковод A только для чтения и перезапустить C64 с выбранной программой.",
+                "Mount the disk read-only in Drive A and reset the C64 to run this PRG."
+            ));
+        }
+        if row.clicked() {
             Some(action(target.site.clone(), path.to_owned()))
         } else { None }
     };
@@ -853,6 +902,14 @@ impl MonkeyCommanderApp {
             self.toast(tr!("Ultimate отключён.", "The Ultimate is disconnected."), true);
             return;
         };
+        if action == MediaAction::RunPrg && disk_program(path) {
+            if remote::site_for(path).is_some_and(|source| source != *site) {
+                self.toast(tr!("Выберите Ultimate с этим диском.", "Select the Ultimate hosting this disk."), true);
+                return;
+            }
+            self.launch_request(ctx, target, Request::MountRun(Drive::A, DiskProgram::Member(path.to_owned())));
+            return;
+        }
         if MediaAction::for_path(path) != Some(action) || !(supports_file(path) || monkey_commander_infra::tapecart::is_game(path)) {
             self.toast(tr!("Выберите поддерживаемый файл для подключённого Ultimate.", "Select a supported file for the connected Ultimate."), true);
             return;
@@ -872,7 +929,7 @@ impl MonkeyCommanderApp {
 
     pub(super) fn launch_d64(&mut self, ctx: &egui::Context, target: UltimateTarget, drive: Drive,
         path: PathBuf, bytes: Arc<[u8]>, slot: Option<usize>) {
-        self.launch_request(ctx, target, Request::MountRun(drive, path, bytes, slot));
+        self.launch_request(ctx, target, Request::MountRun(drive, DiskProgram::Preview(path, bytes, slot)));
     }
 
     fn launch_request(&mut self, ctx: &egui::Context, target: UltimateTarget, request: Request) {
@@ -911,6 +968,76 @@ impl MonkeyCommanderApp {
 
     fn show_ultimate_status(&mut self, dialog: UltimateDialog) {
         self.modal = Modal::Ultimate(self.ultimate_controller(dialog));
+    }
+
+    pub(super) fn open_saved_game(&mut self, ctx: &egui::Context, target: &UltimateTarget,
+        save: monkey_commander_infra::ultimate::monkey::transparent::snapshot::capture::SavedGame) -> Result<(),String> {
+        let info=self.games.launch_info(None,Some(&save.game.id));
+        let screen=self.freeze_screen(ctx,target)?;
+        screen.open_saved_game(save)?;
+        screen.set_launch_info(info);
+        Ok(())
+    }
+
+    pub(super) fn linked_game_id(&self) -> Option<&str> {
+        self.detached_ultimate.as_ref()?.live_screen.as_ref()?.linked_game_id()
+    }
+    pub(super) fn has_frozen_game(&self) -> bool {
+        self.detached_ultimate.as_ref().and_then(|d|d.live_screen.as_ref()).is_some_and(|s|s.frozen_game())
+    }
+    pub(super) fn library_freeze(
+        &mut self, ctx: &egui::Context, target: &UltimateTarget, tool: super::games::FreezeTool,
+    ) -> Result<(), String> {
+        use super::games::FreezeTool;
+        let info=if let FreezeTool::Game(path)=&tool {Some(self.games.launch_info(path.as_deref(),None))}else{None};
+        let screen = self.freeze_screen(ctx, target)?;
+        if screen.freeze_tool_busy() {
+            return Err("Finish the current freeze session first".into());
+        }
+        match tool {
+            FreezeTool::Game(path) => {screen.open_library_game(path);screen.set_launch_info(info.unwrap());},
+            FreezeTool::Diagnostics => screen.open_freeze_diagnostics(),
+            FreezeTool::TestCartridges => screen.open_test_cartridges(),
+        }
+        Ok(())
+    }
+    fn freeze_screen(&mut self,ctx:&egui::Context,target:&UltimateTarget)->Result<&mut live_screen::LiveScreen,String>{
+        if self.detached_ultimate.is_none() {
+            let mut dialog=UltimateDialog::new(None,vec![target.clone()]);
+            dialog.refresh=false;
+            dialog.open_live(ctx,0,self.settings.live_picture,self.settings.live_audio);
+            if dialog.live_screen.is_none() {return Err(dialog.error.unwrap_or_else(||"Could not open Live View".into()));}
+            self.detached_ultimate=Some(Box::new(dialog));
+        }
+        let dialog=self.detached_ultimate.as_mut().unwrap();
+        if dialog.pending.is_some() || dialog.confirm_machine.is_some() { return Err("Finish the pending Ultimate action first".into()); }
+        let screen=dialog.live_screen.as_mut()
+            .filter(|s|s.control_target.site==target.site && s.control_target.http_port==target.http_port)
+            .ok_or("Close the other Ultimate session first")?;
+        ctx.send_viewport_cmd_to(live_window::live_viewport_id(), egui::ViewportCommand::Focus);
+        Ok(screen)
+    }
+
+    pub(super) fn track_before_play(&mut self, ctx: &egui::Context, target:&UltimateTarget)
+        -> Result<std::sync::mpsc::Receiver<Result<(),String>>,String> {
+        if self.detached_ultimate.is_none() {
+            let mut dialog=UltimateDialog::new(None,vec![target.clone()]);
+            dialog.refresh=false;
+            dialog.open_live(ctx,0,self.settings.live_picture,self.settings.live_audio);
+            if dialog.live_screen.is_none() {
+                return Err(dialog.error.unwrap_or_else(||"Could not open Live View.".into()));
+            }
+            self.detached_ultimate=Some(Box::new(dialog));
+        }
+        let dialog=self.detached_ultimate.as_ref().unwrap();
+        let screen=dialog.live_screen.as_ref()
+            .filter(|s|s.control_target.site==target.site && s.control_target.http_port==target.http_port)
+            .ok_or("Close the other Ultimate session before starting tracked play.")?;
+        if dialog.pending.is_some() || dialog.confirm_machine.is_some() {
+            return Err("Finish the current Ultimate action first.".into());
+        }
+        let session=screen.session.as_ref().map_err(Clone::clone)?;
+        session.track_hardware(true)
     }
 
     fn ultimate_controller(&mut self, mut dialog: UltimateDialog) -> Box<UltimateDialog> {
@@ -963,10 +1090,17 @@ impl MonkeyCommanderApp {
 
     fn poll_ultimate(&mut self, d: &mut UltimateDialog) {
         let replaces_game = d.pending.as_ref().is_some_and(|p| p.replaces_game);
-        d.poll(&mut self.ultimate_disk_sets);
+        let ports = d.poll(&mut self.ultimate_disk_sets);
         if replaces_game && d.pending.is_none() && d.error.is_none()
             && let Some(index) = d.selected {
             self.games.end_game(&d.targets[index]);
+        }
+        if let Some(event) = ports && let Some(index) = d.selected
+            && let Err(e) = self.games.port_event(&d.targets[index], event) {
+            self.toast(e, true);
+        }
+        if let Some(screen) = &mut d.live_screen {
+            screen.refresh_game_ports(&self.games);
         }
         if let Some((key, mode)) = d.save_mode.take() {
             let mut changed = if mode == MountMode::ReadWrite {
@@ -1120,7 +1254,7 @@ mod tests {
                 ..Default::default()
             }, |ui| {
                 if let Some(status) = status {
-                    status.show_peripherals(ui);
+                    status.show_peripherals(ui, Some("Monkey Freeze 0.9"));
                     status.show_details(ui);
                 }
             });
@@ -1131,7 +1265,7 @@ mod tests {
             }).collect::<std::collections::HashMap<_, _>>()
         };
         let collapsed = render(Some(&status), vec![]);
-        for value in ["DOS emulation", "73,DOS,00,00", "/Temp/", tr!("Не выбран", "None configured"),
+        for value in ["Monkey Freeze 0.9", "DOS emulation", "73,DOS,00,00", "/Temp/", tr!("Не выбран", "None configured"),
             tr!("Отключено", "Disabled"), tr!("Включено", "Enabled")] {
             assert!(collapsed.contains_key(value), "Expected {value}");
         }
@@ -1239,6 +1373,7 @@ mod tests {
             image_file: "Saves.d64".into(), image_path: "/USB0/".into(),
         };
         dialog.apply(Update {
+            ports: None,
             command: Err("Disk is busy".into()),
             status: Some(Status {
             peripherals: Ok(PeripheralStatus { drives: vec![drive.clone()], iec: None, printer: None }),
@@ -1254,6 +1389,12 @@ mod tests {
     fn device_paths_require_the_matching_ftp_session() {
         let site = Site::parse_url("ftp://anonymous@ultimate").unwrap();
         let file = site.path("/USB0/Game Disk.d64");
+        let view = remote_path::d64_view(&file).unwrap();
+        let member = view.join("SHAMAN.prg");
+        assert!(disk_program(&member));
+        assert_eq!(remote::site_for(&member), Some(site.clone()));
+        assert!(!disk_program(&view.join("SHAMAN.seq")));
+        assert!(!disk_program(&site.path("/USB0/Game Disk.d64/SHAMAN.prg")));
         assert_eq!(source_on(&file, &site), Some(MediaSource::Device("/USB0/Game Disk.d64".into())));
         let bin = site.path("/USB0/1942 (Music v1).BIN");
         assert!(supports_file(&bin));

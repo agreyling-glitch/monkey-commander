@@ -5,7 +5,8 @@ $ErrorActionPreference = 'Stop'
 $downloads = 'downloads/monkey-commander-windows-x64.zip', 'downloads/monkey-commander-windows-x64.msi'
 $publicFiles = @(
     'index.html', 'third-party-notices.html', 'styles.css', 'tour.js',
-    'assets/monkey-commander.svg', 'assets/c64-studio.png',
+    'assets/monkey-commander.svg', 'assets/c64-studio.png', 'assets/dual-pane-workspace.png',
+    'assets/game-library.png', 'assets/live-screen.png', 'assets/sid-studio.png', 'assets/assembly64.png', 'assets/interactive-menu.png',
     'downloads/version.json', '_headers'
 ) + @($downloads | ForEach-Object { $_; "$_.sha256" })
 

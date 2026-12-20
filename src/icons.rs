@@ -121,6 +121,7 @@ pub enum Glyph {
     ArrowDown,
     Minus,
     Refresh,
+    Wake,
     Columns,
     Gear,
     FolderPlus,
@@ -402,6 +403,12 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
         }
         Glyph::Minus => {
             p.line_segment([at(0.22, 0.5), at(0.78, 0.5)], s);
+        }
+        Glyph::Wake => {
+            p.add(Shape::line(vec![
+                at(0.58, 0.06), at(0.17, 0.56), at(0.46, 0.56),
+                at(0.40, 0.94), at(0.83, 0.42), at(0.54, 0.42), at(0.58, 0.06),
+            ], s));
         }
         Glyph::Refresh => {
             let n = 20;

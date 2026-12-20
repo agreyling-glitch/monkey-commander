@@ -808,6 +808,7 @@ impl MonkeyCommanderApp {
                         let is_dir = h.is_dir;
                         resp.context_menu(|ui| {
                             menu_style(ui, 260.0);
+                            menubar::group_heading(ui, tr!("Результат поиска", "Search result"));
                             let items = [
                                 (Glyph::ArrowRight, tr!("Перейти к файлу", "Go to file"), "Enter", true, Act::GoTo),
                                 (Glyph::Eye, tr!("Просмотр", "View"), "F3", !is_dir && !in_zip, Act::View),
@@ -816,7 +817,7 @@ impl MonkeyCommanderApp {
                                 (Glyph::Copy, tr!("Копировать путь", "Copy path"), "", true, Act::CopyPath),
                             ];
                             for (g, label, key, en, a) in items {
-                                if menu_item_icon(ui, Some(g), label, key, en, false).clicked() {
+                                if menubar::context_item(ui, g, label, key, en, false).clicked() {
                                     clicked = Some(i);
                                     row_act = Some(a);
                                     ui.close();

@@ -2,6 +2,56 @@
 use super::*;
 
 impl Library {
+    pub(super) fn use_saved_cover(
+        &mut self,
+        owner: usize,
+        image: image::RgbImage,
+    ) -> Result<(), String> {
+        use sha2::{Digest, Sha256};
+        let library = self.path.as_deref().ok_or("Game Library is unavailable")?;
+        let dir = library
+            .parent()
+            .ok_or("Missing library folder")?
+            .join("Saved game covers");
+        let title = self
+            .index
+            .titles
+            .get(owner)
+            .ok_or("Game no longer in library")?;
+        let mut png = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        let bytes = png.into_inner();
+        let file = dir.join(format!("{:x}.png", Sha256::digest(&bytes)));
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        if !file.exists() || read(&file, bytes.len())? != bytes {
+            monkey_commander_infra::write_settings_file(&file, &bytes)
+                .map_err(|e| e.to_string())?;
+        }
+
+        let old = title
+            .members
+            .iter()
+            .map(|&i| (i, self.db.games[i].art.clone()))
+            .collect::<Vec<_>>();
+        let downloaded = self.db.prefer_downloaded.contains(&title.key);
+        self.db.set_local_cover(title, Some(file.clone()));
+        if let Err(e) = self.db.save(library) {
+            for (i, art) in old {
+                self.db.games[i].art = art;
+            }
+            if downloaded {
+                self.db.prefer_downloaded.insert(title.key.clone());
+            }
+            return Err(e);
+        }
+        self.covers.remove(&file);
+        self.index.titles[owner].art = Some(file);
+        self.metadata.show_cover();
+        Ok(())
+    }
+
     pub(super) fn cover_button(&mut self, ui: &mut Ui, dirty: &mut bool) {
         let title = self.index.title(self.selected);
         if ui
@@ -44,19 +94,15 @@ impl Library {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_height((height - 22.).max(100.));
-                self.game_header(ui, target, dirty);
+                self.game_header(ui, target, dirty, cmd);
                 ui.add_space(2.);
-                if self.tab == 4 && !self.states.available() {
-                    self.tab = 0;
-                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().button_padding.x = 4.;
                     ui.spacing_mut().item_spacing.x = 3.;
-                    for (tab, label) in ["Overview", "Versions", "Music", "Config", "Save states"]
+                    for (tab, label) in ["Overview", "Versions", "Music", "Config"]
                         .iter()
                         .enumerate()
                     {
-                        if tab == 4 && !self.states.available() { continue; }
                         if ui.selectable_value(&mut self.tab, tab, *label).clicked()
                             && matches!(tab, 1 | 2)
                             && let Some(&j) = self
@@ -81,12 +127,8 @@ impl Library {
                     .show(ui, |ui| {
                         ui.set_width((ui.available_width() - 9.).max(100.));
                         ui.spacing_mut().button_padding.x = 9.;
-                        if self.tab == 4 {
-                            self.states.panel(ui, target.filter(|_| self.job.is_none()));
-                            return;
-                        }
                         let overview = self.tab == 0;
-                        let compact = available < 380.;
+                        let compact = available < 320.;
                         if overview && !compact {
                             self.inspector_art(
                                 ui,

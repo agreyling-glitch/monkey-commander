@@ -37,17 +37,6 @@ window.addEventListener("hashchange", () => {
   openGuide(location.hash);
 });
 
-const demo = document.querySelector(".firmware-demo");
-const modes = demo.querySelector('[role="group"]');
-modes.hidden = false;
-const buttons = [...modes.querySelectorAll("button")];
-for (const button of buttons) {
-  button.addEventListener("click", () => {
-    demo.classList.toggle("modern", button === buttons[1]);
-    for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
-  });
-}
-
 async function checkVersion(installed) {
   const status = document.getElementById("update-status");
   const valid = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
@@ -70,3 +59,41 @@ async function checkVersion(installed) {
   }
 }
 checkVersion(new URLSearchParams(location.search).get("installed"));
+
+// Keep the direct PNG link usable without dialog support and for new tabs.
+const viewer = document.getElementById("screenshot-viewer");
+if (viewer.showModal) {
+  const canvas = viewer.querySelector("[role=region]");
+  const zoom = viewer.querySelector("[type=button]");
+  const title = viewer.querySelector("#viewer-title");
+  function setActualSize(actual) {
+    canvas.classList.toggle("actual-size", actual);
+    zoom.textContent = actual ? "Fit to window" : "Actual size";
+    canvas.scrollTo(0, 0);
+  }
+  for (const link of document.querySelectorAll(".tour-shot")) {
+    link.setAttribute("aria-haspopup", "dialog");
+    link.addEventListener("click", event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      const thumbnail = link.querySelector("img");
+      const screenshot = thumbnail.cloneNode();
+      screenshot.loading = "eager";
+      title.textContent = link.dataset.title;
+      const { width, height } = screenshot;
+      canvas.style.setProperty("--native-width", width + "px");
+      canvas.style.setProperty("--ratio", width / height);
+      canvas.replaceChildren(screenshot);
+      setActualSize(false);
+      viewer.showModal();
+      // Prefer native resolution if fitting a short viewport would shrink the preview.
+      if (screenshot.clientWidth <= thumbnail.clientWidth && width > screenshot.clientWidth) {
+        setActualSize(true);
+      }
+    });
+  }
+  zoom.addEventListener("click", () => setActualSize(!canvas.classList.contains("actual-size")));
+  viewer.addEventListener("click", event => {
+    if (event.target === viewer) viewer.close();
+  });
+}

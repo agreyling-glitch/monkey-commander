@@ -1,6 +1,26 @@
 use super::*;
 use crate::app::menubar::{action_menu, bar, settings_menu};
 
+// Keep related settings in one popup, including on displays too narrow for flyouts.
+fn pages(ui: &mut Ui, id: &str, labels: &[&str]) -> usize {
+    // The popup may add or remove its scroll area when the selected page changes height.
+    // Keep the selection on the viewport, independent of that temporary child UI.
+    let key = egui::Id::unique(("live-menu-page", ui.ctx().viewport_id(), id));
+    let mut active = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().button_padding = vec2(8., 4.);
+        ui.spacing_mut().item_spacing.x = 3.;
+        for (index, label) in labels.iter().enumerate() {
+            if ui.selectable_label(active == index, *label).clicked() {
+                active = index;
+                ui.data_mut(|d| d.insert_temp(key, index));
+            }
+        }
+    });
+    menu_sep(ui);
+    active
+}
+
 impl LiveScreen {
     pub(super) fn joystick_controls(&self, ui: &mut Ui, ready: bool, chosen: &mut Option<PaneCommand>) {
         ui.set_width((ui.ctx().content_rect().width() - 50.).clamp(310., 376.));
@@ -33,26 +53,14 @@ impl LiveScreen {
         let available = !close && !self.closing && self.folder_picker.is_none();
         let mut restart = false;
         bar(ui, "ultimate-live-menubar", |ui| {
-            let width = ui.ctx().content_rect().width();
-            let compact = width < 535.0;
-            // Keep the complete set of labels when there isn't room for all nine icons.
-            let show_icons = width >= tr!(950., 830.);
-            let icon = |glyph| show_icons.then_some(glyph);
-            if show_icons && width < tr!(1040., 940.) {
-                ui.spacing_mut().button_padding.x = 5.;
-            }
-            if !show_icons {
-                ui.spacing_mut().button_padding.x = 5.;
-            }
-            if compact {
-                ui.spacing_mut().button_padding.x = if width < 400. { 1. } else { 2. };
-                ui.spacing_mut().item_spacing.x = 2.;
-            }
-            action_menu(ui, icon(Glyph::Video), tr!("Поток", "Stream"), 220.0, |ui| {
+            let width = ui.available_width();
+            let icon = |glyph: Glyph| (width >= tr!(670., 570.)).then_some(glyph);
+            ui.spacing_mut().button_padding.x = if width < 400. { 3. } else { 7. };
+            let quick = width >= tr!(525., 450.);
+            action_menu(ui, icon(Glyph::Video), tr!("Поток", "Stream"), 255.0, |ui| {
+                menubar::group_heading(ui, tr!("Подключение", "Connection"));
                 if finished {
-                    if menu_item_icon(
-                        ui,
-                        Some(Glyph::Video),
+                    if menubar::context_item(ui, Glyph::Video,
                         tr!("Запустить поток", "Start stream"),
                         "",
                         available && self.keyboard().idle() && !powering_off,
@@ -63,9 +71,7 @@ impl LiveScreen {
                         restart = true;
                         ui.close();
                     }
-                } else if menu_item_icon(
-                    ui,
-                    Some(Glyph::StopPlayback),
+                } else if menubar::context_item(ui, Glyph::StopPlayback,
                     tr!("Остановить поток", "Stop stream"),
                     "",
                     available && !matches!(status, VideoStatus::Stopping),
@@ -79,8 +85,35 @@ impl LiveScreen {
                     ui.close();
                 }
                 menu_sep(ui);
+                if menubar::context_item(ui, Glyph::Game, tr!("Игровой режим", "Gaming Mode"),
+                    "Ctrl+F11", available && running && !powering_off, false).clicked() {
+                    ui.close();
+                    self.toggle_gaming(ui.ctx());
+                }
+                menubar::group_heading(ui, tr!("Задержка потока", "Stream latency"));
+                for (profile, hint) in [
+                    (LatencyProfile::Quality,
+                        tr!("Полные эффекты, буфер звука 24 мс", "Full effects and a 24 ms audio buffer target")),
+                    (LatencyProfile::Balanced,
+                        tr!("Полные эффекты, буфер звука 12 мс", "Full effects, later frame pickup and a 12 ms audio buffer target")),
+                    (LatencyProfile::LowLatency,
+                        tr!("Упрощённые эффекты ЭЛТ только при просмотре, буфер звука 8 мс",
+                            "Lighter live CRT effects and an 8 ms audio buffer target. Try Balanced if sound breaks up.")),
+                ] {
+                    if live_option(ui, Glyph::Video, latency_label(profile), self.latency == profile, available, "")
+                        .on_hover_text(hint).clicked() {
+                        self.set_latency(profile);
+                        ui.close();
+                    }
+                }
+                if live_option(ui, Glyph::Info, tr!("Диагностика потока", "Performance diagnostics"),
+                    self.diagnostics.is_some(), available, "").clicked() {
+                    self.toggle_diagnostics(ui);
+                    ui.close();
+                }
+                menu_sep(ui);
                 #[cfg(windows)]
-                if menu_item_icon(ui, Some(Glyph::Gear), tr!("Настроить брандмауэр…", "Configure firewall…"), "", available, false).clicked() {
+                if menubar::context_item(ui, Glyph::Gear, tr!("Настроить брандмауэр…", "Configure firewall…"), "", available, false).clicked() {
                     self.release_keyboard();
                     if let Err(err) = crate::live_firewall::open(&self.target.site.host) {
                         self.keyboard().error = Some(err.to_string());
@@ -91,52 +124,60 @@ impl LiveScreen {
                     if running && self.texture.is_some() {
                         let standard = if native[1] == 240 { "NTSC" } else { "PAL" };
                         menu_sep(ui);
-                        menu_title(ui, &format!("{standard}  ·  {} × {}", native[0], native[1]));
+                        menubar::group_heading(ui, &format!("{standard}  ·  {} × {}", native[0], native[1]));
                     }
                     if running && session.is_multicast() {
-                        menu_title(ui, tr!("Групповая рассылка в LAN", "LAN multicast"));
+                        menubar::group_heading(ui, tr!("Групповая рассылка в LAN", "LAN multicast"));
                     }
                 }
             });
             settings_menu(ui, icon(Glyph::Camera), tr!("Захват", "Capture"), 245.0, |ui| {
-                if menu_item_icon(ui, Some(Glyph::Camera), tr!("Снимок экрана", "Screen shot"), "Alt+F2", available && self.texture.is_some(), false).clicked() {
+                menubar::group_heading(ui, tr!("Снимки", "Screenshots"));
+                if menubar::context_item(ui, Glyph::Camera, tr!("Снимок экрана", "Screen shot"), "Alt+F2", available && self.texture.is_some(), false).clicked() {
                     self.screenshot_requested = true;
                     ui.close();
                     ui.ctx().request_repaint();
                 }
+                if live_option(ui, Glyph::Folder, tr!("Снимок в папку", "Capture to folder"), prefs.enabled, available, "").clicked() {
+                    self.toggle_capture_folder(ui.ctx(), prefs);
+                    ui.close();
+                    ui.ctx().request_repaint();
+                }
                 if self.keyboard().checkpoint_linked {
-                    ui.separator();
-                    ui.strong("Game save states");
+                    context_group(ui, tr!("Состояния игры", "Game save states"));
                     let mut keys = self.keyboard();
                     ui.checkbox(&mut keys.checkpoint_keys, "Use F6 / F8 for save states")
                         .on_hover_text("While enabled these keys are reserved for quick save and load.");
                     for (load, label, key) in [(false, "Quick save", "F6"), (true, "Quick load", "F8")] {
-                        if menu_item_icon(ui, Some(Glyph::Game), label, if keys.checkpoint_keys { key } else { "" },
+                        if menubar::context_item(ui, Glyph::Game, label, if keys.checkpoint_keys { key } else { "" },
                             machine_ready && available && !powering_off && (load || keys.freeze.enabled()), false).clicked() {
                             keys.checkpoint_load = Some(load);
                             ui.close();
                             ui.ctx().request_repaint();
                         }
                     }
-                    ui.separator();
                 }
+                context_group(ui, tr!("Запись", "Recording"));
                 let recording = self.recording.is_some();
                 let ready = running && available && !powering_off && self.texture.is_some()
                     && self.session.as_ref().is_ok_and(|s| s.audio_status() == AudioStatus::Playing);
                 let label = if recording { tr!("Остановить запись", "Stop recording") } else { tr!("Начать запись…", "Start recording…") };
                 let can_start = ready && machine_ready && self.finishing.is_none() && !self.control_target.client.video_standard_busy();
-                if menu_item_icon(ui, Some(Glyph::Video), label, "", recording || can_start, false).clicked() {
+                if menubar::context_item(ui, Glyph::Video, label, "", recording || can_start, false).clicked() {
                     ui.close();
                     if recording { self.finish_recording(); } else { self.start_recording(ui.ctx(), prefs, native); }
                 }
-                ui.add_enabled_ui(available && !recording, |ui| {
-                    let row = ui.menu_button(tr!("Параметры записи", "Recording settings"), |ui| {
+                let settings = tr!("Параметры записи", "Recording settings");
+                if available && !recording {
+                    super::super::pane_menu::submenu(ui, Glyph::Gear, settings, |ui| {
                         menu_scroll(ui, |ui| capture::settings(ui, prefs));
-                    }).response;
-                    super::super::pane_menu::submenu_icon(ui, row, Glyph::Gear);
-                });
+                    });
+                } else {
+                    menubar::context_item(ui, Glyph::Gear, settings, "›", false, false);
+                }
+                context_group(ui, tr!("Повтор", "Replay"));
                 let armed = self.replay.buffer.is_some();
-                if live_option(ui, Glyph::Video, tr!("Буфер повтора (30 с)", "Keep last 30 seconds"), armed, ready || armed, "").clicked() {
+                if live_option(ui, Glyph::Video, tr!("Мгновенный повтор", "Instant replay"), armed, ready || armed, "").clicked() {
                     ui.close();
                     if armed {
                         self.disable_replay();
@@ -146,23 +187,28 @@ impl LiveScreen {
                         self.choose_capture_folder(ui.ctx(), prefs, capture::FolderPurpose::Replay);
                     }
                 }
-                if menu_item_icon(ui, Some(Glyph::Video), tr!("Сохранить последние 30 секунд", "Save last 30 seconds"), "Alt+F3", available && armed && self.replay.worker.is_none(), false).clicked() {
+                if armed && live_option(ui, Glyph::Video, tr!("Шкала повтора", "Replay timeline"), self.replay.visible, true, "").clicked() {
+                    self.replay.visible = !self.replay.visible;
+                    if !self.replay.visible { self.replay.live(); }
+                    ui.close();
+                }
+                if menubar::context_item(ui, Glyph::Video, tr!("Сохранить последние 30 секунд", "Save last 30 seconds"), "Alt+F3", available && armed && self.replay.worker.is_none(), false).clicked() {
                     ui.close();
                     self.replay.requested = true;
                 }
-                if live_option(ui, Glyph::Folder, tr!("Снимок в папку", "Capture to folder"), prefs.enabled, available, "").clicked() {
-                    self.toggle_capture_folder(ui.ctx(), prefs);
-                    ui.close();
-                    ui.ctx().request_repaint();
-                }
             });
-            settings_menu(ui, icon(Glyph::Image), if compact { tr!("Вид", "View") } else { tr!("Изображение", "Picture") }, 280.0, |ui| {
-                if menu_item_icon(ui, Some(Glyph::Fullscreen), tr!("Полный экран", "Full screen"), "F11", available, false).clicked() {
+            settings_menu(ui, icon(Glyph::Image), tr!("Медиа", "Media"), 280., |ui| {
+                if pages(ui, "media", &[tr!("Изображение", "Picture"), tr!("Звук", "Audio")]) == 1 {
+                    self.audio_menu(ui, running && available && !powering_off, available && machine_ready && !powering_off);
+                    return;
+                }
+                menubar::group_heading(ui, tr!("Экран", "Display"));
+                if menubar::context_item(ui, Glyph::Fullscreen, tr!("Полный экран", "Full screen"), "F11", available, false).clicked() {
                     ui.close();
                     self.toggle_fullscreen(ui.ctx());
                 }
                 menu_sep(ui);
-                if picture::controls(ui, &mut self.picture) {
+                if menu_scroll(ui, |ui| picture::controls(ui, &mut self.picture, &mut self.immersion, !self.monitor_off && self.texture.is_some())) {
                     self.release_keyboard();
                     #[cfg(windows)]
                     let owner = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow() as isize };
@@ -180,40 +226,39 @@ impl LiveScreen {
                     }
                 }
             });
-            settings_menu(ui, icon(Glyph::Music), tr!("Звук", "Audio"), 280., |ui| {
-                self.audio_menu(ui, running && available && !powering_off, available && machine_ready && !powering_off);
-            });
             ui.add_enabled_ui(running && available && !powering_off, |ui| {
-                settings_menu(ui, icon(Glyph::Keyboard), if compact { tr!("Клав.", "Keys") } else { tr!("Клавиатура", "Keyboard") }, 252.0, |ui| {
-                    self.keyboard().controls(ui, &self.target.client);
-                });
-                settings_menu(ui, icon(Glyph::Joystick), tr!("Джойстик", "Joystick"), if compact { 310. } else { 376. }, |ui| {
-                    self.joystick_controls(ui, machine_ready, chosen);
-                });
-            });
-            let drives_visible = width >= 540.;
-            let performance_visible = width >= tr!(760., 650.);
-            if drives_visible {
-                settings_menu(ui, icon(Glyph::Drive), tr!("Диски", "Drives"), 318., |ui| {
-                    if let Some(cmd) = super::super::drives::menu(ui, &self.control_target, available && machine_ready && !powering_off) {
-                        *chosen = Some(cmd);
-                        ui.close();
+                settings_menu(ui, icon(Glyph::Keyboard), tr!("Ввод", "Input"), 310., |ui| {
+                    if pages(ui, "input", &[tr!("Клавиатура", "Keyboard"), tr!("Джойстик", "Joystick")]) == 0 {
+                        self.keyboard().controls(ui, &self.target.client);
+                    } else {
+                        self.joystick_controls(ui, machine_ready, chosen);
                     }
                 });
-            }
-            if performance_visible {
-                super::super::firmware_control(ui, &self.control_target, Feature::Performance, |ui| {
-                    settings_menu(ui, icon(Glyph::Performance), tr!("Производительность", "Performance"), 314., |ui| {
-                        if let Some(cmd) = super::super::performance::menu(ui, &self.control_target, available && machine_ready && !powering_off) {
+            });
+            ui.add_enabled_ui(available, |ui| settings_menu(ui, icon(Glyph::Microchip), tr!("Машина", "Machine"), 318., |ui| {
+                let ready = machine_ready && !powering_off;
+                match pages(ui, "machine", &["C64", tr!("Диски", "Drives"), tr!("Производительность", "Performance")]) {
+                    1 => {
+                        if let Some(cmd) = super::super::drives::menu(ui, &self.control_target, ready) {
                             *chosen = Some(cmd);
                             ui.close();
                         }
-                    });
-                });
-            }
-            ui.add_enabled_ui(available, |ui| action_menu(ui, icon(Glyph::Microchip), "C64", 186.0, |ui| {
+                        return;
+                    }
+                    2 => {
+                        super::super::firmware_control(ui, &self.control_target, Feature::Performance, |ui| {
+                            if let Some(cmd) = super::super::performance::menu(ui, &self.control_target, ready) {
+                                *chosen = Some(cmd);
+                                ui.close();
+                            }
+                        });
+                        return;
+                    }
+                    _ => {}
+                }
                 let command = super::super::pane_menu::command_rows(
-                    ui, &self.control_target, machine_ready && !powering_off, !drives_visible, !performance_visible, self.keyboard().freeze,
+                    ui, &self.control_target,
+                    ready, false, false,
                 );
                 if command == Some(PaneCommand::Live) && finished && self.keyboard().idle() {
                     restart = true;
@@ -221,6 +266,34 @@ impl LiveScreen {
                     *chosen = command;
                 }
             }));
+            if quick {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(available, |ui| {
+                        if icon_btn(ui, Glyph::Fullscreen, TEXT(), tr!("Полный экран (F11)", "Full screen (F11)")).clicked() {
+                            self.toggle_fullscreen(ui.ctx());
+                        }
+                        let (icon, tint, tip) = if self.playback.muted {
+                            (Glyph::Mute, ORANGE, tr!("Включить звук", "Unmute"))
+                        } else {
+                            (Glyph::Music, TEXT(), tr!("Выключить звук", "Mute"))
+                        };
+                        if icon_btn(ui, icon, tint, tip).clicked() {
+                            self.playback.muted = !self.playback.muted;
+                        }
+                        ui.add_enabled_ui(self.texture.is_some(), |ui| {
+                            if icon_btn(ui, Glyph::Camera, TEXT(), tr!("Снимок экрана (Alt+F2)", "Screen shot (Alt+F2)")).clicked() {
+                                self.screenshot_requested = true;
+                                ui.ctx().request_repaint();
+                            }
+                        });
+                        // Keep the three existing buttons in place on narrow windows.
+                        if ui.available_width() >= 40. {
+                            self.joystick_mode.quick_swap(ui, machine_ready && !powering_off, chosen);
+                        }
+                        ui.separator();
+                    });
+                });
+            }
         });
         restart
     }
@@ -231,13 +304,7 @@ impl LiveScreen {
             ui.label(tr!("Выбор папки…", "Choosing folder…"));
             if ui.button(tr!("Отмена", "Cancel")).clicked() { self.folder_picker = None; }
         }
-        if self.replay.worker.is_some() { ui.label(tr!("Сохранение повтора…", "Saving replay…")); }
-        else if self.replay.buffer.is_some() { ui.weak(tr!("Буфер повтора включён", "Replay buffer on")); }
-        if let Some((_, recording)) = &self.finishing {
-            ui.spinner();
-            ui.label(tr!("Сохранение записи…", "Saving recording…"));
-            if let Some(percent) = recording.progress() { ui.label(format!("{percent}%")); }
-        }
+        if self.replay.buffer.is_some() { ui.weak(tr!("Буфер повтора включён", "Replay buffer on")); }
         if self.recording.is_some() { ui.colored_label(RED, tr!("● Запись", "● Recording")); }
         if let Some(message) = &self.capture_message { ui.label(message); }
         match status {
@@ -270,7 +337,9 @@ impl LiveScreen {
                             ui.weak(tr!("Ожидание звука…", "Waiting for audio…"));
                         }
                         AudioStatus::Playing => {
-                            if self.playback.muted || self.playback.volume == 0 {
+                            if self.monitor_off {
+                                ui.weak(tr!("Монитор выключен", "Monitor off"));
+                            } else if self.playback.muted || self.playback.volume == 0 {
                                 ui.weak(tr!("Звук на ПК выключен", "PC audio muted"));
                             }
                         }

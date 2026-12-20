@@ -79,7 +79,9 @@ pub(super) fn paint(
     video: Option<&egui::TextureHandle>,
     settings: LivePicture,
     fullscreen: bool,
+    preserve_aspect: bool,
     artwork: &mut Option<Artwork>,
+    preview: picture::Preview<'_>,
 ) -> (Option<Rect>, Option<Rect>) {
     ui.painter().rect_filled(canvas, 0.0, Color32::BLACK);
     let frame = (settings.monitor_frame && !fullscreen).then(|| {
@@ -93,14 +95,17 @@ pub(super) fn paint(
         (artwork.texture.id(), bezel, glass, keyboard)
     });
     let screen = frame.map_or(canvas, |(_, _, glass, _)| glass);
+    if video.is_none() && screen.is_positive() {
+        sunset::paint(ui, screen);
+    }
     let picture = video.map(|texture| {
         let source = source_rect(native, settings.hide_border);
-        let picture = if fullscreen {
+        let picture = if fullscreen && !preserve_aspect {
             screen
         } else {
             Rect::from_center_size(screen.center(), display_size(native[1], source.size(), screen.size()))
         };
-        picture::paint(ui, picture, texture, source, settings);
+        picture::paint(ui, picture, texture, source, settings, 0., preview);
         picture
     });
     if let Some((id, bezel, _, _)) = frame {
@@ -148,7 +153,7 @@ mod tests {
                     },
                     |ui| {
                         let keyboard =
-                            paint(ui, canvas, [384, 272], None, settings, false, &mut artwork).1.unwrap();
+                            paint(ui, canvas, [384, 272], None, settings, false, false, &mut artwork, Default::default()).1.unwrap();
                         let art = artwork.as_ref().unwrap();
                         let (bezel, glass) = art.layout(canvas);
                         assert!(canvas.contains_rect(keyboard) && glass.bottom() < keyboard.top());
@@ -156,7 +161,7 @@ mod tests {
                         key_position = bezel.min
                             + (art.keyboard.min.to_vec2() + vec2(410., 262.))
                                 * (bezel.width() / art.texture.size_vec2().x);
-                        if let Some(key) = keycaps::show(ui, keyboard, Some(&capture), true) {
+                        if let Some(key) = keycaps::show(ui, keyboard, Some(&capture), true, None) {
                             clicked = Some(key);
                         }
                     },

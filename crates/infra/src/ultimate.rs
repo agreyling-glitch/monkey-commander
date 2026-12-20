@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod configuration;
+pub mod firmware;
 mod compatibility;
 pub use compatibility::Feature;
 pub mod sound;
@@ -13,7 +14,7 @@ mod discovery;
 pub mod wake;
 pub use discovery::{DiscoveredDevice, discover, discover_on_port};
 mod freeze;
-pub use freeze::{CheckpointMemory, FroggerMemory, NativeGame, action_replay, frogger_checkpoint, wizball_checkpoint};
+pub use freeze::{monkey, CheckpointMemory, FroggerMemory, NativeGame, action_replay, frogger_checkpoint, wizball_checkpoint};
 mod hucky;
 mod sid;
 pub mod keyboard;
@@ -296,6 +297,12 @@ impl MountRecord {
     }
 }
 
+// Separate windows can open independent clients for the same Ultimate.
+// Keep launch history in this process only, keyed by the device URL.
+type CartridgeHistory = Mutex<std::collections::HashMap<String, String>>;
+static TEMPORARY_CARTRIDGES: std::sync::LazyLock<CartridgeHistory> =
+    std::sync::LazyLock::new(Default::default);
+
 pub struct UltimateClient {
     agent: Agent,
     base: String,
@@ -516,6 +523,11 @@ impl UltimateClient {
             .map(|_| ())
     }
 
+    /// Last acknowledged launch, which can differ from the hardware after external changes.
+    pub fn temporary_cartridge(&self) -> Option<String> {
+        TEMPORARY_CARTRIDGES.lock().unwrap().get(&self.base).cloned()
+    }
+
     pub fn machine(&self, action: MachineAction) -> Result<MachineReply, String> {
         let _guard = self.lock_mount_changes()?;
         if matches!(action, MachineAction::Reboot | MachineAction::PowerOff) {
@@ -530,6 +542,9 @@ impl UltimateClient {
             MachineAction::MenuButton => "machine:menu_button",
         };
         let reply = self.put_machine_or_drive_command(route, action == MachineAction::PowerOff)?;
+        if matches!(action, MachineAction::Reboot | MachineAction::PowerOff) {
+            TEMPORARY_CARTRIDGES.lock().unwrap().remove(&self.base);
+        }
         if matches!(action, MachineAction::Reset | MachineAction::Reboot | MachineAction::PowerOff) {
             self.clear_sid();
         }
@@ -612,17 +627,15 @@ impl UltimateClient {
 
     /// Use a single immutable image for the mount and the DMA upload. Hold the
     /// media lock across both commands so another local request cannot swap disks.
-    pub fn mount_and_run_d64(
+    pub fn mount_and_run_disk(
         &self, drive: Drive, path: &Path, bytes: std::sync::Arc<[u8]>, slot: Option<usize>,
     ) -> Result<String, String> {
-        if crate::d64::DiskFormat::for_path(path) != Some(crate::d64::DiskFormat::D64) {
-            return Err("Select a D64 disk image.".into());
-        }
-        let directory = crate::d64::parse_directory(&bytes)?;
+        let format = crate::d64::DiskFormat::for_path(path).ok_or("Select a D64, D71 or D81 disk image.")?;
+        let directory = format.directory(&bytes)?;
         let entry = directory.entries.iter()
             .find(|e| e.runnable_prg() && slot.is_none_or(|s| s == e.slot))
             .ok_or("No readable PRG in this selection.")?;
-        let program = crate::d64::extract_file(&bytes, entry.slot)?;
+        let program = format.extract_file(&bytes, entry.slot)?;
         let load = usize::from(u16::from_le_bytes([program[0], program[1]]));
         if load + program.len() - 2 > 65536 {
             return Err("The PRG extends beyond C64 memory.".into());
@@ -779,6 +792,19 @@ impl UltimateClient {
             }
         };
         read_response::<serde::de::IgnoredAny>(response)?;
+        if action == MediaAction::RunCrt {
+            let mut name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if let MediaSource::Memory { bytes, .. } = source
+                && bytes.starts_with(b"C64 CARTRIDGE   ")
+                && let Some(header) = bytes.get(32..64)
+                && let Ok(title) = std::str::from_utf8(header.split(|b| *b == 0).next().unwrap_or_default())
+                && let Some(version) = title.trim().strip_prefix("MONKEY FREEZE ")
+                && version.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+            {
+                name = format!("Monkey Freeze {version}");
+            }
+            TEMPORARY_CARTRIDGES.lock().unwrap().insert(self.base.clone(), name);
+        }
         if let MediaAction::Mount { drive, mode } = action {
             let image = match source {
                 MediaSource::Device(image) => Some(image.clone()),

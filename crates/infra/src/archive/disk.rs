@@ -1,4 +1,4 @@
-//! D64 files presented as flat folders. Disk names are PETSCII and
+//! D64, D71 and D81 images presented as flat folders. Disk names are PETSCII and
 //! need not be unique or valid filenames on the destination filesystem.
 use super::{Entry, Meta, Reporter, missing};
 use crate::d64::{self, DirectoryEntry};
@@ -58,6 +58,7 @@ fn safe_name(entry: &DirectoryEntry) -> (String, String) {
 }
 
 pub(crate) struct Image {
+    format: d64::DiskFormat,
     data: Vec<u8>,
     entries: Vec<(String, DirectoryEntry)>,
 }
@@ -95,19 +96,21 @@ impl Image {
     pub(crate) fn open(path: &Path, cancel: &AtomicBool) -> io::Result<Self> {
         interrupted(cancel)?;
         let remote = monkey_commander_domain::remote::is_remote(path);
+        let format = d64::DiskFormat::for_path(path).ok_or_else(missing)?;
+        let max = format.max_bytes();
         let (data, reported) = if remote {
-            crate::xfer::read_limited(path, d64::MAX_IMAGE_BYTES + 1)?
+            crate::xfer::read_limited(path, max + 1)?
         } else {
-            super::read(path, d64::MAX_IMAGE_BYTES + 1, false, cancel)?
+            super::read(path, max + 1, false, cancel)?
         };
         interrupted(cancel)?;
-        if data.len() > d64::MAX_IMAGE_BYTES || reported > d64::MAX_IMAGE_BYTES as u64 {
+        if data.len() > max || reported > max as u64 {
             return Err(io::ErrorKind::FileTooLarge.into());
         }
         if reported != data.len() as u64 && !(remote && reported == 0) {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        let directory = d64::parse_directory(&data).map_err(invalid)?;
+        let directory = format.directory(&data).map_err(invalid)?;
         let mut used = HashSet::new();
         let mut counters = HashMap::<(String, String), usize>::new();
         let mut entries = Vec::with_capacity(directory.entries.len());
@@ -129,7 +132,7 @@ impl Image {
             }
             entries.push((name, entry));
         }
-        Ok(Self { data, entries })
+        Ok(Self { format, data, entries })
     }
 
     fn member(&self, path: &Path) -> io::Result<&DirectoryEntry> {
@@ -145,8 +148,22 @@ impl Image {
     }
 
     pub(crate) fn extract(&self, member: &Path) -> io::Result<Vec<u8>> {
-        d64::extract_file(&self.data, self.member(member)?.slot).map_err(invalid)
+        self.format.extract_file(&self.data, self.member(member)?.slot).map_err(invalid)
     }
+}
+
+/// Resolve the browser's sanitized, disambiguated filename against the same
+/// snapshot that will be mounted. Never fall back to the first program.
+pub fn disk_program(path: &Path) -> io::Result<(PathBuf, Arc<[u8]>, usize)> {
+    let (archive, member) = super::location(path).ok_or_else(missing)?;
+    let (image, member) = super::disk_location(&archive, &member)?.ok_or_else(missing)?;
+    let disk = Image::open(&image, &AtomicBool::new(false))?;
+    let entry = disk.member(&member)?;
+    if !entry.runnable_prg() {
+        return Err(invalid("The selected disk entry is not a readable PRG.".into()));
+    }
+    let slot = entry.slot;
+    Ok((image, disk.data.into(), slot))
 }
 
 fn metadata(entry: &DirectoryEntry) -> Meta {

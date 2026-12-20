@@ -93,17 +93,6 @@ pub fn parse_directory(bytes: &[u8]) -> Result<Directory, String> {
         |track, sector| sector_index(tracks, track, sector),
         read_error,
     )?;
-    let mut sizes = vec![SectorSize::Unknown; sectors];
-    for (i, reserved) in visited.into_iter().enumerate() {
-        if reserved || read_error(i) {
-            sizes[i] = SectorSize::Unavailable;
-        }
-    }
-    for entry in &mut directory.entries {
-        if entry.can_extract() {
-            entry.data_size = chain_size(data, tracks, entry, &mut sizes);
-        }
-    }
     Ok(directory)
 }
 
@@ -172,6 +161,19 @@ fn directory_chain(
         }
         (track, sector) = (directory_sector[0], directory_sector[1]);
     }
+    // All formats use CBM linked sectors. Validate file chains only after
+    // reserving the full directory, header and allocation map.
+    let mut sizes = vec![SectorSize::Unknown; visited.len()];
+    for (i, &reserved) in visited.iter().enumerate() {
+        if reserved || read_error(i) {
+            sizes[i] = SectorSize::Unavailable;
+        }
+    }
+    for entry in &mut entries {
+        if entry.can_extract() {
+            entry.data_size = chain_size(data, &index_of, entry, &mut sizes);
+        }
+    }
     Ok(entries)
 }
 
@@ -179,39 +181,43 @@ fn directory_chain(
 /// two-byte load address of a PRG. REL side-sector indexes and GEOS VLIR
 /// containers require separate formats to represent on a host filesystem.
 pub fn extract_file(bytes: &[u8], slot: usize) -> Result<Vec<u8>, String> {
-    let directory = parse_directory(bytes)?;
+    DiskFormat::D64.extract_file(bytes, slot)
+}
+
+fn extract_slot(format: DiskFormat, bytes: &[u8], slot: usize) -> Result<Vec<u8>, String> {
+    let directory = format.directory(bytes)?;
     let entry = directory
         .entries
         .iter()
         .find(|entry| entry.slot == slot)
-        .ok_or_else(|| "The file is no longer in this D64 directory slot.".to_owned())?;
+        .ok_or_else(|| format!("The file is no longer in this {format} directory slot."))?;
     if entry.directory_read_error {
         return Err(
-            "The D64 error map reports a read error in this file's directory sector.".into(),
+            format!("The {format} error map reports a read error in this file's directory sector."),
         );
     }
     if entry.splat {
-        return Err("This D64 entry is unclosed (splat).".into());
+        return Err(format!("This {format} entry is unclosed (splat)."));
     }
     if entry.vlir {
         return Err("GEOS VLIR record containers cannot be extracted as a sequential file.".into());
     }
     if !entry.can_extract() {
         return Err(format!(
-            "D64 entries of type {} cannot be extracted.",
+            "{format} entries of type {} cannot be extracted.",
             entry.file_type
         ));
     }
     let size = entry
         .data_size
-        .ok_or("The file has an invalid or unreadable D64 sector chain.")?;
+        .ok_or_else(|| format!("The file has an invalid or unreadable {format} sector chain."))?;
     let mut result = Vec::with_capacity(size as usize);
-    // parse_directory validated this exact chain against these immutable bytes.
+    // The directory parser validated this exact chain against these immutable bytes.
     let (mut track, mut sector) = entry.start;
     while track != 0 {
-        let index = sector_index(directory.tracks, track, sector)?;
+        let index = format.index(directory.tracks, track, sector)?;
         let block = &bytes[index * SECTOR_BYTES..(index + 1) * SECTOR_BYTES];
-        result.extend_from_slice(sector_payload(block).ok_or("Invalid final D64 sector length.")?);
+        result.extend_from_slice(sector_payload(block).ok_or("Invalid final sector length.")?);
         (track, sector) = (block[0], block[1]);
     }
     Ok(result)
@@ -237,7 +243,7 @@ fn sector_payload(block: &[u8]) -> Option<&[u8]> {
 
 fn chain_size(
     data: &[u8],
-    tracks: u8,
+    index_of: impl Fn(u8, u8) -> Result<usize, String>,
     entry: &DirectoryEntry,
     sizes: &mut [SectorSize],
 ) -> Option<u64> {
@@ -248,7 +254,7 @@ fn chain_size(
     // Resolve each sector once, even for aliases or damaged chains that merge.
     let mut path = Vec::new();
     let mut suffix = loop {
-        let Ok(i) = sector_index(tracks, track, sector) else {
+        let Ok(i) = index_of(track, sector) else {
             break None;
         };
         match sizes[i] {

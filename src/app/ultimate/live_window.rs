@@ -25,7 +25,12 @@ impl UltimateDialog {
         let mut draw = |ui: &mut Ui, close: bool, escape: bool| {
             let ctx = ui.ctx().clone();
             let keyboard_escape = screen.take_keyboard_escape();
+            let dismissed_preview=!screen.monkey_freeze && (escape || keyboard_escape) && (screen.dismiss_monkey_preview() ||
+                (!egui::Popup::is_any_open(&ctx) && screen.freeze_escape()));
+            let escape=escape && !dismissed_preview;
+            let keyboard_escape=keyboard_escape && !dismissed_preview;
             let toggle_fullscreen = screen.take_fullscreen_shortcut();
+            let gaming = std::mem::take(&mut screen.keyboard().toggle_gaming);
             if let Some(action) = self.confirm_machine {
                 if close {
                     self.confirm_machine = None;
@@ -53,20 +58,37 @@ impl UltimateDialog {
                 self.live_information = !dismiss;
                 return true;
             }
-            if toggle_fullscreen && !close && !screen.sound_open() {
-                screen.toggle_fullscreen(&ctx);
+            if screen.monkey_freeze && !close {
+                request = screen.monkey_freeze_ui(&ctx, escape || keyboard_escape || take_dialog_close(&ctx), self.pending.is_none(), prefs);
+                return true;
+            }
+            if screen.freeze_diagnostics && !close {
+                screen.show_freeze_diagnostics(&ctx, escape || keyboard_escape || take_dialog_close(&ctx));
+                return true;
+            }
+            if !close && !screen.sound_open() {
+                if gaming || (toggle_fullscreen && screen.in_game()) {
+                    screen.toggle_gaming(&ctx);
+                } else if toggle_fullscreen {
+                    screen.toggle_fullscreen(&ctx);
+                }
             }
             let menu_open = egui::Popup::is_any_open(&ctx);
             if (escape || keyboard_escape) && menu_open {
                 egui::Popup::close_all(&ctx);
             }
-            let close = close || (escape && !menu_open && !screen.sound_open());
+            if screen.in_game() && !close && !screen.frozen_game() {
+                let fresh_escape = escape && !ui.input(|i| i.events.iter().any(|e| matches!(e,
+                    egui::Event::Key { key: Key::Escape, pressed: true, repeat: true, .. })));
+                screen.game_input(ui, !menu_open && (keyboard_escape || fresh_escape));
+            }
+            let close = close || (escape && !screen.in_game() && !menu_open && !screen.sound_open());
             let powering_off = self
                 .pending
                 .as_ref()
                 .is_some_and(|p| matches!(p.disk_change, Some(DiskChange::PowerOff)));
             let mut chosen = None;
-            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), prefs, &mut chosen, |ui| self.command_feedback(ui));
+            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), self.error.is_some(), prefs, &mut chosen, |ui| self.command_feedback(ui));
             match chosen {
                 Some(PaneCommand::Machine(action)) if !needs_confirmation(action) => request = Some(Request::Machine(action)),
                 Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
@@ -78,10 +100,6 @@ impl UltimateDialog {
                 Some(PaneCommand::VideoStandard(mode)) => request = Some(Request::SetVideoStandard(mode)),
                 Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),
                 Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
-                Some(PaneCommand::Freeze) => {
-                    screen.keyboard().checkpoint_load = Some(false);
-                    ctx.request_repaint();
-                }
                 Some(PaneCommand::Reu) => {
                     screen.release_keyboard();
                     self.reu_requested = Some(screen.control_target.clone());
@@ -132,8 +150,8 @@ impl UltimateDialog {
                 .open(&mut open)
                 .default_size(size.min(ctx.content_rect().size()))
                 .min_size(min_size.min(ctx.content_rect().size()))
-                .show(ctx, |ui| draw(ui, false, embedded_close));
-            let keep = window.and_then(|w| w.inner).unwrap_or(true);
+                .show_with_grip(ctx, |ui| draw(ui, false, embedded_close));
+            let keep = window.unwrap_or(true);
             if !open {
                 self.confirm_machine = None;
                 keep && !screen.request_close()

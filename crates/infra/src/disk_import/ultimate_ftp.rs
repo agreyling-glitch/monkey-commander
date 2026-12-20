@@ -18,6 +18,9 @@ const CONNECT: &str =
 
 pub(super) fn destination(view: &Path) -> Result<(Site, String), String> {
     let (raw, member) = remote::d64_parts(view).or_else(|| monkey_commander_domain::paths::tapecart_parts(view)).ok_or("Invalid remote D64 location.")?;
+    if remote::is_d64_view(view) && d64::DiskFormat::for_path(&raw) != Some(d64::DiskFormat::D64) {
+        return Err("D71 and D81 images are read-only.".into());
+    }
     if !member.as_os_str().is_empty() {
         return Err("Choose the remote D64 itself as the destination.".into());
     }

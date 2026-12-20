@@ -83,7 +83,7 @@ impl MonkeyCommanderApp {
                 .default_size(vec2(680., 660.))
                 .min_size(vec2(460., 440.))
                 .collapsible(false)
-                .show(ctx, |ui| viewer.show(ui));
+                .show_with_grip(ctx, |ui| viewer.show(ui));
         } else {
             let builder = egui::ViewportBuilder::default()
                 .with_title(label)
@@ -101,7 +101,7 @@ impl MonkeyCommanderApp {
                         .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
-                egui::CentralPanel::default().show(ui, |ui| viewer.show(ui));
+                resizable_viewport(ui, |ui| viewer.show(ui));
             });
         }
         if keep {
@@ -209,9 +209,9 @@ impl MenuViewer {
             ),
             Sense::click(),
         );
-        ui.painter().rect_filled(
+        paint_inset_with_fill(
+            ui,
             area,
-            5.,
             if self.modern {
                 INPUT_BG()
             } else {
@@ -464,12 +464,9 @@ fn paint(
         let top = rect.top() + y as f32 * h;
         let band = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), h));
         if modern {
-            let fill = if y < 2 || y == ROWS - 1 {
-                TRACK()
-            } else {
-                INPUT_BG()
-            };
-            p.rect_filled(band, 2., fill);
+            if y < 2 || y == ROWS - 1 {
+                p.rect_filled(band, 2., TRACK());
+            }
             for x in 0..COLS {
                 let (glyph, _, bg) = screen.cell(x, y);
                 let cell = Rect::from_min_size(pos2(rect.left() + x as f32 * w, top), vec2(w, h));

@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum ColourPalette {
     #[default]
     Default,

@@ -3,6 +3,40 @@
 
 use monkey_commander_core::Waker;
 use std::io;
+use std::time::Instant;
+
+/// Counts for one receiver, including frames superseded before UI pickup.
+#[derive(Clone, Copy, Default)]
+pub struct VideoStats {
+    pub complete: u64,
+    pub missing: u64,
+    pub incomplete: u64,
+    pub skipped: u64,
+    pub jitter_ms: Option<f64>,
+}
+
+#[derive(Default)]
+struct Cadence {
+    last: Option<Instant>,
+    interval: Option<f64>,
+}
+
+impl Cadence {
+    // Smooth changes in successive complete-frame arrival intervals. A loss
+    // breaks the sequence and must not look like a burst of network jitter.
+    fn observe(&mut self, now: Instant, stats: &mut VideoStats) {
+        if let Some(last) = self.last.replace(now) {
+            let ms = (now - last).as_secs_f64() * 1000.;
+            if let Some(previous) = self.interval.replace(ms) {
+                let change = (ms - previous).abs();
+                let old = stats.jitter_ms.unwrap_or(change);
+                stats.jitter_ms = Some(old + (change - old) / 16.);
+            }
+        }
+        stats.complete += 1;
+    }
+}
+
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +80,9 @@ pub struct VideoFrame {
 
 struct Assembler {
     number: Option<u16>,
+    complete: bool,
+    missing: u64,
+    incomplete: u64,
     received: u128, // One bit per four-line packet, at most 68 bits for PAL.
     height: Option<usize>,
     packed: Vec<u8>,
@@ -55,13 +92,29 @@ impl Assembler {
     fn new() -> Self {
         Self {
             number: None,
+            complete: false,
+            missing: 0,
+            incomplete: 0,
             received: 0,
             height: None,
             packed: vec![0; WIDTH * PAL_HEIGHT / 2],
         }
     }
 
+    fn reset(&mut self) {
+        if self.number.take().is_some() && !self.complete {
+            self.incomplete += 1;
+        }
+        self.complete = false;
+    }
+
+    #[cfg(test)]
     fn push(&mut self, data: &[u8]) -> Option<&[u8]> {
+        let len = self.assemble(data)?;
+        Some(&self.packed[..len])
+    }
+
+    fn assemble(&mut self, data: &[u8]) -> Option<usize> {
         // Raw 384-wide, four lines, 4 bpp, encoding 0. Ignore other stream formats.
         if data.len() != HEADER + PAYLOAD || data[6..12] != [0x80, 1, 4, 4, 0, 0] {
             return None;
@@ -85,6 +138,10 @@ impl Assembler {
             {
                 return None;
             }
+            if let Some(old) = self.number {
+                self.missing += u64::from(number.wrapping_sub(old) - 1);
+            }
+            self.reset();
             self.number = Some(number);
             self.received = 0;
             self.height = None;
@@ -102,7 +159,8 @@ impl Assembler {
         if self.received != (1_u128 << (height / LINES_PER_PACKET)) - 1 {
             return None;
         }
-        Some(&self.packed[..WIDTH * height / 2])
+        self.complete = true;
+        Some(WIDTH * height / 2)
     }
 }
 
@@ -117,16 +175,23 @@ pub(super) fn unpack(packed: &[u8]) -> VideoFrame {
 }
 
 /// Retain VIC indices so a stopped picture can be recoloured without a new packet.
-pub struct IndexedFrame(Vec<u8>);
+#[derive(Clone)]
+pub struct IndexedFrame(Arc<[u8]>, Instant);
 
 impl IndexedFrame {
+    /// Time the last required packet was assembled, before recording or UI work.
+    pub fn ready_at(&self) -> Instant { self.1 }
+
+    /// Two VIC indices per byte, low nibble first.
+    pub fn packed(&self) -> &[u8] { &self.0 }
+
     pub fn size(&self) -> [usize; 2] {
         [WIDTH, self.0.len() * 2 / WIDTH]
     }
 
     pub fn pixels<T: Copy>(&self, palette: &[T; 16]) -> Vec<T> {
         let mut pixels = Vec::with_capacity(self.0.len() * 2);
-        for &pair in &self.0 {
+        for &pair in self.packed() {
             pixels.push(palette[usize::from(pair & 15)]);
             pixels.push(palette[usize::from(pair >> 4)]);
         }
@@ -142,7 +207,8 @@ impl IndexedFrame {
 struct Output {
     replay: Option<super::recording::Replay>,
     recording: Option<super::recording::Input>,
-    frame: Option<Vec<u8>>,
+    frame: Option<IndexedFrame>,
+    stats: VideoStats,
     error: Option<String>,
 }
 
@@ -209,7 +275,11 @@ impl VideoReceiver {
         if let Some(error) = &output.error {
             return Err(error.clone());
         }
-        Ok(output.frame.take().map(IndexedFrame))
+        Ok(output.frame.take())
+    }
+
+    pub(super) fn stats(&self) -> VideoStats {
+        self.output.lock().unwrap().stats
     }
 }
 
@@ -233,18 +303,35 @@ fn receive(
     // socket error before we can reject an unrelated oversized packet.
     let mut packet = vec![0; 65_536];
     let mut assembler = Assembler::new();
+    let mut cadence = Cadence::default();
     while !stop.load(Ordering::Relaxed) {
         match socket.recv_from(&mut packet) {
             Ok((size, source)) if source.ip() == peer => {
-                if let Some(packed) = assembler.push(&packet[..size]) {
+                let previous = (assembler.missing, assembler.incomplete);
+                let length = assembler.assemble(&packet[..size]);
+                if previous != (assembler.missing, assembler.incomplete) {
                     let mut latest = output.lock().unwrap();
-                    if let Some(replay) = &latest.replay { replay.video(packed); }
-                    if let Some(input) = &latest.recording { input.video(packed); }
-                    let wake = latest.frame.replace(packed.to_vec()).is_none();
+                    latest.stats.missing = assembler.missing;
+                    latest.stats.incomplete = assembler.incomplete;
+                    cadence = Cadence::default();
+                }
+                if let Some(length) = length {
+                    let now = Instant::now();
+                    // The preview, render callback and both capture paths share one copy.
+                    let packed: Arc<[u8]> = assembler.packed[..length].into();
+                    let mut latest = output.lock().unwrap();
+                    let replay = latest.replay.clone();
+                    let recording = latest.recording.clone();
+                    cadence.observe(now, &mut latest.stats);
+                    let wake = latest.frame.replace(IndexedFrame(packed.clone(), now)).is_none();
+                    latest.stats.skipped += u64::from(!wake);
                     drop(latest);
                     if wake {
                         waker.wake();
                     }
+                    // Never hold the preview lock while waiting for capture state.
+                    if let Some(input) = recording { input.video(packed.clone()); }
+                    if let Some(replay) = replay { replay.video(packed); }
                 }
             }
             Ok(_) => {}
@@ -255,7 +342,11 @@ fn receive(
                 ) =>
             {
                 // Resynchronize even if the device restarted its counters while idle.
-                assembler.number = None;
+                assembler.reset();
+                cadence = Cadence::default();
+                let mut latest = output.lock().unwrap();
+                latest.stats.incomplete = assembler.incomplete;
+                latest.stats.jitter_ms = None;
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
@@ -282,6 +373,31 @@ mod tests {
         bytes[4..6].copy_from_slice(&(line as u16 | last).to_le_bytes());
         bytes[6..12].copy_from_slice(&[0x80, 1, 4, 4, 0, 0]);
         bytes
+    }
+
+    #[test]
+    fn diagnostics_separate_missing_partial_and_late_frames_across_wrap() {
+        let mut a = Assembler::new();
+        a.push(&packet(u16::MAX, 0, PAL_HEIGHT, 0));
+        a.push(&packet(1, 0, PAL_HEIGHT, 0));
+        a.push(&packet(0, 0, PAL_HEIGHT, 0));
+        assert_eq!((a.incomplete, a.missing), (1, 1));
+        a.reset();
+        a.reset();
+        a.push(&packet(120, 0, PAL_HEIGHT, 0));
+        assert_eq!((a.incomplete, a.missing), (2, 1));
+    }
+
+    #[test]
+    fn jitter_uses_changes_in_frame_spacing() {
+        let mut stats = VideoStats::default();
+        let mut cadence = Cadence::default();
+        let start = Instant::now();
+        for ms in [0, 20, 42] {
+            cadence.observe(start + Duration::from_millis(ms), &mut stats);
+        }
+        assert_eq!(stats.complete, 3);
+        assert!((stats.jitter_ms.unwrap() - 2.).abs() < 0.001);
     }
 
     #[test]

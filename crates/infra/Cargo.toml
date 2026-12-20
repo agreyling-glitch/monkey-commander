@@ -4,6 +4,13 @@ version = "0.4.1"
 edition = "2024"
 description = "Monkey Commander infrastructure: std::fs and Windows shell adapters for the core ports, ZIP, file search, clipboard, icons."
 
+[features]
+vice-pilot = []
+
+[[example]]
+name = "freeze_pilot"
+required-features = ["vice-pilot"]
+
 [dependencies]
 jetdb = "0.4.0"
 roxmltree = "0.21"

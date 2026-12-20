@@ -10,19 +10,99 @@ fn cache_id() -> Id {
     Id::unique("ultimate-picture-shader")
 }
 
-pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) -> bool {
+fn sliders<const N: usize>(ui: &mut Ui, adjustments: [(&mut i32, i32, i32, Glyph, &str); N]) {
+    ui.scope(|ui| {
+        // Menu rows use transparent backgrounds. egui uses the same inactive
+        // background to paint slider rails, so give these controls their own style.
+        let style = ui.style_mut();
+        style.visuals.widgets.inactive.bg_fill = SLATE();
+        style.visuals.selection.bg_fill = BLUE();
+        style.spacing.slider_rail_height = 5.0;
+        style.spacing.slider_width = 94.0;
+        style.spacing.button_padding = vec2(3.0, 2.0);
+        let label_width = adjustments.iter().map(|(_, _, _, _, label)| {
+            ui.painter().layout_no_wrap((*label).into(), regular(13.5), TEXT()).size().x
+        }).fold(90.0, f32::max).ceil() + 6.;
+        for (value, min, max, icon, label) in adjustments {
+            ui.horizontal(|ui| {
+                ui.add_space(MENU_ICON_X);
+                let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
+                icons::glyph(ui.painter(), rect, icon, TEXT_SOFT());
+                ui.add_space(MENU_TEXT_X - MENU_ICON_X - 16.);
+                let name = ui.allocate_ui_with_layout(vec2(label_width, MENU_ROW_H), egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(label_width);
+                        ui.label(RichText::new(label).font(regular(13.5)).color(TEXT()))
+                    }).inner;
+                ui.spacing_mut().item_spacing.x = 6.;
+                ui.add(egui::Slider::new(value, min..=max).trailing_fill(true).suffix(if min == 1 { "×" } else { "%" })).labelled_by(name.id);
+            });
+        }
+    });
+}
+
+pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture, immersion: &mut vintage::Immersion, powered: bool) -> bool {
     let mut import = false;
-    menu_title(ui, tr!("Рамка монитора", "Monitor frame"));
+    menubar::group_heading(ui, tr!("Рамка монитора", "Monitor frame"));
     for (style, icon, label) in [
         (true, Glyph::Desktop, tr!("Киберпанк", "Cyberpunk")),
         (false, Glyph::NoFrame, tr!("Без рамки", "No frame")),
     ] {
-        if live_option(ui, icon, label, settings.monitor_frame == style, true, "").clicked() {
+        if live_option(ui, icon, label, settings.monitor_frame == style && settings.vintage.cabinet.is_none(), true, "").clicked() {
+            settings.vintage.cabinet = None;
             settings.monitor_frame = style;
         }
     }
-    menu_sep(ui);
-    let row = ui.menu_button(tr!("Цветовая палитра", "Colour palette"), |ui| {
+    super::super::pane_menu::submenu(ui, Glyph::Desktop, tr!("Винтажный монитор", "Vintage monitor"), |ui| {
+        menu_style(ui, 270.);
+        menu_scroll(ui, |ui| {
+            for model in config::monitors::Cabinet::ALL {
+                if live_option(ui, Glyph::Desktop, model.preset().0, settings.cabinet(false) == Some(model), true, "").clicked() {
+                    settings.select_cabinet(model);
+                }
+            }
+            menu_sep(ui);
+            let v = &mut settings.vintage;
+            for (option, label) in [
+                (&mut v.match_picture, tr!("Применять профиль при выборе", "Match picture on selection")),
+                (&mut v.keyboard, tr!("Клавиатура C64", "Show C64 keyboard")),
+                (&mut v.reflections, tr!("Отражения на стекле", "Glass reflections")),
+                (&mut v.fullscreen, tr!("Рамка на весь экран", "Keep cabinet in full screen")),
+                (&mut v.immersion.power_animation, tr!("Анимация питания", "Power animation")),
+                (&mut v.immersion.screen_glow, tr!("Свечение корпуса", "Screen glow")),
+                (&mut v.immersion.hum, tr!("Гул трансформатора", "Transformer hum")),
+                (&mut v.immersion.auto_degauss, tr!("Размагничивание при включении", "Degauss on power-up")),
+            ] {
+                if live_option(ui, Glyph::Desktop, label, *option, true, "").clicked() { *option = !*option; }
+            }
+            if menubar::context_item(ui, Glyph::Refresh, tr!("Размагнитить", "Degauss now"), "",
+                v.cabinet.is_some() && powered, false).clicked() {
+                immersion.degauss(ui.input(|i| i.time));
+                ui.close_kind(egui::UiKind::Menu);
+            }
+        });
+    });
+    context_group(ui, tr!("Цвет и эффекты", "Colour & effects"));
+    super::super::pane_menu::submenu(ui, Glyph::Desktop, tr!("Профили монитора", "Monitor presets"), |ui| {
+        use config::monitors::{Look, presets};
+        menu_style(ui, 252.);
+        let current = Look::current(settings);
+        for (label, look) in presets() {
+            if live_option(ui, Glyph::Desktop, label, current == look, true, "").clicked() {
+                look.apply(settings);
+            }
+        }
+        menu_sep(ui);
+        let saved = settings.saved_monitor;
+        if live_option(ui, Glyph::Image, tr!("Свой профиль", "Custom"), saved == Some(current), saved.is_some(), "").clicked()
+            && let Some(look) = saved {
+            look.apply(settings);
+        }
+        if menubar::context_item(ui, Glyph::Image, tr!("Сохранить как свой профиль", "Save as Custom"), "", saved != Some(current), false).clicked() {
+            settings.saved_monitor = Some(current);
+        }
+    });
+    super::super::pane_menu::submenu(ui, Glyph::Image, tr!("Цветовая палитра", "Colour palette"), |ui| {
         use config::palette::ColourPalette::*;
         menu_style(ui, 224.);
         for (palette, label) in [
@@ -40,12 +120,11 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) -> bool {
             }
         }
         menu_sep(ui);
-        if menu_item_icon(ui, Some(Glyph::Folder), tr!("Загрузить палитру…", "Load custom palette…"), "", true, false).clicked() {
+        if menubar::context_item(ui, Glyph::Folder, tr!("Загрузить палитру…", "Load custom palette…"), "", true, false).clicked() {
             import = true;
             ui.close_kind(egui::UiKind::Menu);
         }
-    }).response;
-    super::super::pane_menu::submenu_icon(ui, row, Glyph::Image);
+    });
     for (setting, icon, label) in [
         (&mut settings.hide_border, Glyph::Crop, tr!("Скрыть бордюр C64", "Hide C64 border")),
         (&mut settings.sharp_bilinear, Glyph::SharpPixels, tr!("Чёткая билинейная фильтрация", "Sharp bilinear")),
@@ -56,45 +135,67 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) -> bool {
         }
     }
     menu_sep(ui);
-    ui.scope(|ui| {
-        // Menu rows use transparent backgrounds. egui uses the same inactive
-        // background to paint slider rails, so give these controls their own style.
-        let style = ui.style_mut();
-        style.visuals.widgets.inactive.bg_fill = SLATE();
-        style.visuals.selection.bg_fill = BLUE();
-        style.spacing.slider_rail_height = 5.0;
-        style.spacing.slider_width = 94.0;
-        style.spacing.button_padding = vec2(3.0, 2.0);
-        let adjustments = [
+    super::super::pane_menu::submenu(ui, Glyph::Scanlines, tr!("Настройки ЭЛТ", "Advanced CRT"), |ui| {
+        menu_style(ui, 300.);
+        let fx = &mut settings.effects;
+        let before = *fx;
+        menubar::group_heading(ui, tr!("Маска", "Phosphor mask"));
+        use monkey_commander_infra::ultimate::recording::Mask;
+        for (pattern, label) in [
+            (Mask::Grille, tr!("Вертикальные полосы", "Aperture grille")),
+            (Mask::Shadow, tr!("Теневая маска", "Shadow mask")),
+            (Mask::Slot, tr!("Щелевая маска", "Slot mask")),
+        ] {
+            if live_option(ui, Glyph::Scanlines, label, fx.pattern == pattern, true, "").clicked() {
+                fx.pattern = pattern;
+                settings.crt = true;
+            }
+        }
+        menu_sep(ui);
+        sliders(ui, [
+            (&mut fx.mask, 0, 100, Glyph::Scanlines, tr!("Сила маски", "Mask strength")),
+            (&mut fx.size, 1, 4, Glyph::Scanlines, tr!("Размер маски", "Mask size")),
+            (&mut fx.curvature, 0, 100, Glyph::Desktop, tr!("Кривизна", "Curvature")),
+            (&mut fx.bloom, 0, 100, Glyph::Brightness, tr!("Свечение", "Bloom")),
+            (&mut fx.vignette, 0, 100, Glyph::Contrast, tr!("Затемнение краёв", "Edge shading")),
+            (&mut fx.beam, 0, 100, Glyph::Scanlines, tr!("Расширение луча", "Beam spread")),
+        ]);
+        if *fx != before { settings.crt = true; }
+        ui.weak(tr!("Расширение луча влияет на строки растра.", "Beam spread softens scanlines in bright areas."));
+        menu_sep(ui);
+        if menubar::context_item(ui, Glyph::Refresh, tr!("Сбросить ЭЛТ", "Reset CRT"), "", true, false).clicked() {
+            *fx = Default::default();
+        }
+    });
+    super::super::pane_menu::submenu(ui, Glyph::SharpPixels, tr!("Аналоговый сигнал", "Analogue signal"), |ui| {
+        menu_style(ui, 335.);
+        let s = &mut settings.effects.signal;
+        let before = *s;
+        sliders(ui, [
+            (&mut s.temperature, -100, 100, Glyph::Brightness, tr!("Температура цвета", "Colour temperature")),
+            (&mut s.bleed, 0, 100, Glyph::Saturation, tr!("Растекание цвета", "Colour bleed")),
+            (&mut s.softness, 0, 100, Glyph::SharpPixels, tr!("Смягчение по горизонтали", "Horizontal softness")),
+            (&mut s.persistence, 0, 100, Glyph::Scanlines, tr!("Послесвечение", "Phosphor persistence")),
+            (&mut s.noise, 0, 100, Glyph::Contrast, tr!("Аналоговый шум", "Analogue noise")),
+        ]);
+        if *s != before { settings.crt = true; }
+        ui.weak(tr!("Двигайте вправо для тёплых тонов.", "Move temperature right for warmer colours."));
+        menu_sep(ui);
+        if menubar::context_item(ui, Glyph::Refresh, tr!("Сбросить сигнал", "Reset signal"), "", true, false).clicked() {
+            *s = Default::default();
+        }
+    });
+    sliders(ui, [
             (&mut settings.scanlines, 0, 100, Glyph::Scanlines, tr!("Строки растра", "Scanlines")),
             (&mut settings.brightness, -100, 100, Glyph::Brightness, tr!("Яркость", "Brightness")),
             (&mut settings.contrast, 0, 200, Glyph::Contrast, tr!("Контрастность", "Contrast")),
             (&mut settings.saturation, 0, 200, Glyph::Saturation, tr!("Насыщенность", "Saturation")),
-        ];
-        let label_width = adjustments.iter().map(|(_, _, _, _, label)| {
-            ui.painter().layout_no_wrap((*label).into(), regular(13.5), TEXT()).size().x
-        }).fold(90.0, f32::max).ceil() + 6.;
-        for (value, min, max, icon, label) in adjustments {
-            ui.horizontal(|ui| {
-                ui.add_space(MENU_ICON_X);
-                let (rect, _) = ui.allocate_exact_size(vec2(16., 16.), Sense::hover());
-                icons::glyph(ui.painter(), rect, icon, TEXT_SOFT());
-                ui.add_space(MENU_TEXT_X - MENU_ICON_X - 16.);
-                let name = ui.allocate_ui_with_layout(vec2(label_width, MENU_ROW_H), egui::Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.set_min_width(label_width);
-                        ui.label(RichText::new(label).font(regular(13.5)).color(TEXT()))
-                    }).inner;
-                ui.spacing_mut().item_spacing.x = 6.;
-                ui.add(egui::Slider::new(value, min..=max).trailing_fill(true).suffix("%")).labelled_by(name.id);
-            });
-        }
-    });
+    ]);
     menu_sep(ui);
-    if menu_item_icon(ui, Some(Glyph::Refresh), tr!("Сбросить настройки изображения", "Reset picture"), "", true, false)
+    if menubar::context_item(ui, Glyph::Refresh, tr!("Сбросить настройки изображения", "Reset picture"), "", true, false)
         .clicked()
     {
-        *settings = LivePicture { custom_palette: settings.custom_palette, ..LivePicture::default() };
+        *settings = LivePicture { vintage: settings.vintage, saved_monitor: settings.saved_monitor, custom_palette: settings.custom_palette, ..LivePicture::default() };
     }
     if settings.uses_shader()
         && let Some(cache) = ui.ctx().data(|d| d.get_temp::<ShaderCache>(cache_id()))
@@ -111,7 +212,26 @@ pub(super) fn controls(ui: &mut Ui, settings: &mut LivePicture) -> bool {
     import
 }
 
-pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: Rect, settings: LivePicture) {
+#[derive(Default)]
+pub(super) struct Preview<'a> {
+    pub timer: Option<&'a diagnostics::Timer>,
+    pub profile: LatencyProfile,
+}
+
+// Keep the user's original monitor preset for recording, replay and restoration.
+pub(super) fn preview_settings(mut picture: LivePicture, profile: LatencyProfile) -> LivePicture {
+    if profile == LatencyProfile::LowLatency && picture.crt {
+        picture.effects.signal.persistence = 0;
+        picture.effects.signal.noise = 0;
+        picture.effects.signal.softness = 0;
+        picture.effects.signal.bleed = 0;
+        picture.effects.bloom = 0;
+    }
+    picture
+}
+
+pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: Rect, settings: LivePicture, degauss: f32, preview: Preview<'_>) {
+    let settings = preview_settings(settings, preview.profile);
     let size = texture.size_vec2();
     let original = || {
         ui.painter().image(
@@ -121,7 +241,7 @@ pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: 
             Color32::WHITE,
         )
     };
-    if !settings.uses_shader() {
+    if !settings.uses_shader() && degauss == 0. {
         original();
         return;
     }
@@ -134,6 +254,7 @@ pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: 
             return;
         }
     }
+    let timer = preview.timer.cloned();
     let id = texture.id();
     ui.painter().add(egui::PaintCallback {
         rect,
@@ -143,14 +264,20 @@ pub(super) fn paint(ui: &Ui, rect: Rect, texture: &egui::TextureHandle, source: 
                 && let Some(texture) = painter.texture(id)
             {
                 let viewport = info.viewport_in_pixels();
-                shader.draw(
+                let draw = || shader.draw(
                     gl,
                     texture,
                     size,
                     source,
                     vec2(viewport.width_px as f32, viewport.height_px as f32),
                     settings,
+                    degauss,
                 );
+                if let Some(timer) = &timer {
+                    timer.lock().unwrap().measure(gl, draw);
+                } else {
+                    draw();
+                }
             }
         })),
     });
@@ -192,7 +319,7 @@ pub(super) fn capture(
                     let result = if gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE {
                         gl.disable(glow::SCISSOR_TEST);
                         gl.viewport(0, 0, w, h);
-                        shader.draw(gl, texture, vec2(native[0] as f32, native[1] as f32), source, fitted, settings);
+                        shader.draw(gl, texture, vec2(native[0] as f32, native[1] as f32), source, fitted, settings, 0.);
                         Ok(painter.read_screen_rgba([w as u32, h as u32]))
                     } else {
                         Err("Could not allocate the capture framebuffer".into())
@@ -210,6 +337,7 @@ pub(super) fn capture(
 }
 
 pub(crate) fn destroy(ctx: &egui::Context, gl: &glow::Context) {
+    gpu::destroy(ctx, gl);
     let cache = ctx.data_mut(|d| d.remove_temp::<ShaderCache>(cache_id()));
     if let Some(cache) = cache
         && let Some(Ok(shader)) = cache.get()
@@ -236,6 +364,10 @@ struct PictureShader {
     adjustments: Option<glow::UniformLocation>,
     sharp: Option<glow::UniformLocation>,
     crt: Option<glow::UniformLocation>,
+    tube: Option<glow::UniformLocation>,
+    degauss: Option<glow::UniformLocation>,
+    signal: Option<glow::UniformLocation>,
+    phosphor: Option<glow::UniformLocation>,
     scanlines: Option<glow::UniformLocation>,
 }
 
@@ -325,6 +457,10 @@ void main() {
                 adjustments: uniform("adjustments"),
                 sharp: uniform("sharp_bilinear"),
                 crt: uniform("crt"),
+                tube: uniform("tube"),
+                degauss: uniform("degauss"),
+                signal: uniform("signal_fx"),
+                phosphor: uniform("phosphor"),
                 scanlines: uniform("scanlines"),
             })
         }
@@ -338,6 +474,7 @@ void main() {
         region: Rect,
         output: egui::Vec2,
         settings: LivePicture,
+        degauss: f32,
     ) {
         // egui_glow supplies the scissor and viewport and restores its own program and buffers afterwards.
         unsafe {
@@ -356,6 +493,14 @@ void main() {
             gl.uniform_2_f32(self.output_size.as_ref(), output.x, output.y);
             gl.uniform_1_i32(self.sharp.as_ref(), settings.sharp_bilinear.into());
             gl.uniform_1_i32(self.crt.as_ref(), settings.crt.into());
+            gl.uniform_1_f32(self.degauss.as_ref(), degauss);
+            let fx = settings.effects;
+            gl.uniform_4_f32(self.tube.as_ref(), fx.curvature as f32 * 0.001,
+                fx.bloom as f32 * 0.01, fx.vignette as f32 * 0.01, fx.beam as f32 * 0.01);
+            let s = fx.signal;
+            gl.uniform_3_f32(self.signal.as_ref(), s.temperature as f32 * 0.002,
+                s.bleed as f32 * 0.01, s.softness as f32 * 0.01);
+            gl.uniform_3_f32(self.phosphor.as_ref(), fx.mask as f32 * 0.01, fx.pattern as u8 as f32, fx.size as f32);
             gl.uniform_1_f32(self.scanlines.as_ref(), settings.scanlines as f32 / 100.0);
             gl.uniform_3_f32(
                 self.adjustments.as_ref(),

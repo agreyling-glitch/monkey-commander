@@ -540,7 +540,7 @@ impl MonkeyCommanderApp {
                 ui.painter().rect_filled(
                     rect,
                     4.,
-                    if r.is_none() { HEADER_BG() } else { NAV_SEL() },
+                    if r.is_none() { inset_header_color() } else { NAV_SEL() },
                 );
             }
             let cell = |start: f32, end: f32, s: &str, strong: bool| {
@@ -602,18 +602,21 @@ impl MonkeyCommanderApp {
             }
             false
         };
-        draw(ui, None);
-        egui::ScrollArea::vertical()
-            .id_salt(("releases", b.favourites, &b.query, b.offset))
-            .max_height(list_h - 36.)
-            .auto_shrink([false, false])
-            .show_rows(ui, 32., results.len(), |ui, range| {
-                for i in range {
-                    if draw(ui, Some(&results[i])) {
-                        selection = Some(i);
+        inset_panel(ui, ui.available_width(), list_h, |ui| {
+            draw(ui, None);
+            egui::ScrollArea::vertical()
+                .id_salt(("releases", b.favourites, &b.query, b.offset))
+                .max_height(ui.available_height())
+                .min_scrolled_height(0.)
+                .auto_shrink([false, false])
+                .show_rows(ui, 32., results.len(), |ui, range| {
+                    for i in range {
+                        if draw(ui, Some(&results[i])) {
+                            selection = Some(i);
+                        }
                     }
-                }
-            });
+                });
+        });
         if let Some(index) = selection {
             b.select(&ctx, index, results[index].clone());
         } else if let Some(offset) = page {
@@ -791,11 +794,11 @@ impl MonkeyCommanderApp {
         let rows_h = if show_preview { h } else { h * 0.55 };
         ui.horizontal_top(|ui| {
             let w = if show_preview { left } else { width };
-            ui.allocate_ui_with_layout(vec2(w, rows_h), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(w);
+            inset_panel(ui, w, rows_h, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt(("entries", &r.id, r.category, b.runnable))
-                    .max_height(rows_h)
+                    .max_height(ui.available_height())
+                    .min_scrolled_height(0.)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if !b.entries.is_empty() && !(0..b.entries.len()).any(|i| b.visible(i)) {
@@ -833,7 +836,7 @@ impl MonkeyCommanderApp {
                                 };
                                 let ext = extension(Path::new(&f.path));
                                 egui::Frame::NONE
-                                    .fill(if b.file == i { NAV_SEL() } else { HEADER_BG() })
+                                    .fill(if b.file == i { NAV_SEL() } else { Color32::TRANSPARENT })
                                     .corner_radius(5.)
                                     .inner_margin(5.)
                                     .show(ui, |ui| {

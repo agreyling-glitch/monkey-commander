@@ -1,89 +1,13 @@
-//! Shared checkpoint controls for the shelf dialog and the narrow inspector.
+//! Native and Action Replay controls embedded in Saved Games.
 use super::*;
 use crate::app::games::panels;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn save_window_keeps_capture_and_history_actions_in_bounds() {
-        for size in [vec2(740., 540.), vec2(1000., 740.), vec2(1440., 900.)] {
-            let mut states = States::default();
-            states.game_label = "Long Frogger edition ".repeat(18);
-            states.selected = Some("Frogger/test".into());
-            states.prg = true;
-            states.show = true;
-            for i in 0..7 {
-                states.slots.push(Slot {
-                    dir: format!("test/{i}").into(),
-                    time: 1797376951092306,
-                    info: Info {
-                        name: "Checkpoint ".repeat(8),
-                        quick: false,
-                        replay: i % 2 == 0,
-                        disk: i == 0,
-                        digest: String::new(),
-                        memory: match i {
-                            1 => Some(CheckpointMemory::Reu(131072)),
-                            3 => Some(CheckpointMemory::GeoRam(131072)),
-                            _ => None,
-                        },
-                    },
-                });
-            }
-            let ctx = egui::Context::default();
-            crate::theme::apply(&ctx, &Default::default());
-            let mut visible = HashSet::new();
-            for _ in 0..4 {
-                let mut out = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
-                        ..Default::default()
-                    },
-                    |ui| states.dialogs(ui, None),
-                );
-                out.textures_delta.clear();
-                visible.clear();
-                for item in out.shapes {
-                    if let egui::Shape::Text(t) = item.shape {
-                        let rect = Rect::from_min_size(t.pos, t.galley.size());
-                        if item.clip_rect.contains_rect(rect)
-                            && rect.right() <= size.x
-                            && rect.bottom() <= size.y
-                        {
-                            visible.insert(t.galley.job.text.clone());
-                        }
-                    }
-                }
-            }
-            for label in [
-                "Save states",
-                "Save state",
-                "Saved checkpoints (7)",
-                "REU · 128 KiB",
-                "Load",
-                "Rename",
-                "Export…",
-                "Delete…",
-            ] {
-                assert!(
-                    visible.contains(label),
-                    "{size:?} missing {label}: {visible:?}"
-                );
-            }
-        }
-    }
-}
-
 impl States {
-    pub(in crate::app::games) fn panel(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>) {
-        ui.spacing_mut().item_spacing.y = 9.;
-        self.capture_panel(ui, target);
-        self.history(ui, target);
-    }
-
-    fn capture_panel(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>) {
+    pub(in crate::app::games) fn capture_panel(
+        &mut self,
+        ui: &mut Ui,
+        target: Option<&UltimateTarget>,
+    ) {
         let Some(dir) = self.selected.clone() else {
             return;
         };
@@ -246,7 +170,10 @@ impl States {
                             self.message = format!("Checking {title}…");
                             self.worker = Some(std::thread::spawn(move || {
                                 t.client.game_memory(game).map(|memory| match memory {
-                                    Some(m) => format!("Compatible {title} · {} · Capture verifies the expansion.", m.label()),
+                                    Some(m) => format!(
+                                        "Compatible {title} · {} · Capture verifies the expansion.",
+                                        m.label()
+                                    ),
                                     None => format!("Compatible {title} · CRT save"),
                                 })
                             }));
@@ -265,42 +192,61 @@ impl States {
         }
     }
 
-    fn history(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>) {
-        panels::section(
-            ui,
-            Glyph::Archive,
-            &format!("Saved checkpoints ({})", self.slots.len()),
-            |ui| {
-                if self.slots.is_empty() {
-                    ui.add_space(8.);
-                    ui.strong("No saves for this version yet");
-                    ui.weak("Open Live View before saving to include a screenshot.");
-                    return;
-                }
-                ui.add_enabled_ui(!self.busy(), |ui| {
-                    for slot in &self.slots {
-                        ui.push_id(&slot.dir, |ui| {
-                            egui::Frame::new()
-                                .fill(TRACK())
-                                .corner_radius(8.)
-                                .inner_margin(10)
-                                .show(ui, |ui| {
-                                    Self::slot_card(
-                                        ui,
-                                        target,
-                                        slot,
-                                        &mut self.thumbs,
-                                        &mut self.prompt,
-                                        &mut self.message,
-                                    );
-                                });
-                        });
-                    }
-                });
-            },
-        );
+    pub(in crate::app::games) fn preview_button(&mut self, ui: &mut Ui, slot: &Slot) -> bool {
+        self.preview_sized(ui,slot,vec2(76.,57.))
     }
-
+    pub(in crate::app::games) fn preview_sized(&mut self,ui:&mut Ui,slot:&Slot,size:egui::Vec2)->bool{
+        if let Some(t) = self.checkpoint_texture(ui.ctx(),slot) {
+            ui.add(egui::Image::new((t.id(), size)).sense(Sense::click()))
+                .on_hover_text(slot.name())
+                .clicked()
+        } else {
+            ui.add_sized(size, egui::Button::new(slot.engine()))
+                .on_hover_text(slot.name())
+                .clicked()
+        }
+    }
+    pub(in crate::app::games) fn checkpoint_texture(&mut self,ctx:&egui::Context,slot:&Slot)->Option<&egui::TextureHandle>{
+        self.thumbs.entry(slot.dir.clone()).or_insert_with(|| {
+            thumbnail(&slot.dir.join("preview.png"), None)
+                .ok()
+                .map(|img| {
+                    ctx.load_texture("checkpoint", img, egui::TextureOptions::LINEAR)
+                })
+        }).as_ref()
+    }
+    pub(in crate::app::games) fn checkpoint(
+        &mut self,
+        ui: &mut Ui,
+        target: Option<&UltimateTarget>,
+        slot: &Slot,
+    ) -> bool {
+        let mut clicked = false;
+        ui.add_enabled_ui(!self.busy(), |ui| {
+            Self::slot_card(
+                ui,
+                target,
+                slot,
+                &mut self.thumbs,
+                &mut self.prompt,
+                &mut self.message,
+                &mut clicked,
+            )
+        });
+        clicked
+    }
+    pub(in crate::app::games) fn preview_texture(&self, dir: &Path) -> Option<egui::TextureHandle> {
+        self.thumbs.get(dir).cloned().flatten()
+    }
+    pub(in crate::app::games) fn checkpoint_actions(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>, slot: &Slot) {
+        ui.colored_label(TEAL, slot.engine());
+        if let Some(time) = chrono::DateTime::from_timestamp_micros(slot.time) {
+            ui.small(time.with_timezone(&chrono::Local).format("%d %b %Y · %H:%M:%S").to_string());
+        }
+        ui.add_enabled_ui(!self.busy(), |ui| {
+            Self::actions(ui, target, slot, &mut self.prompt, &mut self.message);
+        });
+    }
     fn slot_card(
         ui: &mut Ui,
         target: Option<&UltimateTarget>,
@@ -308,6 +254,7 @@ impl States {
         thumbs: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
         prompt: &mut Option<Prompt>,
         message: &mut String,
+        clicked: &mut bool,
     ) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -325,7 +272,10 @@ impl States {
 
             let size = vec2(88., 66.);
             if let Some(tex) = texture {
-                ui.image((tex.id(), size));
+                *clicked = ui
+                    .add(egui::Image::new((tex.id(), size)).sense(Sense::click()))
+                    .on_hover_text("Enlarge screenshot")
+                    .clicked();
             } else {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 ui.painter().rect_filled(rect, 6., NAV_BG());
@@ -365,6 +315,9 @@ impl States {
                 }
             });
         });
+        Self::actions(ui, target, slot, prompt, message);
+    }
+    fn actions(ui: &mut Ui, target: Option<&UltimateTarget>, slot: &Slot, prompt: &mut Option<Prompt>, message: &mut String) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding.x = 9.;
             if ui
@@ -401,30 +354,5 @@ impl States {
                 *prompt = Some(Prompt::Delete(slot.clone()))
             }
         });
-    }
-
-    pub(super) fn save_window(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>) {
-        let bounds = ui.ctx().content_rect();
-        let width = (bounds.width() - 64.).clamp(300., 960.);
-        ui.set_width(width);
-        ui.spacing_mut().item_spacing.y = 9.;
-        if panels::header(ui, Glyph::Drive, "Save states", &self.game_label) {
-            self.show = false;
-        }
-        let height = (bounds.height() - 142.).clamp(185., 600.);
-        let scroll = |id| {
-            egui::ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(height)
-                .auto_shrink([false, true])
-        };
-        if width >= 670. {
-            ui.columns(2, |cols| {
-                scroll("save-controls").show(&mut cols[0], |ui| self.capture_panel(ui, target));
-                scroll("save-history").show(&mut cols[1], |ui| self.history(ui, target));
-            });
-        } else {
-            scroll("save-stack").show(ui, |ui| self.panel(ui, target));
-        }
     }
 }

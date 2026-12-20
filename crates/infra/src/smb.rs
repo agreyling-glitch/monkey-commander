@@ -7,8 +7,28 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+/// Only release temporary connections we established. Existing mappings and
+/// implicit Windows sign-ins remain under the control of the logon session.
+pub struct SmbLease(Vec<u16>);
+
+impl SmbLease {
+    pub fn release(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{ERROR_NOT_CONNECTED, NO_ERROR};
+            use windows_sys::Win32::NetworkManagement::WNet::WNetCancelConnection2W;
+            // No profile changes and never force a share with open files closed.
+            let code = unsafe { WNetCancelConnection2W(self.0.as_ptr(), 0, 0) };
+            if !matches!(code, NO_ERROR | ERROR_NOT_CONNECTED) {
+                return Err(io::Error::from_raw_os_error(code as i32));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
-pub(crate) fn connect(site: &Site, password: Option<String>) -> Result<PathBuf, ConnectError> {
+pub fn connect_smb(site: &Site, password: Option<String>) -> Result<(PathBuf, Option<SmbLease>), ConnectError> {
     use windows_sys::Win32::NetworkManagement::WNet::{RESOURCETYPE_ANY, RESOURCETYPE_DISK};
     use zeroize::Zeroizing;
 
@@ -26,14 +46,15 @@ pub(crate) fn connect(site: &Site, password: Option<String>) -> Result<PathBuf, 
     let folder = PathBuf::from(&site.host);
     let secret = password.as_ref().map(|s| s.as_str());
     let failure = |e: io::Error| ConnectError::Failed(format!("{}: {e}", folder.display()));
+    let mut lease = None;
     if let Some(root) = site.smb_share_root() {
-        authenticate(&root, RESOURCETYPE_DISK, &site.user, secret)?;
+        lease = authenticate(&root, RESOURCETYPE_DISK, &site.user, secret)?;
         std::fs::read_dir(&folder).map_err(failure)?;
     } else {
         // The share enumeration RPC uses IPC$. Only establish an explicit session
         // when the caller supplied credentials; otherwise Windows selects the logon.
         if !site.user.is_empty() || secret.is_some() {
-            authenticate(
+            lease = authenticate(
                 &format!(r"{}\IPC$", site.host),
                 RESOURCETYPE_ANY,
                 &site.user,
@@ -42,7 +63,7 @@ pub(crate) fn connect(site: &Site, password: Option<String>) -> Result<PathBuf, 
         }
         list_shares(&folder, &AtomicBool::new(false)).map_err(failure)?;
     }
-    Ok(folder)
+    Ok((folder, lease))
 }
 
 #[cfg(windows)]
@@ -51,7 +72,7 @@ fn authenticate(
     kind: u32,
     account: &str,
     password: Option<&str>,
-) -> Result<(), ConnectError> {
+) -> Result<Option<SmbLease>, ConnectError> {
     use std::ptr::null;
     use windows_sys::Win32::Foundation::NO_ERROR;
     use windows_sys::Win32::NetworkManagement::WNet::{
@@ -61,6 +82,13 @@ fn authenticate(
 
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let mut remote = wide(resource);
+    let mut account_buf = [0u16; 512];
+    let mut len = account_buf.len() as u32;
+    let existing = unsafe {
+        windows_sys::Win32::NetworkManagement::WNet::WNetGetUserW(
+            remote.as_ptr(), account_buf.as_mut_ptr(), &mut len,
+        )
+    };
     let user = (!account.is_empty()).then(|| wide(account));
     let secret = password.map(|s| Zeroizing::new(wide(s)));
     let mut provider = smb_provider()?;
@@ -83,7 +111,8 @@ fn authenticate(
     if status != NO_ERROR {
         return Err(connection_error(status));
     }
-    Ok(())
+    Ok((existing == windows_sys::Win32::Foundation::ERROR_NOT_CONNECTED)
+        .then_some(SmbLease(remote)))
 }
 
 #[cfg(windows)]
@@ -217,7 +246,7 @@ fn connection_error(code: u32) -> ConnectError {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn connect(_site: &Site, _password: Option<String>) -> Result<PathBuf, ConnectError> {
+pub fn connect_smb(_site: &Site, _password: Option<String>) -> Result<(PathBuf, Option<SmbLease>), ConnectError> {
     Err(ConnectError::Failed(
         tr!(
             "Подключения SMB доступны в Windows",

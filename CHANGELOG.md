@@ -6,6 +6,269 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Labelled all four illustrated website feature previews as placeholders to distinguish them from app screenshots.
+
+- Added SID Studio to the website feature tour with a zoomable screenshot and links to the music guides.
+
+- Replaced the website’s Game Library, Live View, Assembly64 and Interactive Ultimate Menu illustrations with screenshots that open in a shared zoomable viewer.
+
+## [0.14.0] — 2026-12-20
+
+### Highlights
+
+- Save compatible C64 games with Monkey Freeze, browse screenshots and resume from the Game Library.
+- Explore SID Studio, vintage monitors and an Instant Replay timeline with clip export in Live View.
+- Updated the website tour with a full-size workspace screenshot and a guide to using a PC keyboard and headset with a C64 Ultimate in another room.
+
+### Changed
+
+- Marked the User guide as a work in progress in the Help menu.
+
+- Switching between Cover Shelf and Library Inspector preserves cached saved-game thumbnails and no longer restarts the library scan.
+
+- Pinned the Game Library connection link, collection totals and activity messages to a dedicated status bar along the bottom of the window.
+
+- Left and Right cycle saved screenshots in the current title or filtered save list. The Game Library thumbnail grid has a darker inset and a more defined rim.
+
+- Saved Games screenshot previews now resize with a drag bar or corner grip, keep their 4:3 display shape and show save actions directly below the image without a nested scrolling pane. Closing a gallery preview returns directly to the library.
+
+- Redesigned the Game Library shelf with grouped launch controls, a responsive saved-game gallery, screenshot actions, compatible PRG switching and compact version, profile and artwork menus.
+
+- Game Library warms a saved-game preview cache at startup and keeps existing saves visible while it verifies files and matches the rest of the PRG collection in the background.
+
+- Added a joystick selector beside Play showing the saved port setting for each title. Enlarged Saved Games previews can now supply custom covers across all versions, stored independently of the original save.
+
+- Kept saved-game previews visible when the Game Library finishes checking for duplicate files on first open or after a manual copy check.
+
+- Fixed saved-game previews disappearing while changing joystick ports from the Play menu. Preference changes now keep the existing save catalogue in place.
+
+- Game Library remembers verified Normal or Swapped joystick ports per title across versions and applies them on game launches and linked Monkey Freeze cold starts. Right-click Play to choose a mode or learn it on the next launch. WASD modes and PC assignments are preserved.
+
+- Added a joystick shortcut beside Live View’s camera button to swap or restore Ultimate ports while keeping PC input assignments. The icon highlights when ports are swapped.
+
+- Simplified the Monkey Freeze panel. Tracking now groups compatibility, hardware and paused CPU details. The settings cog provides independent resume, live backup, plan review, SID replay and restart confirmation controls. Manage saves provides access to save history.
+
+- Moved Continue playing into the Game Library sidebar with searchable screenshot cards, the latest compatible save per title, keyboard and controller navigation, and shortcuts to saved games and save history. The library remembers the last category. Saved games includes titles with incompatible saves too.
+
+- Saved Games now groups previous slot versions, quick saves and live backups in Save history. New saves retain three previous versions by default. Advanced settings control retention, and clearing filtered history requires confirmation and protects current saves.
+
+- Monkey Freeze now loads snapshots directly from Live View and the Game Library by restarting the C64. Quick Load (F9) works during play. The confirmation can be skipped for the current Live View session. Advanced retains live restore with a verified recovery backup.
+
+- Saved Games now shows saves across all versions of a library title, including when a cartridge is selected. Filter by version, see each save’s source and continue the latest compatible snapshot without changing the Play selection.
+
+- Monkey Freeze now shows game details, session time, tracking health and saved slots in Live View during play. Preview, rename or inspect saves, prepare a save or load before pressing the freezer button, and review a restore before it runs.
+
+- Monkey Freeze groups advanced restore settings, hardware details and file actions in a compact panel. Hover over the filename to see the full path.
+
+- Monkey Freeze now shows separate game launch, cold start and live load reviews with clickable artwork, save timestamps, integrity and compatibility indicators, advanced options and keyboard and controller shortcuts. Live View reports upload and restore progress. Library settings control launch preferences, reset confirmations, automatic resume, recovery retention and technical details.
+
+- Game Library defaults to Monkey Freeze for eligible local PRGs and remembers the launch checkbox for each version. **Saved Games** brings Monkey Freeze snapshots, native checkpoints and Action Replay saves together with previews, recovery history, search, a **Has saved games** filter and keyboard and controller navigation. Action Replay setup is under **Advanced settings**.
+
+### Added
+
+- Game Library adds **Launch with Monkey Freeze** beside Play in the shelf and inspector. It remembers the choice for each PRG version, opens the selected file directly and explains why incompatible versions are disabled.
+
+- Game Library settings now include an opt-in Developer tools section for Freeze diagnostics, hardware tracking, compatibility reports and Monkey Freeze test cartridges 0.2–0.8. Normal game setup opens directly to the PRG and mounted disk options.
+
+- Game Library now brings together Monkey Freeze setup, legacy Freeze and save management. The C64 dropdown opens Game Library without duplicating those actions.
+- Continue playing, cover badges, version-specific startup preferences and compatibility ratings link local PRGs to their snapshots by content. Manage saves includes previews, import, export, recovery copies, rollback and unlinked files.
+- A pause overlay and optional side panel offer nine slots, quick save and load with three retained predecessors, Windows controller navigation, checked live loads and a return to Game Library.
+
+- Monkey Freeze 0.9Q.1 pairs strict VICE live restores with cold starts from the same pilot snapshots, checks a second freeze and resume, and reports per-game failures, blocked checks and retries in HTML and CSV.
+
+- Monkey Freeze 0.9P.1 adds strict VICE compatibility testing with checked save and restore, 30-second activity windows and separate reports for rejected loads, emulator errors and runtime failures.
+
+### Fixed
+
+- Monkey Freeze 0.9Q.2.1 recognises Paperboy’s gameplay raster splits and checks each jump target against its scheduled line before permitting a restore.
+
+- Monkey Freeze 0.9Q.2 validates interrupted JSRs against the stacked return address and exact caller and destination code. It recovers the tested Head Over Heels and Paperboy pauses, rejects older saves with those damaged PCs, and checks the keyboard mapping switch and stopped CIA1 timer before live reload.
+
+- Monkey Freeze 0.9P.6 supports both crunched sides of Barbarian – The Ultimate Warrior. It checks each side’s interrupt routines, raster line and music timer table before restoring both CIA1 counters and reload values. The VICE pilot records timer latches separately from counter readings.
+
+- Monkey Freeze 0.9P.5 recognises Pac-Mania’s seven-stage raster chain and single-line handler. The PRG picker offers a matching Crunched file when an incompatible Uncrunched file is selected.
+
+- Monkey Freeze 0.9P.4 synchronises VIC-II tracking after verified cold starts and live restores. Readable display registers take priority over inferred writes, with clearer IRQ diagnostics and strict checks for write-only settings. The VICE pilot can reload the original cold-start slot and freeze again with `--cold-reload`.
+
+- Monkey Freeze 0.9P.3 recognises the verified four-stage raster interrupt cycle in The Great Giana Sisters for live loads and cold starts. The VICE pilot now checks activity immediately after cold startup and supports varying the freeze point with `--irq-steps`.
+
+- Monkey Freeze 0.9P.2 repairs interrupted subroutine calls before save or resume for verified crunched releases of The Great Giana Sisters, Pac-Mania and Barbarian (Side 1). The correction checks the PRG fingerprint, CPU state, stacked return address and both code locations.
+
+- Monkey Freeze 0.9O verifies raster-first interrupt chains and Uridium’s alternating title IRQ, enabling checked restores between matching title and gameplay routines. The VICE pilot now reports application restore checks separately from raw transfers.
+
+- Monkey Freeze 0.9N synchronises CIA2 Timer A to PAL raster line 31 for Wizball’s raster-dependent NMI on resume and restore. The VICE pilot now checks for CPU jams and lost interrupts for 30 emulated seconds after each operation.
+
+- Monkey Freeze 0.9M handles stack records that wrap within page one, including the low stacks seen in Delta and IK+. The game cartridge resynchronises the matching CIA2 frame NMI and CIA1 Timer B raster routines on release. IK+ needs a running game for loading because its frame timer latch is unavailable on cold start.
+
+- The offline Monkey Freeze scanner separates PRG launch checks from gameplay results, recognises OneLoad64 full-memory layouts and matches game saves and recovery copies by exact PRG fingerprint.
+
+- Monkey Freeze waits for a stable BASIC prompt and retries a cleared first-line pointer once during PRG upload. It rechecks all readable program bytes before launch and reports the first failing address on a mismatch.
+
+- Monkey Freeze uses the live 6510 trace to avoid repeated stack reads during gameplay in raster-sensitive games such as Airwolf. It still verifies the session token before accepting a freeze. The restore monitor warns if IRQ activity stops after initially resuming.
+
+### Added
+
+- Added an offline 50-game Monkey Freeze pilot for VICE with cartridge capture, verified image transfer, resume, restore, IRQ and NMI probes, optional cold starts from matching saves, and HTML and CSV results.
+
+- Monkey Freeze 0.9L recognises Arkanoid’s rotating raster IRQs and CIA2 Timer B one-shots. It clears a pending timer interrupt on supported resumes, restores the timer latch and mask for verified saves, and checks for both IRQ and NMI activity afterward.
+
+- Monkey Freeze 0.9K supports verified indirect raster IRQs and stopped CIA1 Timer A interrupts in custom handlers. New freeze previews use the cartridge NMI timestamp to avoid capturing a disrupted split screen.
+
+- Monkey Freeze 0.9J supports $36 KERNAL snapshots and live transitions to and from $37. Restore preserves the captured BASIC bank selection, including interruptions during Airwolf’s screen copy.
+
+- Monkey Freeze 0.9I can switch between validated KERNAL game modes, including Airwolf’s title screen and gameplay. Load checks both interrupt paths, restores saved vectors, raster settings and CIA masks, and suggests starting from a compatible save if live loading is blocked.
+
+- Monkey Freeze 0.9H recognises compatible $37 KERNAL-dispatched IRQs, including rotating $0314 handlers and stopped CIA1 timer A with its interrupt enabled. Live restores and direct startup validate the saved raster sequence.
+
+- Monkey Freeze 0.9G adds nine game slots, persistent slot names and Game Library browsing for PRG snapshots and recovery copies. Compatible saves support experimental direct startup, hardware profiles, restore history and optional inferred SID replay.
+
+- Monkey Freeze 0.9F launches single-line SYS loaders directly, keeps a pre-freeze image for raster games and supports compatible $35 snapshots with verified raster IRQ sequences. Advanced mode shows Load before the compatibility check and explains blocked restores.
+
+- Ultimate information now shows the configured cartridge alongside the last temporary cartridge launched by Monkey Commander for that device this session. Reboot and power off clear the temporary entry.
+
+- Click a Monkey Freeze slot thumbnail to see the saved screenshot at a larger size. The viewer uses the original image when available and leaves the C64 paused.
+
+- **Monkey Freeze** now uses a resizable right-hand panel with vertically stacked slot previews and controls. Collapse the panel during gameplay and it reopens on the next freeze. The toolbar and status bar retain the full width of Live View.
+
+- **Monkey Freeze 0.9E** adds a compact game panel with larger previews and one-click Save and Load. Verified transfers resume automatically. Advanced keeps manual review, history, recovery files and hardware reports available.
+
+- **Monkey Freeze 0.9D.1 and 0.9D.2** add a compatibility check and experimental restoration for matching single-load PRGs with a stable raster IRQ. Load verifies a recovery copy before replacing memory, checks the restored state and waits for Resume. Live View checks for renewed IRQ activity. Mounted disks remain capture-only.
+
+- **Monkey Freeze 0.9C.2.1** rechecks existing and new game captures against RAM under I/O, separating probable RAM writes from unexplained register differences. Live View silences local playback during transparent freezes and restores the selected mute setting on release.
+
+- **Monkey Freeze 0.9C.1 and 0.9C.2** add three capture-only game slots, timestamped files grouped by game identity, a Live View screenshot and a hardware readback report. The app checks the file and memory checksums and shows which readable VIC-II and CIA settings agree with the trace. Loading game captures remains disabled.
+
+- Added **Monkey Freeze 0.9 Game** for experimental pause and resume of single-load PRGs and games started from a mounted disk. The loader keeps the freezer installed and waits for a live 6510 packet before resetting the C64. Live View reports IRQ and NMI vectors, banking, VIC-II, SID and CIA coverage, interrupt masks and packet gaps. Game saves are disabled.
+
+### Fixed
+
+- **Monkey Freeze 0.9B.1** now separates confirmed and inferred chip writes when the 6510 trace reports unreliable banking. Game and diagnostic panels show raster targets, per-chip coverage, interrupt masks and missing data. Inferred values are excluded from restoration.
+
+- Restored VIC-II character ROM visibility while Monkey Freeze 0.8 waits for PC commands, including after a repeated freeze. Existing slot thumbnails are unchanged.
+
+- Fixed repeated freezer interrupts creating multiple stack records in Monkey Freeze 0.8. The cartridge lets the physical switch settle and checks the interrupted wait loop and launch ID before returning to the original pause.
+
+- Added **Monkey Freeze 0.8**. Snapshots now restore supported VIC-II, CIA and SID settings. Slot previews show the background colour, raster target and register coverage. The raster demo changes colour and plays a short tone. Existing 0.7 snapshots load without chip settings.
+
+- Fixed garbled BASIC and raster text while Monkey Freeze 0.7 is paused. Save slots and automatic backups sample the current picture and use filtered thumbnail scaling. Existing snapshot files remain unchanged.
+
+- Fixed narrow value columns in Freeze diagnostics. Readiness and the other summary tables now use the dialog width and stack labels above values in compact windows.
+
+- Made click and hold on the virtual **C=** key send a standalone Commodore press for game prompts. Right-click selects the modifier for the next key.
+
+- Kept SID visualiser buttons the same size on hover and press so the toolbar stays in place.
+
+- Fixed Native SID timeouts on Windows by adding the Ultimate’s UDP source port 6510 to Live screen firewall setup. The timeout message now points to **Stream → Configure firewall…** for existing installations.
+
+- Vintage monitors now draw the curved bezel over the video corners, including when CRT effects are off.
+
+- C64 Ultimate connections now clear stale tabs and green indicators after repeated reachability failures. The sidebar shows Connected for active sessions.
+- Restored Network and Wake over Wi-Fi captions in the connection editor. Narrow layouts place them above their buttons.
+
+- Pages in the user guide now pass over the metal rings as they turn. The rings remain visible over the resting sheets.
+
+### Added
+
+- Added **Monkey Freeze 0.7** with three transparent save slots for BASIC and the independent raster test. Each snapshot records CPU state, memory banking, logical RAM, colour RAM and a Live View thumbnail when available. Loading makes a backup, verifies memory and leaves the CPU paused for inspection. Older saves and backups remain accessible from History and backups.
+
+- Added **Monkey Freeze 0.6** with transparent pause and resume for a standalone raster test and BASIC. Live View shows the interrupted CPU registers, checks the launch identifier and stack frame before sending Resume, and offers optional VIC-II, SID and CIA write tracking. The 0.5 snapshot test remains selectable.
+
+- Added **Monkey Freeze 0.5 · Snapshots** as a cartridge test. Restore a saved 0.4 or 0.5 counter snapshot from Live View, check its restored frame and resume after the PC and cartridge verify memory. Invalid files are rejected before transfer. Game restoration remains unsupported.
+
+- Added **Monkey Freeze 0.4 · Memory & PC** as a controlled cartridge test. Live View detects a physical freeze, saves 64 KiB of logical RAM, colour RAM and CPU state to a verified `.mfreeze` file, and offers PC resume. The 0.2 and 0.3 tests remain selectable. Version 0.4 captures the counter only.
+
+- Added Monkey Freeze 0.3 as a cartridge test. It checks all 8 KiB of mapped cartridge RAM and the underlying C64 window, captures CPU state on a physical freeze and verifies interrupt return to a controlled frame counter. The 0.2 mapping table remains available.
+
+- Expanded Monkey Freeze 0.2 with three RAM window tests, two I/O window probes, underlying C64 RAM checks, bank and freezer retention markers, actual readbacks and red failures.
+
+- Added **C64 → Monkey Freeze…**, an original, temporary 32 KiB diagnostic cartridge. It checks all four ROM bank markers and one cartridge RAM byte, then counts physical freezer activations. Launch requires a reset confirmation. This prototype does not create save states.
+
+- Added optional continuous hardware tracking to Live View and a **Play with hardware tracking** action in Game Library. Tracked launches wait for debug activity. Freeze diagnostics exclude pages touched since tracking started and inferred VIC banks, and withhold workspace candidates after packet loss.
+
+- Added **Readiness** and **Registers** to Freeze diagnostics. The passive analyser suggests an interrupt strategy, tracks VIC-II, SID and CIA bus writes and compares two scans to narrow workspace candidates without changing save support.
+
+- Added live memory and interrupt mapping to Freeze diagnostics, with a CPU activity heatmap, interrupt and raster timing, stack and banking observations, and an expanded copyable report. Quiet pages are candidates for investigation only.
+
+- Added **C64 → Freeze diagnostics** for a five-second passive 6510 scan. The copyable report distinguishes repeated KERNAL and custom interrupt patterns, shows trace gaps and peripheral activity, and leaves game-specific save and restore checks unchanged.
+
+- Added SID Studio in Native SID music. A compact vintage monitor, three oscillator and envelope displays, stereo spectrum, meters, filter indicators and piano roll run together, with independent reactive lighting and fullscreen controls.
+
+- Added a SID Piano Roll with grouped note bars, automatic pitch scaling, a vertical keyboard, shaded semitone rows, voice toggles, note labels and adjustable thickness. The original three-lane view remains available as Pitch Trace.
+
+- Added a resizable Native SID panel with reconstructed oscillator traces, a 5–30 second piano roll, estimated ADSR envelopes, filter and routing indicators, and a live register inspector with change highlights.
+
+- Added Native SID music in Live View. The Ultimate’s 6510 debug stream drives three colour-coded voice keyboards with pitch, gate, waveform, pulse width and ADSR. Video, stereo audio and Native SID now stream simultaneously. The three voices appear below the picture alongside stereo meters. Starting or stopping the debug feed leaves video, audio, recording and Instant Replay connected.
+
+- Live View and Gaming Mode add a SID visualiser with a stereo spectrum, oscilloscope, VU meters, scrolling waterfall and independent audio-reactive lighting. Voices accepts live register snapshots through an opt-in local UDP listener.
+
+- Live View adds Gaming Mode under Stream or Ctrl+F11. It preserves the C64 aspect ratio, selects Low Latency, hides the idle cursor and restores the previous window and latency settings on exit. Escape or XInput Start opens a controller-friendly menu with joystick assignments, linked game saves, replay, screenshots, monitor presets, sound, diagnostics and a compact optional HUD.
+
+- Live View uses GPU compute for native VIC palette decoding, phosphor persistence and noise on supported OpenGL drivers, with automatic CPU fallback. The preview, recording and Instant Replay share packed frames. Performance diagnostics shows the active VIC decoder and GPU timing when available.
+
+- Live View’s Stream menu adds Quality, Balanced and Low Latency profiles for the current window. Balanced and Low Latency reduce audio buffering, pick up newer video frames and raise input worker priority on Windows. Low Latency also simplifies preview-only CRT effects without changing recordings or monitor presets.
+
+- Live View’s Stream menu now offers Performance diagnostics. The overlay shows incoming and preview FPS, frame interval, video processing time, CRT GPU time on supported systems, buffered audio, frame arrival jitter and separate counts for missing, incomplete and skipped frames.
+
+- Live View shows recording and replay exports in a dedicated progress bar with the filename and percentage, including in full screen. Saves without a percentage show an animated indicator.
+
+- Instant replay now applies Recording settings at export time, including 4K, picture effects and playback adjustments. Save clip and Alt+F3 use the same settings, GIFs follow the video choices, and the original replay buffer stays unchanged. Exports show progress and can be cancelled.
+
+- Live View’s Instant replay timeline adds pause, scrubbing, frame stepping, slow motion and stereo playback at normal speed. Keep 30 seconds, one minute or three minutes and export selected clips as video or animated GIF while the live stream continues.
+
+- Vintage monitors now animate power on and off and reflect the live picture’s colours on the bezel. Choose Degauss now or enable automatic degaussing on power-up. Optional transformer hum follows local playback volume and mute. These effects stay out of captures.
+
+- Live View’s Vintage monitor mode adds six selectable cabinets, working picture and volume dials, a local power switch and LED, optional glass reflections and a clickable retro C64 keyboard. Cabinets can follow the matching picture preset and stay visible in full screen.
+
+- User guide chapters render `==text==` as a yellow highlight. Prefix the text with one of nine coloured circles, such as `==🔴text==`, to change the ink colour. The guide hides the circle on screen and in print.
+
+- Live View adds seven monitor presets and a saved Custom look. Colour temperature, colour bleed, horizontal softness, phosphor persistence and analogue noise also work in As displayed recordings.
+
+- Live View’s Picture → Advanced CRT menu adds adjustable screen curvature, bloom, edge shading, beam spread and three phosphor masks (Aperture grille, Shadow mask and Slot mask) with a 1×–4× size control. Settings carry over to As displayed recordings and Live View backups.
+
+- Test connections now shows Ethernet and Wi-Fi results beside Network and Wake over Wi-Fi in the C64 Ultimate connection editor. Hover over an offline result for the error.
+
+- The user guide toolbar now has A−, A and A+ controls. Chapter text reflows for reading and printing, and the guide remembers your preferred size across restarts.
+
+- Added a “Freeze a game” reference page to the user guide covering quick saves, Action Replay v5, linking a running game and the Freeze button colours.
+
+- NAS connections opened in Monkey Commander now show a green dot in the sidebar and saved server list. Right-click a connected NAS to disconnect. Existing Windows mappings are preserved and open files are never forcibly closed.
+
+- Connect to a server now has two recessed, fine-grain panels, connected server indicators and a draggable three-dot divider. The dialog remembers the split independently of the file panes. Double-click the divider to reset it.
+
+- Drag the three-dot divider to resize the file panes or Quick View. Monkey Commander remembers the split. Double-click the divider to restore equal widths.
+- Each saved connection has one sidebar shortcut below Drives. Click to connect or right-click a disconnected C64 Ultimate for Wake & Connect. A green dot marks connected sessions. Right-click to disconnect or open Live View on a connected Ultimate.
+- Browse D64, D71 and D81 images and right-click a PRG to run it on C64 Ultimate. The disk mounts read-only in Drive A. F3 also offers Mount & Run for all three formats.
+- Configuration → Firmware now checks Commodore for C64 Ultimate updates, shows release notes and offers daily checks, profile backups, ZIP downloads and verified SD transfers. Installation stays on the Ultimate.
+- Open the offline Monkey Commander user guide from Help or the command finder. Its illustrated binder has turning pages, chapter tabs, search, a print view and editable Markdown chapters that reload on save.
+
+### Changed
+
+- Removed FREEZE from the vintage and cyberpunk virtual keyboards and widened MENU to fill the space. Game Library quick saves remain available from C64 → Freeze.
+- Sidebar Connect and Wake & Connect now run in the background with a spinner on the shortcut. The connection window opens only when a login or setup needs attention.
+- Moved the StPageFlip MIT license from the user guide contents to About → Credits, where the full notice expands inline.
+- Configuration now lists saved profiles and recovery copies together with filters, a Compare button on each row and a menu for file actions.
+- Redesigned About with a pixel monkey and the Live View sunset, tabs for the overview, changelog and credits, and a button to copy build information.
+- Live View now groups controls under Stream, Capture, Media, Input, and Machine. Wider windows include screenshot, mute, and fullscreen buttons. A pixel-art sunset fills the display while waiting for C64 video, after stopping, or after four seconds without a frame.
+- Live View dropdowns now use grouped headings, colored icons, shortcut badges, and checkmarks for selected settings. The C64 menu shares the pane layout and keeps Drives and Performance accessible in narrow windows.
+- Grouped each pane’s C64 Ultimate dropdown into games and media, screen and menus, hardware, machine controls, and SID playback. The menu uses colored icons and adjusts row height for shorter windows.
+- Right-click menus now share the main menu’s colored icons and shortcut badges. Longer menus group related actions under headings and keep deletion commands together at the bottom.
+- Main menus group related commands under headings with colored icons and shortcut badges. Open the Command finder with Ctrl+P or from Tools to search by name or shortcut and filter by menu.
+- The Changelog now opens on the installed release. Browse versions, search across release notes and filter by Added, Changed, Fixed or Security.
+- The shortcut sidebar switches between a raised icon rail and a grouped list with drive usage and free space. The top chevrons save the same preference as Show labels in Sidebar settings.
+- The main F1–F12 bar now uses raised keycaps with stacked labels, press feedback and indicators for enabled toggles.
+- Resizable windows now share a six-dot grip in the lower-right corner.
+- Classic and Modern C64 menu screens now sit in a recessed, fine-grain panel. Classic retains its original pixel colours.
+- The Configuration window now uses separate recessed, fine-grain backgrounds for Categories and the settings table. The table has a deeper tint that stays visible before settings load and when filters return no matches.
+- The Artwork & Data coverage results now sit in a recessed panel with a fine-grain background.
+- The file list inside an Assembly64 release now uses the same recessed, fine-grain background as the results table.
+- Assembly64 results now use a recessed, fine-grain background around the column headers and release list.
+- Game Library search, genre and sort now share one row with the view and action icons. The Library Inspector game table now has a recessed, fine-grain background.
+- The Game Library now shows a plus icon for Add games and a gear for Manage, each with a hover label.
+- Cover Shelf and Library Inspector now use compact view icons with hover labels and a highlighted active view.
+- Simplified the Game Library toolbar with a wider search field, a clear button, and Add games and Manage menus. Format priority remains in Library settings.
+- The active pane's column headers and file rows now sit in a recessed area with a fine-grain background.
+- The Game Library's Cover Shelf uses the same recessed background for its filter sidebar and cover grid.
+
 ## [0.13.0] — 2026-12-17
 
 ### Added

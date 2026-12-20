@@ -11,8 +11,29 @@ type Stereo = [i16; 2];
 // https://1541u-documentation.readthedocs.io/en/latest/data_streams.html
 pub(super) const PAL_RATE: u32 = 47_983;
 pub(super) const NTSC_RATE: u32 = 47_940;
-const TARGET_FRAMES: usize = 1152; // Six packets, about 24 ms of jitter allowance.
+use super::live::LatencyProfile;
 const MAX_FRAMES: usize = 8192;
+
+#[derive(Clone)]
+pub(super) struct BufferControl {
+    pub buffered_us: Arc<AtomicU32>,
+    target: Arc<AtomicU32>,
+}
+
+impl Default for BufferControl {
+    fn default() -> Self {
+        Self {
+            buffered_us: Default::default(),
+            target: Arc::new(AtomicU32::new(LatencyProfile::Quality.buffer_frames() as u32)),
+        }
+    }
+}
+
+impl BufferControl {
+    pub fn set_profile(&self, profile: LatencyProfile) {
+        self.target.store(profile.buffer_frames() as u32, Ordering::Relaxed);
+    }
+}
 
 struct Shared {
     incoming: Mutex<VecDeque<Stereo>>,
@@ -20,6 +41,7 @@ struct Shared {
     mute_generation: AtomicU32,
     source_rate: AtomicU32,
     callback_count: AtomicU32,
+    buffer: BufferControl,
     error: Mutex<Option<String>>,
 }
 
@@ -46,6 +68,7 @@ impl AudioOutput {
             mute_generation: AtomicU32::new(0),
             source_rate: AtomicU32::new(PAL_RATE),
             callback_count: AtomicU32::new(0),
+            buffer: Default::default(),
             error: Mutex::new(None),
         });
         let stream = match default.sample_format() {
@@ -72,6 +95,10 @@ impl AudioOutput {
             shared,
             last_callback: (0, Instant::now()),
         })
+    }
+
+    pub(super) fn buffer_control(&self) -> BufferControl {
+        self.shared.buffer.clone()
     }
 
     pub(super) fn check_error(&mut self) -> Result<(), String> {
@@ -137,6 +164,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                 seen_generation = generation;
             }
             if generation % 2 != 0 {
+                source.buffer.buffered_us.store(0, Ordering::Relaxed);
                 return;
             }
             // Swap preallocated buffers so neither the UDP worker nor the audio driver
@@ -149,7 +177,12 @@ fn build<T: SizedSample + FromSample<f32>>(
             append_bounded(&mut playout.queue, back);
             incoming.clear();
             let rate = source.source_rate.load(Ordering::Relaxed);
+            let target = source.buffer.target.load(Ordering::Relaxed) as usize;
+            playout.set_target(target);
             playout.render(output, channels, rate, output_rate);
+            // Remaining software queue after this callback, excluding hardware latency.
+            let us = playout.queue.len() as u64 * 1_000_000 / u64::from(rate);
+            source.buffer.buffered_us.store(us as u32, Ordering::Relaxed);
         },
         move |error| {
             // The backend can resume after an occasional hardware underrun.
@@ -164,6 +197,30 @@ fn build<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_switch_shortens_playout_without_changing_the_device_block() {
+        let mut playout = Playout::new();
+        let mut out = [0_i16; 960];
+        let control = BufferControl::default();
+        for (profile, frames) in [
+            (LatencyProfile::Quality, 1152),
+            (LatencyProfile::Balanced, 576),
+            (LatencyProfile::LowLatency, 384),
+        ] {
+            control.set_profile(profile);
+            playout.set_target(control.target.load(Ordering::Relaxed) as usize);
+            playout.queue.resize(480 + 1152, [120, 120]);
+            playout.render(&mut out, 2, 48_000, 48_000);
+            assert_eq!(playout.queue.len(), frames);
+            assert!(out.iter().all(|s| *s == 120));
+        }
+        playout.set_target(LatencyProfile::Quality.buffer_frames());
+        playout.queue.resize(900, [50, 50]);
+        out.fill(0);
+        playout.render(&mut out, 2, 48_000, 48_000);
+        assert!(out.iter().all(|s| *s != 0));
+    }
 
     #[test]
     fn device_format_conversion_keeps_stereo_and_handles_mono_and_surround() {
@@ -218,6 +275,8 @@ fn append_bounded(queue: &mut VecDeque<Stereo>, frames: &[Stereo]) {
 }
 
 struct Playout {
+    target: usize,
+    trim: bool,
     queue: VecDeque<Stereo>,
     phase: f64,
     playing: bool,
@@ -226,9 +285,18 @@ struct Playout {
 impl Playout {
     fn new() -> Self {
         Self {
+            target: LatencyProfile::Quality.buffer_frames(),
+            trim: false,
             queue: VecDeque::with_capacity(MAX_FRAMES),
             phase: 0.,
             playing: false,
+        }
+    }
+
+    fn set_target(&mut self, target: usize) {
+        if self.target != target {
+            self.trim = target < self.target;
+            self.target = target;
         }
     }
 
@@ -247,7 +315,13 @@ impl Playout {
     ) {
         let ratio = f64::from(source_rate) / f64::from(output_rate);
         let block = (output.len() / channels) as f64 * ratio;
-        let target = (TARGET_FRAMES as f64 + block).min((MAX_FRAMES - 2) as f64);
+        let target = (self.target as f64 + block).min((MAX_FRAMES - 2) as f64);
+        // Shorten the queue once on a downshift. Let normal rate correction
+        // rebuild headroom on an upshift without inserting a gap in the audio.
+        if std::mem::take(&mut self.trim) && self.queue.len() > target.ceil() as usize {
+            self.queue.drain(..self.queue.len() - target.ceil() as usize);
+            self.phase = 0.;
+        }
         if !self.playing && (self.queue.len() as f64) < target {
             return;
         }

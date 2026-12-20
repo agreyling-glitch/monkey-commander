@@ -13,6 +13,13 @@ struct Viewer {
     dialog: UltimateDialog,
     server: TcpListener,
     requests: Vec<String>,
+    monkey_mail: [u8;26],
+    expected_cold: Option<Vec<u8>>,
+    monkey_stack: [u8;256],
+    snapshot_ram: Option<Vec<u8>>,
+    clear_basic_link: bool,
+    game_chips: bool,
+    destinations: HashMap<String, std::net::SocketAddrV4>,
     keyboard_events: Vec<String>,
     shift_samples: std::collections::VecDeque<[u8; 2]>,
     ports: [config::JoystickSource; 2],
@@ -55,6 +62,13 @@ impl Viewer {
             dialog,
             server,
             requests: vec![],
+            monkey_mail: [0;26],
+            expected_cold: None,
+            monkey_stack: [0;256],
+            snapshot_ram: None,
+            clear_basic_link: false,
+            game_chips: false,
+            destinations: HashMap::new(),
             keyboard_events: vec![],
             shift_samples: Default::default(),
             ports: Default::default(),
@@ -91,8 +105,22 @@ impl Viewer {
             .and_then(|s| s.session.as_ref().ok()).is_some_and(|session| matches!(session.status(), VideoStatus::Waiting)));
     }
 
+    fn open_page(&mut self, label: &str) {
+        let task = if [tr!("Изображение", "Picture"), tr!("Звук", "Audio")].contains(&label) {
+            tr!("Медиа", "Media")
+        } else if [tr!("Клавиатура", "Keyboard"), tr!("Джойстик", "Joystick")].contains(&label) {
+            tr!("Ввод", "Input")
+        } else if ["C64", tr!("Диски", "Drives"), tr!("Производительность", "Performance")].contains(&label) {
+            tr!("Машина", "Machine")
+        } else {
+            label
+        };
+        self.click(task);
+        if task != label { self.click(label); }
+    }
+
     fn menu_command(&mut self, menu: &str, item: &str) {
-        self.click(menu);
+        self.open_page(menu);
         self.wait(|v| v.labels.contains_key(item));
         self.click(item);
     }
@@ -121,9 +149,63 @@ impl Viewer {
                 .split('?')
                 .next()
                 .unwrap();
+            if let Some((_,address)) = request.split_whitespace().nth(1).unwrap().split_once("?ip=")
+                && let Ok(dest) = address.parse::<std::net::SocketAddrV4>()
+                && dest.ip().is_loopback() {
+                self.destinations.insert(route.into(),dest);
+            }
             self.requests.push(route.into());
+            if matches!(route,"/v1/machine:readmem"|"/v1/machine:writemem")
+                && let Some(ram)=&mut self.snapshot_ram {
+                let query=request.split_whitespace().nth(1).unwrap().split_once("address=").unwrap().1;
+                let address=usize::from_str_radix(&query[..4],16).unwrap();
+                let reply=if route.ends_with(":readmem"){
+                    let n=query.split_once("length=").unwrap().1.parse::<usize>().unwrap();
+                    &ram[address..address+n]
+                }else{
+                    reader.read_exact(&mut ram[address..address+length]).unwrap();
+                    if self.clear_basic_link && address==0x801 && length>2 {
+                        ram[0x801..0x803].fill(0);
+                        self.clear_basic_link=false;
+                    }
+                    match (address,length,ram[address]) {
+                        (0x1bf,1,0x70)=>{
+                            ram[0x200..0x400].fill(0);
+                            ram[0x3e0..0x3e8].copy_from_slice(&self.monkey_mail[1..9]);
+                            ram[0x3e9]=0x70;
+                        }
+                        (0x3e8,1,op)=>{
+                            let pos=usize::from(op&15)*4096;
+                            match op{
+                                0x82..=0x8f=>ram.copy_within(pos..pos+4096,0x1000),
+                                0x92..=0x9f=>ram.copy_within(0x1000..0x2000,pos),
+                                0x41=>{
+                                    ram[0x107f]=0xa8;
+                                    if self.game_chips {ram[0x101a]=1;ram[0x1063]=3;}
+                                },
+                                0x51=>assert_eq!(ram[0x107f],0xa8),
+                                0x40=>ram.copy_within(65536..66560,0x1000),
+                                0x50=>ram.copy_within(0x1000..0x1400,65536),
+                                0x71=>{let index=0x102+usize::from(ram[0x3ea]);ram[index]=0x71;},
+                                _=>panic!("unexpected snapshot command")
+                            }
+                            ram[0x3e8]=0;
+                            ram[0x3e9]=op;
+                        }
+                        _=>{}
+                    }
+                    br#"{"errors":[]}"#.as_slice()
+                };
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",reply.len()).unwrap();
+                socket.write_all(reply).unwrap();
+                continue;
+            }
             if route == "/v1/machine:readmem" {
-                let bytes = if request.contains("address=028d&length=2") {
+                let bytes = if request.contains("address=0100&length=256") {self.monkey_stack.to_vec()} else if request.contains("address=1f00&length=26") {
+                    self.monkey_mail.to_vec()
+                } else if request.contains("address=3000&length=4096") {
+                    vec![0;4096]
+                } else if request.contains("address=028d&length=2") {
                     self.shift_samples.pop_front().unwrap_or([1, 1]).to_vec()
                 } else {
                     assert!(request.contains("address=0400&length=1000"));
@@ -139,12 +221,54 @@ impl Viewer {
                 socket.write_all(&bytes).unwrap();
                 continue;
             }
+            if route == "/v1/runners:run_crt" && length > 0 {
+                let mut body = vec![0;length];
+                reader.read_exact(&mut body).unwrap();
+                let token = monkey_freeze::TOKEN;
+                assert_ne!(&body[token..token+8], &[0;8]);
+                self.monkey_mail[1..9].copy_from_slice(&body[token..token+8]);
+                body[token..token+8].fill(0);
+                if let Some(expected)=self.expected_cold.take(){
+                    assert_eq!(body,expected);
+                } else if body[48]==b'9' {
+                    assert_eq!(body.as_slice(),monkey_freeze::GAME_CRT);
+                    let ram=self.snapshot_ram.as_mut().unwrap();
+                    ram[0xcff0..0xcff8].copy_from_slice(&self.monkey_mail[1..9]);
+                    let prompt=b"COMMODORE 64 BASIC READY.";
+                    ram[0x400..0x400+prompt.len()].copy_from_slice(prompt);
+                } else if body[48]==b'8' {
+                    assert!(body[token-1]<=1);
+                    body[token-1]=0;
+                    assert_eq!(body.as_slice(),monkey_freeze::TRANSPARENT_CRT);
+                } else {
+                    assert_eq!(body.as_slice(), monkey_freeze::CRT);
+                }
+            }
+            if route == "/v1/machine:writemem" && request.contains("address=01bf") {
+                assert_eq!(length,1);
+                let mut cmd=[0];
+                reader.read_exact(&mut cmd).unwrap();
+                assert_eq!(cmd,[0x5a]);
+                self.monkey_stack.fill(0);
+            }
+            if route == "/v1/machine:writemem" && request.contains("address=1f18") {
+                assert_eq!(length,1);
+                let mut cmd=[0];
+                reader.read_exact(&mut cmd).unwrap();
+                match cmd[0] {
+                    0xff => self.monkey_mail[0]=0xa5,
+                    block @ 0x80..=0x8f => self.monkey_mail[25]=block,
+                    _ => panic!("unexpected command"),
+                }
+            }
             if route == "/v1/machine:input" {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 self.keyboard_events.push(String::from_utf8(body).unwrap());
             }
-            let reply = if route == "/v1/configs/U64%20Specific%20Settings/*" {
+            let reply = if route == "/v1/configs/Data%20Streams" {
+                r#"{"errors":[],"Data Streams":{"Debug Stream Mode":"6510 Only"}}"#
+            } else if route == "/v1/configs/U64%20Specific%20Settings/*" {
                 if self.turbo {
                     r#"{"errors":[],"U64 Specific Settings":{"Turbo Control":{"current":"Manual","default":"Off","values":["Off","Manual"]},"CPU Speed":{"current":" 4","default":" 1","values":[" 1"," 4","64"]}}}"#
                 } else {
@@ -279,12 +403,19 @@ impl Viewer {
         }
     }
 
+    fn freeze_settings(&mut self) {
+        self.wait(|v| v.labels.contains_key("Monkey Freeze"));
+        // The icon-only settings button immediately follows the title.
+        self.click_at(self.labels["Monkey Freeze"] + egui::vec2(74., 0.));
+        self.wait(|v| v.labels.contains_key("Monkey Freeze settings"));
+    }
+
     fn click(&mut self, label: &str) {
         // Settle the dialog's opening animation, including its first sizing pass.
         self.frame(vec![]);
         self.frame(vec![]);
         self.frame(vec![]);
-        self.click_at(self.labels[label]);
+        self.click_at(*self.labels.get(label).unwrap_or_else(|| panic!("Missing {label}, visible: {:?}", self.labels.keys())));
     }
 
     fn click_at(&mut self, pos: egui::Pos2) {
@@ -303,6 +434,49 @@ impl Viewer {
 
     fn count(&self, route: &str) -> usize {
         self.requests.iter().filter(|p| p.as_str() == route).count()
+    }
+}
+
+#[test]
+fn latency_profiles_keep_the_stream_and_original_monitor_settings() {
+    let mut v = Viewer::open();
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.picture.crt = true;
+    screen.picture.effects.signal.persistence = 40;
+    screen.picture.effects.signal.bleed = 45;
+    screen.picture.effects.bloom = 60;
+    let original = screen.picture;
+    let started = screen.started;
+    for (profile, label) in [
+        (LatencyProfile::Balanced, tr!("Баланс", "Balanced")),
+        (LatencyProfile::LowLatency, tr!("Низкая задержка", "Low Latency")),
+        (LatencyProfile::Quality, tr!("Качество", "Quality")),
+    ] {
+        v.menu_command(tr!("Поток", "Stream"), label);
+        v.wait(|v| v.dialog.live_screen.as_ref().is_some_and(|s| s.latency == profile));
+        v.wait_for_running();
+        let screen = v.dialog.live_screen.as_ref().unwrap();
+        assert_eq!(screen.started, started);
+        assert_eq!(screen.picture, original);
+        let preview = picture::preview_settings(original, profile);
+        if profile == LatencyProfile::LowLatency {
+            assert!(!preview.effects.signal.temporal());
+            assert_eq!(preview.effects.signal.bleed, 0);
+            assert_eq!(preview.effects.bloom, 0);
+            assert!(preview.crt);
+        } else {
+            assert_eq!(preview, original);
+        }
+    }
+}
+
+#[test]
+fn performance_diagnostics_toggle_without_stopping_live_view() {
+    let mut v = Viewer::open();
+    for enabled in [true, false] {
+        v.menu_command(tr!("Поток", "Stream"), tr!("Диагностика потока", "Performance diagnostics"));
+        v.wait(|v| v.dialog.live_screen.as_ref().is_some_and(|s| s.diagnostics.is_some() == enabled));
+        v.wait_for_running();
     }
 }
 
@@ -385,9 +559,33 @@ fn virtual_shift_lock_holds_across_clicks_and_releases_on_blur() {
 }
 
 #[test]
+fn virtual_commodore_hold_release_and_right_click_chord() {
+    let mut v=Viewer::open();
+    v.wait(|v| v.labels.contains_key("C=") && v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    let pos=v.labels["C="];
+    let pointer=|pos,button,pressed|vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+        pos,button,pressed,modifiers:Modifiers::NONE
+    }];
+    v.frame(pointer(pos,egui::PointerButton::Primary,true));
+    v.wait(|v| v.keyboard_events.len()==1);
+    assert!(v.keyboard_events[0].contains(r#""inputs":["commodore"]"#));
+    assert!(v.keyboard_events[0].contains("press"));
+    v.frame(pointer(pos2(20.,80.),egui::PointerButton::Primary,false));
+    v.wait(|v|v.keyboard_events.len()==2);
+    assert!(v.keyboard_events[1].contains("release"));
+    v.click("C=");
+    v.wait(|v|v.keyboard_events.len()==4);
+    assert!(v.keyboard_events[2].contains("press") && v.keyboard_events[3].contains("release"));
+    for pressed in [true,false]{v.frame(pointer(pos,egui::PointerButton::Secondary,pressed));}
+    v.click("1");
+    v.wait(|v|v.keyboard_events.len()==6);
+    assert!(v.keyboard_events[4].contains(r#""inputs":["commodore","1"]"#),"{:?}",v.keyboard_events);
+}
+
+#[test]
 fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
     let mut v = Viewer::open();
-    v.click(tr!("Клавиатура", "Keyboard"));
+    v.open_page(tr!("Клавиатура", "Keyboard"));
     for (glyph, inputs) in [
         ("♥", r#"["left_shift","s"]"#),
         ("▌", r#"["commodore","k"]"#),
@@ -473,16 +671,14 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         });
         if let Some(run) = text_row(tr!("Запустить картридж", "Run Cart")) {
             let info = text_row("C64 Ultimate…").unwrap();
-            for text in [run, info] {
-                assert_eq!(text.override_text_color, Some(Color32::WHITE));
-                let center = text.pos + text.galley.size() * 0.5;
-                assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Rect(r)
-                    if r.rect.contains(center) && [button_fill(false), button_fill(true)].contains(&r.fill))));
-            }
-            assert!((info.pos.y - run.pos.y - MENU_ROW_H).abs() < 1.0);
-            let open = text_row(tr!("Открыть", "Open")).unwrap();
-            let view = text_row(tr!("Просмотр", "View")).unwrap();
-            for (above, below) in [(open, run), (info, view)] {
+            let heading = text_row("C64 ULTIMATE").unwrap();
+            let organize = text_row(&tr!("Организация", "Organize").to_uppercase()).unwrap();
+            let editor = text_row(tr!("Встроенный редактор", "Built-in editor")).unwrap();
+            assert!(heading.pos.y < run.pos.y && run.pos.y < info.pos.y);
+            assert!((info.pos.y - run.pos.y - 30.).abs() < 1.0);
+            assert_eq!(run.pos.x, info.pos.x);
+            assert!(heading.pos.x < run.pos.x);
+            for (above, below) in [(editor, heading), (info, organize)] {
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::LineSegment { points, .. }
                     if points[0].x < run.pos.x && points[1].x > run.pos.x && points[0].y == points[1].y
                         && points[0].y > above.pos.y + above.galley.size().y && points[0].y < below.pos.y)));
@@ -490,7 +686,16 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         }
         if let Some(stop) = text_row(tr!("Остановить SID (сброс C64)", "Stop SID (reset C64)")) {
             let loaded = app.ultimate_sessions[0].client.sid_loaded();
-            assert_eq!(stop.override_text_color == Some(GRAY), !loaded);
+            assert_eq!(stop.galley.job.sections[0].format.color == GRAY, !loaded);
+            for title in [
+                tr!("Игры и носители", "Games & media"),
+                tr!("Экран и меню", "Screen & menus"),
+                tr!("Оборудование", "Hardware"),
+                tr!("Управление C64", "Machine controls"),
+                tr!("Воспроизведение SID", "SID playback"),
+            ] {
+                assert!(text_row(&title.to_uppercase()).is_some(), "{title}");
+            }
             let first = text_row(tr!("Предыдущая подмелодия", "Previous subtune")).unwrap();
             for (before, after) in [(text_row(machine_label(MachineAction::PowerOff)).unwrap(), first),
                                     (stop, text_row(tr!("Информация", "Information")).unwrap())] {
@@ -586,7 +791,6 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         (tr!("Разбудить C64", "Wake C64"), PaneCommand::Wake),
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
         (tr!("Интерактивное меню Ultimate", "Interactive Ultimate Menu"), PaneCommand::InteractiveMenu),
-        (tr!("Заморозить", "Freeze"), PaneCommand::Freeze),
         (
             tr!("Меню C64 Ultimate", "C64 Ultimate Menu"),
             PaneCommand::Machine(MachineAction::MenuButton),
@@ -620,20 +824,18 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
             frame(&mut app, click(button, down));
         }
         let labels = frame(&mut app, vec![]);
-        let row = labels.iter().find(|(s, _)| s == label).unwrap().1;
+        for removed in ["Monkey Freeze…", tr!("Диагностика заморозки…","Freeze diagnostics…"), tr!("Заморозить","Freeze")] {
+            assert!(!labels.iter().any(|(s, _)| s == removed));
+        }
+        let row = labels.iter().find(|(s, _)| s == label).unwrap_or_else(||panic!("Missing {label}")).1;
         for down in [true, false] {
             frame(&mut app, click(row, down));
-        }
-        if cmd == PaneCommand::Freeze {
-            assert!(app.actions.is_empty());
-            for down in [true, false] { frame(&mut app, click(button, down)); }
-            continue;
         }
         assert_eq!(
             std::mem::take(&mut app.actions),
             vec![Action::UltimatePane(site.clone(), cmd.clone())]
         );
-        if !matches!(cmd, PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze) {
+        if !matches!(cmd, PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live) {
             app.run_ultimate_pane(&ctx, &site, cmd.clone());
             let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
                 panic!("Missing Ultimate dialog")
@@ -673,7 +875,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Freeze | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
+                PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
             }
         }
     }
@@ -832,6 +1034,59 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
 }
 
 #[test]
+fn instant_replay_timeline_reviews_loopback_frames_and_goes_live() {
+    let mut v = Viewer::open();
+    v.wait(|v| v.destinations.contains_key("/v1/streams/audio:start"));
+    let video = v.destinations["/v1/streams/video:start"];
+    let audio = v.destinations["/v1/streams/audio:start"];
+    let socket = std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    v.dialog.live_screen.as_mut().unwrap().enable_replay();
+    for frame in 0..8u16 {
+        for y in (0..240u16).step_by(4) {
+            let mut packet = [frame as u8;780];
+            packet[..2].copy_from_slice(&y.wrapping_sub(4).to_le_bytes());
+            packet[2..4].copy_from_slice(&frame.to_le_bytes());
+            let line = if y == 236 { y | 0x8000 } else { y };
+            packet[4..6].copy_from_slice(&line.to_le_bytes());
+            packet[6..12].copy_from_slice(&[0x80,1,4,4,0,0]);
+            socket.send_to(&packet,video).unwrap();
+        }
+        for n in 0..5 {
+            let mut packet = [0;770];
+            packet[..2].copy_from_slice(&(frame*5+n).to_le_bytes());
+            socket.send_to(&packet,audio).unwrap();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().replay.buffer.as_ref().unwrap()
+        .timeline().is_ok_and(|clip|clip.last()>=3));
+    v.click(tr!("Пауза","Pause"));
+    v.wait(|v|v.labels.contains_key(tr!("К эфиру","Go live")));
+    assert!(v.dialog.live_screen.as_ref().unwrap().replay.reviewing());
+    // A paused clip stays selected while the user chooses new export settings.
+    v.click(tr!("Захват","Capture"));
+    v.click(tr!("Параметры записи","Recording settings"));
+    v.click(tr!("Как на экране","As displayed"));
+    v.click(tr!("Как на ПК","As heard"));
+    v.click("4K");
+    egui::Popup::close_all(&v.ctx);
+    v.wait(|v| v.labels.contains_key("4K") && v.labels.contains_key("−1"));
+    assert!(v.capture.recording.displayed && v.capture.recording.heard);
+    assert_eq!(v.capture.recording.resolution, monkey_commander_infra::ultimate::recording::Resolution::Uhd);
+    assert!(v.dialog.live_screen.as_ref().unwrap().replay.reviewing());
+    v.click("−1");
+    v.click(tr!("Конец","Mark out"));
+    v.click("−1");
+    v.click(tr!("Начало","Mark in"));
+    v.click("¼×");
+    v.click(tr!("Смотреть","Play"));
+    v.click(tr!("К эфиру","Go live"));
+    let replay = &v.dialog.live_screen.as_ref().unwrap().replay;
+    assert!(!replay.reviewing() && replay.buffer.is_some());
+    assert_eq!(v.count("/v1/streams/video:stop"),0);
+}
+
+#[test]
 fn folder_picker_applies_only_the_requested_capture_action() {
     use capture::FolderPurpose::{Recording, Replay, Screenshots};
     let mut v = Viewer::open();
@@ -873,8 +1128,6 @@ fn linked_wizball_shows_quick_controls_in_capture_menu() {
     let mut v = Viewer::open();
     v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_linked = true;
     v.dialog.live_screen.as_ref().unwrap().keyboard().freeze = crate::app::games::FreezeStatus::Native;
-    v.menu_command("C64", tr!("Заморозить", "Freeze"));
-    assert_eq!(v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_load.take(), Some(false));
     v.menu_command(tr!("Захват", "Capture"), "Quick save");
     assert_eq!(v.dialog.live_screen.as_ref().unwrap().keyboard().checkpoint_load.take(), Some(false));
     v.menu_command(tr!("Захват", "Capture"), "Quick load");
@@ -901,18 +1154,102 @@ fn capture_menu_selects_independent_recording_sources_and_resolution() {
 fn palette_selection_is_local_and_video_standard_is_verified() {
     let mut v = Viewer::open();
     let route = "/v1/configs/U64%20Specific%20Settings/System%20Mode";
-    v.click(tr!("Изображение", "Picture"));
+    v.open_page(tr!("Изображение", "Picture"));
     v.click(tr!("Цветовая палитра", "Colour palette"));
     v.click("Pepto");
     assert_eq!(v.dialog.live_screen.as_ref().unwrap().picture.colours()[2], [0x68, 0x37, 0x2b]);
     assert_eq!(v.count(route), 0);
-    v.click("C64");
+    v.open_page("C64");
     v.click(tr!("Видеостандарт", "Video standard"));
     v.wait(|v| v.labels.contains_key("NTSC"));
     v.click("NTSC");
     v.wait(|v| v.count(route) == 3 && v.dialog.pending.is_none());
     assert!(v.dialog.error.is_none());
     assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+}
+
+#[test]
+fn vintage_monitor_can_match_or_keep_the_picture() {
+    use config::monitors::{Cabinet, Look};
+    let mut v = Viewer::open();
+    v.open_page(tr!("Изображение", "Picture"));
+    v.click(tr!("Винтажный монитор", "Vintage monitor"));
+    v.wait(|v| v.labels.contains_key("Commodore 1702"));
+    v.click("Commodore 1702");
+    let p = v.dialog.live_screen.as_ref().unwrap().picture;
+    assert_eq!(p.cabinet(false), Some(Cabinet::C1702));
+    assert_eq!(Look::current(&p), Cabinet::C1702.preset().1);
+    v.click(tr!("Применять профиль при выборе", "Match picture on selection"));
+    v.click(tr!("Клавиатура C64", "Show C64 keyboard"));
+    v.click(tr!("Гул трансформатора", "Transformer hum"));
+    v.click(tr!("Размагничивание при включении", "Degauss on power-up"));
+    v.click(tr!("Свечение корпуса", "Screen glow"));
+    v.click("Sony Trinitron");
+    let mut p = v.dialog.live_screen.as_ref().unwrap().picture;
+    assert_eq!(p.cabinet(true), Some(Cabinet::Trinitron));
+    assert!(!p.vintage.keyboard);
+    assert!(p.vintage.immersion.hum && p.vintage.immersion.auto_degauss);
+    assert!(!p.vintage.immersion.screen_glow);
+    assert_eq!(Look::current(&p), Cabinet::C1702.preset().1);
+    p.vintage.fullscreen = false;
+    assert_eq!(p.cabinet(true), None);
+    let mut settings = config::Settings::default();
+    settings.live_picture = p;
+    let mut restored = config::Settings::default();
+    restored.apply_live_profile(&settings.live_profile()).unwrap();
+    assert_eq!(restored.live_picture, p);
+}
+
+#[test]
+fn monitor_presets_save_and_recall_custom() {
+    let mut v = Viewer::open();
+    v.open_page(tr!("Изображение", "Picture"));
+    v.click(tr!("Профили монитора", "Monitor presets"));
+    v.wait(|v| v.labels.contains_key("Commodore 1702"));
+    v.click("Commodore 1702");
+    let warm = v.dialog.live_screen.as_ref().unwrap().picture;
+    assert!(warm.crt && warm.effects.signal.temperature > 0);
+    v.click(tr!("Сохранить как свой профиль", "Save as Custom"));
+    v.click(tr!("Современный ЖК", "Modern LCD"));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().picture.uses_shader());
+    v.click(tr!("Свой профиль", "Custom"));
+    let saved = v.dialog.live_screen.as_ref().unwrap().picture;
+    assert_eq!(saved.effects, warm.effects);
+    assert_eq!(saved.palette, warm.palette);
+}
+
+#[test]
+fn analogue_signal_sliders_enable_crt_and_reset() {
+    let mut v = Viewer::open();
+    v.open_page(tr!("Изображение", "Picture"));
+    v.click(tr!("Аналоговый сигнал", "Analogue signal"));
+    let label = tr!("Послесвечение", "Phosphor persistence");
+    v.wait(|v| v.labels.contains_key(label));
+    assert_eq!(v.slider_tracks.len(), 9);
+    let track = *v.slider_tracks.iter().max_by_key(|r| r.left() as i32).unwrap();
+    v.click_at(pos2(track.right() - 1., track.center().y));
+    let p = v.dialog.live_screen.as_ref().unwrap().picture;
+    assert!(p.crt && p.effects.signal != Default::default());
+    v.click(tr!("Сбросить сигнал", "Reset signal"));
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().picture.effects.signal, Default::default());
+}
+
+#[test]
+fn advanced_crt_controls_enable_and_reset_the_shader() {
+    let mut v = Viewer::open();
+    v.open_page(tr!("Изображение", "Picture"));
+    v.click(tr!("Настройки ЭЛТ", "Advanced CRT"));
+    let shadow = tr!("Теневая маска", "Shadow mask");
+    v.wait(|v| v.labels.contains_key(shadow));
+    v.click(shadow);
+    let picture = v.dialog.live_screen.as_ref().unwrap().picture;
+    use monkey_commander_infra::ultimate::recording::Mask;
+    assert!(picture.crt && picture.effects.pattern == Mask::Shadow);
+    v.click(tr!("Щелевая маска", "Slot mask"));
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().picture.effects.pattern, Mask::Slot);
+    assert_eq!(v.slider_tracks.len(), 10);
+    v.click(tr!("Сбросить ЭЛТ", "Reset CRT"));
+    assert_eq!(v.dialog.live_screen.as_ref().unwrap().picture.effects, Default::default());
 }
 
 #[test]
@@ -923,7 +1260,7 @@ fn stopped_viewer_picture_effects_toggle_independently_and_reset() {
         v.labels
             .contains_key(tr!("Трансляция остановлена.", "Stream stopped."))
     });
-    v.click(tr!("Изображение", "Picture"));
+    v.open_page(tr!("Изображение", "Picture"));
     v.click(tr!("Киберпанк", "Cyberpunk"));
     v.click(tr!("Скрыть бордюр C64", "Hide C64 border"));
     assert!(v.dialog.live_screen.as_ref().unwrap().picture.hide_border);
@@ -1042,6 +1379,89 @@ fn viewer_machine_buttons_confirm_destructive_commands_and_send_each_command_onc
     assert_eq!(v.count("/v1/streams/video:stop"), 1);
 }
 
+fn game_key(key:Key, ctrl:bool) -> Vec<egui::Event> {
+    [true, false].into_iter().map(|pressed| egui::Event::Key {
+        key, physical_key: Some(key), pressed, repeat: false,
+        modifiers: if ctrl { Modifiers::CTRL } else { Modifiers::NONE },
+    }).collect()
+}
+
+#[test]
+fn gaming_mode_restores_the_window_and_keeps_menu_keys_local() {
+    let mut v = Viewer::open();
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    v.dialog.live_screen.as_mut().unwrap().set_latency(LatencyProfile::Balanced);
+    let picture = v.dialog.live_screen.as_ref().unwrap().picture;
+    v.frame(game_key(Key::F11,true));
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    assert!(screen.fullscreen && screen.in_game());
+    assert_eq!(screen.latency,LatencyProfile::LowLatency);
+    v.frame(game_key(Key::Escape,false));
+    v.wait(|v|v.labels.contains_key(tr!("Продолжить","Resume")));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    v.frame(game_key(Key::ArrowDown,false));
+    v.frame(game_key(Key::Enter,false));
+    v.wait(|v|v.labels.contains_key(tr!("Поменять порты","Swap ports")));
+    v.frame(game_key(Key::Escape,false));
+    v.wait(|v|v.labels.contains_key(tr!("Продолжить","Resume")));
+    v.frame(game_key(Key::Escape,false));
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    v.frame(game_key(Key::F11,true));
+    let screen=v.dialog.live_screen.as_ref().unwrap();
+    assert!(!screen.fullscreen && !screen.in_game());
+    assert_eq!(screen.latency,LatencyProfile::Balanced);
+    assert_eq!(screen.picture,picture);
+    assert_eq!(v.fullscreen_commands,[true,false]);
+    assert!(v.keyboard_events.is_empty());
+    assert_eq!(v.count("/v1/streams/video:stop"),0);
+}
+
+#[test]
+fn gaming_mode_controller_start_select_and_back_stay_local() {
+    let mut v = Viewer::open();
+    v.frame(game_key(Key::F11,true));
+    let press = |v:&mut Viewer, buttons:u8| {
+        v.dialog.live_screen.as_ref().unwrap().keyboard().test_menu_buttons(buttons);
+        v.frame(vec![]);
+    };
+    press(&mut v,128);
+    press(&mut v,0);
+    v.wait(|v| v.labels.contains_key(tr!("Продолжить","Resume")));
+    press(&mut v,2);
+    press(&mut v,0);
+    press(&mut v,16);
+    press(&mut v,0);
+    v.wait(|v|v.labels.contains_key(tr!("Поменять порты","Swap ports")));
+    press(&mut v,32);
+    press(&mut v,0);
+    v.wait(|v|v.labels.contains_key(tr!("Продолжить","Resume")));
+    press(&mut v,16);
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    assert!(!v.dialog.live_screen.as_ref().unwrap().game_menu_open());
+    assert!(v.keyboard_events.is_empty());
+}
+
+#[test]
+fn gaming_mode_from_stream_menu_and_existing_fullscreen() {
+    let mut v = Viewer::open();
+    v.menu_command(tr!("Поток","Stream"),tr!("Игровой режим","Gaming Mode"));
+    v.frame(game_key(Key::Escape,false));
+    v.wait(|v|v.labels.contains_key(tr!("Продолжить","Resume")));
+    v.click(tr!("Звук","Audio"));
+    v.click(tr!("Без звука","Mute"));
+    assert!(v.dialog.live_screen.as_ref().unwrap().playback.muted);
+    v.click(tr!("Назад","Back"));
+    v.click(tr!("Выйти из игрового режима","Exit Gaming Mode"));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().fullscreen);
+    v.frame(game_key(Key::F11,false));
+    v.frame(game_key(Key::F11,true));
+    assert!(v.dialog.live_screen.as_ref().unwrap().in_game());
+    v.frame(game_key(Key::F11,true));
+    assert!(v.dialog.live_screen.as_ref().unwrap().fullscreen);
+    assert!(!v.dialog.live_screen.as_ref().unwrap().in_game());
+    assert_eq!(v.fullscreen_commands,[true,false,true]);
+}
+
 #[test]
 fn f11_toggles_once_while_held_with_or_without_keyboard_capture() {
     let mut v = Viewer::open();
@@ -1096,14 +1516,45 @@ fn joystick_bindings_restore_and_swap_indicator_follows_hardware() {
 }
 
 #[test]
+fn joystick_quick_action_toggles_hardware_only() {
+    let mut v = Viewer::open();
+    v.wait_for_running();
+    v.wait(|v| v.labels.keys().any(|s| s.starts_with("P1: ") && !s.ends_with('…')));
+    let ports = v.ports;
+    for swapped in [true, false] {
+        v.click_at(pos2(v.size.x - 107., 15.));
+        v.wait(|v| v.swapped == swapped && v.labels.keys().any(|s|
+            s.starts_with("P1: ") && s.ends_with(tr!("Поменяны", "Swapped")) == swapped));
+        assert_eq!(v.ports, ports);
+    }
+}
+
+#[test]
+fn live_quick_actions_and_lost_video() {
+    let mut v = Viewer::open();
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.upload(&v.ctx, egui::ColorImage::filled([384, 272], Color32::BLACK));
+    screen.last_frame = Some(Instant::now() - Duration::from_secs(5));
+    v.frame(vec![]);
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    assert!(screen.texture.is_none() && screen.indices.is_none());
+    assert!(v.ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::unique("ultimate-standby-sunset"))).is_some());
+    let muted = screen.playback.muted;
+    v.click_at(pos2(v.size.x - 51., 15.));
+    assert_ne!(v.dialog.live_screen.as_ref().unwrap().playback.muted, muted);
+    v.click_at(pos2(v.size.x - 23., 15.));
+    assert!(v.dialog.live_screen.as_ref().unwrap().fullscreen);
+}
+
+#[test]
 fn joystick_compact_panel_keeps_both_port_buttons_visible() {
     let mut v = Viewer::open();
     v.size = vec2(360., 320.);
     v.wait(|v| v.labels.keys().any(|s| s.starts_with("P1: ")));
-    for label in [tr!("Звук","Audio"), "C64"] {
+    for label in [tr!("Медиа","Media"), tr!("Машина","Machine"), tr!("Ввод","Input")] {
         assert!(v.labels[label].x < v.size.x - 12., "{label} at {:?}", v.labels[label]);
     }
-    v.click(tr!("Джойстик", "Joystick"));
+    v.open_page(tr!("Джойстик", "Joystick"));
     v.wait(|v|v.labels.contains_key(tr!("Клавиши","Keyboard keys")));
     v.frame(vec![]);
     for label in [tr!("Порт 1","Port 1"),tr!("Порт 2","Port 2"),tr!("Клавиши","Keyboard keys")] {
@@ -1128,7 +1579,7 @@ fn dragging_status_corner_resizes_the_live_window() {
 fn performance_menu_changes_speed_and_restores_defaults_without_stopping_video() {
     let mut v = Viewer::open();
     let menu = tr!("Производительность", "Performance");
-    v.click(menu);
+    v.open_page(menu);
     v.wait(|v| v.labels.contains_key("64×"));
     assert!(!v.labels.contains_key("2×"));
     assert_eq!(v.count("/v1/configs"), 0);
@@ -1164,7 +1615,7 @@ fn drives_menu_shows_original_upload_name_and_ejects() {
         MediaSource::Memory { path: "kdpics.d64".into(), bytes: std::sync::Arc::from([1u8, 8, 0]) },
     ));
     v.wait(|v| v.dialog.pending.is_none());
-    v.click(tr!("Диски", "Drives"));
+    v.open_page(tr!("Диски", "Drives"));
     v.wait(|v| v.labels.contains_key("kdpics.d64"));
     assert!(!v.labels.contains_key("temp001B"));
     assert!(v.labels.contains_key(tr!("при подключении", "at mount")));
@@ -1177,7 +1628,7 @@ fn drives_menu_shows_original_upload_name_and_ejects() {
 fn drives_menu_ejects_uploaded_image_without_a_device_path() {
     let mut v = Viewer::open();
     v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"temp0017","image_path":""}},{"b":{"enabled":false,"bus_id":9}}],"errors":[]}"#);
-    v.click(tr!("Диски", "Drives"));
+    v.open_page(tr!("Диски", "Drives"));
     v.wait(|v| v.labels.contains_key("temp0017"));
     assert_eq!(v.count("/v1/drives/a:remove"), 0);
     v.click(tr!("Извлечь", "Eject"));
@@ -1192,7 +1643,7 @@ fn drives_menu_remounts_only_on_request_and_shows_last_mode() {
     let mut v = Viewer::open();
     v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"/SD/GEOS.d64","image_path":""}}],"errors":[]}"#);
     let menu = tr!("Диски", "Drives");
-    v.click(menu);
+    v.open_page(menu);
     v.wait(|v| v.labels.contains_key(tr!("Защита неизвестна", "Protection unknown")));
     assert_eq!(v.count("/v1/drives/a:mount"), 0);
     v.click(tr!("Чтение и запись", "Remount read/write"));
@@ -1200,7 +1651,7 @@ fn drives_menu_remounts_only_on_request_and_shows_last_mode() {
     let (key, mode) = v.dialog.save_mode.take().unwrap();
     assert_eq!(mode, MountMode::ReadWrite);
     assert_eq!(key, drives::key(&v.dialog.targets[0], "/SD/GEOS.d64"));
-    v.click(menu);
+    v.open_page(menu);
     v.wait(|v| v.labels.contains_key(tr!("при подключении", "at mount")));
     v.click(tr!("Только чтение", "Remount read-only"));
     v.wait(|v| v.dialog.save_mode.is_some());
@@ -1214,7 +1665,7 @@ fn native_mouse_capture_drag_release_and_recapture() {
     use config::JoystickSource::*;
     let mut v = Viewer::open();
     v.ports = [Off, Keys];
-    v.click(tr!("Джойстик", "Joystick"));
+    v.open_page(tr!("Джойстик", "Joystick"));
     let mouse = tr!("Мышь 1351", "1351 mouse");
     v.wait(|v| v.labels.contains_key(mouse));
     v.frame(vec![]);
@@ -1223,7 +1674,7 @@ fn native_mouse_capture_drag_release_and_recapture() {
     assert_eq!(v.ports, [Off, Keys]);
     v.click_at(pos2(v.labels[tr!("Порт 1", "Port 1")].x, y));
     v.wait(|v| v.ports == [Mouse(5), Keys]);
-    v.click(tr!("Джойстик", "Joystick"));
+    v.click(tr!("Ввод", "Input"));
     v.dialog.live_screen.as_mut().unwrap().upload(&v.ctx, egui::ColorImage::filled([384, 272], Color32::BLACK));
     let active = |v: &Viewer| v.dialog.live_screen.as_ref().unwrap().keyboard().mouse_active();
     v.wait(|v| v.labels.contains_key(tr!("Щёлкните по экрану для захвата", "Click picture to capture mouse")));
@@ -1261,7 +1712,7 @@ fn native_mouse_capture_drag_release_and_recapture() {
 fn joystick_menu_routes_arrows_and_fire_to_port_two_then_releases_on_blur() {
     let mut v = Viewer::open();
     v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
-    v.click(tr!("Джойстик","Joystick"));
+    v.open_page(tr!("Джойстик","Joystick"));
     let keys = tr!("Клавиши","Keyboard keys");
     v.wait(|v| v.labels.contains_key(keys));
     v.frame(vec![]);
@@ -1299,9 +1750,9 @@ fn click_in_live_view_recaptures_after_escape_without_sending_input() {
     v.frame(vec![key(Key::Escape, true)]);
     v.frame(vec![key(Key::Escape, false)]);
     assert!(!captured(&v));
-    v.click(tr!("Клавиатура", "Keyboard"));
+    v.open_page(tr!("Клавиатура", "Keyboard"));
     assert!(!captured(&v));
-    v.click(tr!("Клавиатура", "Keyboard"));
+    v.click(tr!("Ввод", "Input"));
     v.frame(vec![]);
     v.click_at(pos2(400., 300.));
     assert!(captured(&v));
@@ -1346,10 +1797,389 @@ fn focus_captures_the_keyboard_and_escape_releases_it_until_the_next_visit() {
 }
 
 #[test]
+fn native_sid_shows_voices_below_live_video_with_audio_and_replay() {
+    let mut v = Viewer::open();
+    v.size = vec2(1280., 900.);
+    v.wait(|v| v.destinations.contains_key("/v1/streams/audio:start"));
+    let video = v.destinations["/v1/streams/video:start"];
+    v.menu_command(tr!("Звук","Audio"), tr!("Прямой эфир SID","Native SID music"));
+    v.wait(|v| v.destinations.contains_key("/v1/streams/debug:start"));
+    let socket = std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    let mut packet = [0;1444];
+    for i in 0..3u8 {
+        let off = 4 + 12*i as usize;
+        packet[off..off+12].copy_from_slice(&[
+            7*i,0xd4,69,0x80, 7*i+1,0xd4,29,0x80, 7*i+4,0xd4,33,0x80
+        ]);
+    }
+    std::thread::sleep(Duration::from_millis(55));
+    socket.send_to(&packet, v.destinations["/v1/streams/debug:start"]).unwrap();
+    v.wait(|v| v.labels.contains_key("A4") && v.labels.contains_key("V3"));
+    let audio = v.destinations["/v1/streams/audio:start"];
+    v.dialog.live_screen.as_mut().unwrap().enable_replay();
+    for frame in 0..8u16 {
+        for y in (0..240u16).step_by(4) {
+            let mut pixels = [frame as u8;780];
+            pixels[2..4].copy_from_slice(&frame.to_le_bytes());
+            let line = if y == 236 { y | 0x8000 } else { y };
+            pixels[4..6].copy_from_slice(&line.to_le_bytes());
+            pixels[6..12].copy_from_slice(&[0x80,1,4,4,0,0]);
+            socket.send_to(&pixels,video).unwrap();
+        }
+        for n in 0..5 {
+            let mut samples = [16;770];
+            samples[..2].copy_from_slice(&(frame*5+n).to_le_bytes());
+            socket.send_to(&samples,audio).unwrap();
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        v.frame(vec![]);
+        packet[..2].copy_from_slice(&(frame+1).to_le_bytes());
+        socket.send_to(&packet,v.destinations["/v1/streams/debug:start"]).unwrap();
+    }
+    v.wait(|v| {
+        let screen = v.dialog.live_screen.as_ref().unwrap();
+        screen.texture.is_some() && v.labels.contains_key("V3")
+            && v.labels.contains_key(tr!("● СТЕРЕО","● LIVE MIX"))
+            && screen.replay.buffer.as_ref().unwrap().timeline().is_ok_and(|clip|clip.last()>=3)
+    });
+    assert!(v.labels["V1"].y > v.size.y * 0.65);
+    assert!(v.labels["V3"].y > v.labels["V1"].y);
+    // Exercise each native view without restarting the debug or media feeds.
+    for (i, (tab, label)) in [
+        (tr!("Волны","Waveforms"),tr!("Модель генераторов","Reconstructed oscillators")),
+        (tr!("Ноты","Piano Roll"),"30s"),
+        (tr!("Высота тона","Pitch Trace"),"V3"),
+        (tr!("Огибающие","Envelopes"),tr!("Оценка ADSR","Estimated ADSR")),
+        (tr!("Фильтр","Filter"),tr!("Резонанс","Resonance")),
+        (tr!("Регистры","Registers"),"$D418"),
+        (tr!("Обзор","Overview"),"SID   /   NTSC"),
+    ].into_iter().enumerate() {
+        packet[..2].copy_from_slice(&(i as u16 + 9).to_le_bytes());
+        socket.send_to(&packet,v.destinations["/v1/streams/debug:start"]).unwrap();
+        v.click(tab);
+        v.frame(vec![]);
+        assert!(v.labels.keys().any(|text|text.starts_with(label)), "Missing {label} on {tab}: {:?}",v.labels.keys());
+        if label=="30s" { v.click(label); }
+    }
+    assert_eq!(v.count("/v1/streams/debug:start"),1);
+    v.click(tr!("Отключить SID","Stop Native SID"));
+    v.wait(|v| v.count("/v1/streams/debug:stop") == 1);
+    assert_eq!(v.count("/v1/streams/video:start"), 1);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    assert_eq!(v.destinations["/v1/streams/video:start"], video);
+    assert_eq!(v.count("/v1/streams/debug:stop"), 1);
+    assert_eq!(v.count("/v1/streams/audio:start"), 1);
+    assert_eq!(v.count("/v1/streams/audio:stop"), 0);
+}
+
+#[test]
+fn sid_studio_shares_streams_and_preserves_the_monitor_and_lights() {
+    let mut v=Viewer::open();
+    v.size=vec2(1280.,900.);
+    v.wait(|v|v.destinations.contains_key("/v1/streams/audio:start"));
+    let picture=v.dialog.live_screen.as_ref().unwrap().picture;
+    v.menu_command(tr!("Звук","Audio"),tr!("Прямой эфир SID","Native SID music"));
+    v.wait(|v|v.destinations.contains_key("/v1/streams/debug:start"));
+    let socket=std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    let mut packet=[0u8;104];
+    for i in 0..25 {
+        packet[4+i*4..8+i*4].copy_from_slice(&[i as u8,0xd4,33,0x80]);
+    }
+    socket.send_to(&packet,v.destinations["/v1/streams/debug:start"]).unwrap();
+    v.wait(|v|v.labels.contains_key("V3"));
+    v.click("SID Studio");
+    v.wait(|v|v.labels.contains_key("SID STUDIO"));
+    for name in [tr!("Модель генераторов","Reconstructed oscillators"), tr!("Оценка ADSR","Estimated ADSR"),
+        tr!("Резонанс","Resonance"),tr!("Ноты","Piano Roll"),"60 Hz","30s","V1","V2","V3"] {
+        assert!(v.labels.contains_key(name),"Missing {name} in {:?}",v.labels.keys());
+    }
+    assert!(v.dialog.live_screen.as_ref().unwrap().music.lighting());
+    v.click(tr!("Свет","Lights"));
+    v.click(tr!("Полный экран","Full screen"));
+    v.wait(|v|v.dialog.live_screen.as_ref().unwrap().fullscreen);
+    v.click(tr!("В окне","Windowed"));
+    v.wait(|v|!v.dialog.live_screen.as_ref().unwrap().fullscreen);
+    for width in [800.,560.,360.,1280.] {
+        v.size=vec2(width,600.);
+        v.frame(vec![]);
+        v.frame(vec![]);
+        assert!(v.labels.contains_key("SID STUDIO"));
+    }
+    v.click(tr!("Выйти из студии","Exit Studio"));
+    v.wait(|v|v.labels.contains_key("SID Studio"));
+    let screen=v.dialog.live_screen.as_ref().unwrap();
+    assert_eq!(screen.picture,picture);
+    assert!(!screen.music.lighting());
+    for feed in ["debug","audio","video"] {
+        assert_eq!(v.count(&format!("/v1/streams/{feed}:start")),1);
+        assert_eq!(v.count(&format!("/v1/streams/{feed}:stop")),0);
+    }
+}
+
+#[test]
+fn passive_freeze_scan_shares_debug_and_never_writes_to_the_machine() {
+    let mut v=Viewer::open();
+    v.wait_for_running();
+    v.menu_command(tr!("Звук","Audio"),tr!("Прямой эфир SID","Native SID music"));
+    v.wait(|v|v.destinations.contains_key("/v1/streams/debug:start"));
+    v.dialog.live_screen.as_mut().unwrap().open_freeze_diagnostics();
+    let scan=tr!("Анализ 5 с","Scan 5 seconds");
+    v.wait(|v|v.labels.contains_key(scan));
+    v.click(scan);
+    let socket=std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    let mut packet=[0;1444];
+    packet[4..24].copy_from_slice(&[4,1,0,0xfe,3,1,0,0xfe,2,1,32,0xfe,254,255,0,0xff,255,255,192,0xff]);
+    for word in packet[24..].chunks_exact_mut(4) { word[3]=0xff; }
+    let mut seq=0u16;
+    for pass in 0..2 {
+    if pass==1 {v.click(tr!("Проверить","Validate"));}
+    let start=Instant::now();
+    while start.elapsed()<Duration::from_secs(6) {
+        packet[..2].copy_from_slice(&seq.to_le_bytes());
+        socket.send_to(&packet,v.destinations["/v1/streams/debug:start"]).unwrap();
+        seq+=1;
+        v.frame(vec![]);
+        if v.labels.contains_key(tr!("Копировать отчёт","Copy report")){break;}
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(v.labels.contains_key(tr!("Копировать отчёт","Copy report")), "{:?} {:?} {:?}",v.labels.keys(),v.requests,v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().freeze_report());
+    assert!(v.labels.keys().any(|s|s.contains("$C000")));
+    }
+    assert!(matches!(v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().freeze_report(),
+        monkey_commander_infra::ultimate::live::freeze_probe::Status::Complete(ref r) if r.comparison.as_ref().is_some_and(|c|c.matching)));
+    for (tab,field) in [(tr!("Память","Memory"),"Reads"),(tr!("Прерывания","Interrupts"),"IRQ rate"),(tr!("Банки","Banking"),"Last bus write $0000"),(tr!("Готовность","Readiness"),"Proposed strategy"),(tr!("Регистры","Registers"),"Register writes")] {
+        v.click(tab);
+        v.frame(vec![]);
+        if field=="Reads" {assert!(v.labels.contains_key(tr!("Чтение","Reads")));}
+        else {assert!(v.labels.contains_key(field),"missing {field}");}
+    }
+    v.click(tr!("Закрыть","Close"));
+    v.wait(|v|v.labels.contains_key("SID Studio"));
+    assert_eq!(v.count("/v1/streams/debug:start"),1);
+    assert_eq!(v.count("/v1/streams/debug:stop"),0);
+    assert!(!v.requests.iter().any(|s|s.starts_with("/v1/machine:")));
+}
+
+#[test]
+fn monkey_freeze_requires_confirmation_and_uploads_once() {
+    let mut v = Viewer::open();
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_test_cartridges();
+    v.wait(|v| v.labels.contains_key("0.8  BASIC"));
+    assert!(!v.labels.contains_key(tr!("Диск в приводе","Mounted disk")));
+    v.click(tr!("0.2  Карта ОЗУ","0.2  RAM mapping"));
+    assert!(v.dialog.live_screen.as_ref().unwrap().monkey_version==monkey_freeze::Version::Mapping);
+    v.click(tr!("Отмена", "Cancel"));
+    v.wait_for_running();
+    assert_eq!(v.count("/v1/runners:run_crt"), 0);
+    v.dialog.live_screen.as_mut().unwrap().open_test_cartridges();
+    v.click(tr!("Сбросить и запустить", "Reset & launch"));
+    v.wait(|v|v.count("/v1/runners:run_crt")==1 && v.dialog.pending.is_none());
+    assert_eq!(v.count("/v1/runners:run_crt"),1);
+    assert_eq!(v.count("/v1/machine:reset"),0);
+    assert_eq!(v.count("/v1/configs"),0);
+}
+
+#[test]
+fn monkey_freeze_transparent_stack_cycle(){
+    let mut v=Viewer::open();
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_test_cartridges();
+    v.click(tr!("Сбросить и запустить","Reset & launch"));
+    v.wait(|v|v.count("/v1/runners:run_crt")==1 && v.dialog.pending.is_none());
+    v.wait(|v|v.labels.contains_key(tr!("Ожидание кнопки заморозки","Waiting for freezer button")));
+    v.click("»");
+    v.wait(|v|v.labels.contains_key("«"));
+    v.monkey_stack[0xbe]=0xa6;
+    v.monkey_stack[0xc0..0xc8].copy_from_slice(&v.monkey_mail[1..9]);
+    v.monkey_stack[0xc8..0xd0].copy_from_slice(&[0x35,0x2f,0xe3,0x5b,0xa7,0x23,0x99,0xc0]);
+    v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().set_muted(false);
+    v.wait(|v|v.labels.keys().any(|s|s.contains("PC $C099")));
+    assert!(v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().playback_muted());
+    v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().set_muted(false);
+    assert!(v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().playback_muted());
+    assert_eq!(v.count("/v1/machine:writemem"),0);
+    v.click(tr!("Продолжить","Resume"));
+    v.wait(|v|v.labels.keys().any(|s|s.contains(tr!("Возврат отправлен","Freeze released"))));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().playback_muted());
+    let session = v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap();
+    session.set_muted(true);
+    session.set_freeze_muted(true);
+    session.set_freeze_muted(false);
+    assert!(session.playback_muted());
+    assert_eq!(v.count("/v1/machine:writemem"),1);
+}
+
+#[test]
+fn monkey_freeze_slot_round_trip(){
+    let mut v=Viewer::open();
+    let folder=std::env::temp_dir().join(format!("slots-{:016x}",getrandom::u64().unwrap()));
+    v.capture.folder=Some(folder.clone());
+    v.capture.enabled=true;
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_test_cartridges();
+    v.click(tr!("Сбросить и запустить","Reset & launch"));
+    v.wait(|v|v.count("/v1/runners:run_crt")==1 && v.dialog.pending.is_none());
+    let mut ram=vec![0x88;66560];
+    ram[65536..].fill(4);
+    ram[0x1be..0x1c0].copy_from_slice(&[0xa6,0]);
+    ram[0x1c0..0x1c8].copy_from_slice(&v.monkey_mail[1..9]);
+    ram[0x1c8..0x1d0].copy_from_slice(&[0x35,0x2f,0xe3,0x5b,0xa7,0x23,0x99,0xc0]);
+    v.snapshot_ram=Some(ram.clone());
+    let save=tr!("Сохранить","Save");
+    v.wait(|v|v.labels.contains_key(save));
+    let slots=[1,2,3].map(|i|v.labels[&format!("{} {i}",tr!("Слот","Slot"))]);
+    assert!(slots.iter().all(|p|p.x>v.size.x/2.));
+    assert!(slots[0].y<slots[1].y && slots[1].y<slots[2].y);
+    v.click(save);
+    let load=tr!("Загрузить","Load");
+    v.wait(|v|v.labels.contains_key(load));
+    assert_eq!(v.snapshot_ram.as_ref().unwrap(),&ram);
+    let memory=v.snapshot_ram.as_mut().unwrap();
+    for offset in [2,0x200,0x400,0x1000,0xc1fe,0xd800,0xfffe,65536]{memory[offset]^=1;}
+    v.click(load);
+    v.click(tr!("Восстановить","Restore snapshot"));
+    v.wait(|v|v.labels.keys().any(|s|s.contains(tr!("Восстановлено и проверено","Restored and verified"))));
+    assert_eq!(v.snapshot_ram.as_ref().unwrap(),&ram);
+    let dir=folder.join("Monkey Freeze").join("Raster");
+    let files:Vec<_>=std::fs::read_dir(&dir).unwrap().map(|e|e.unwrap().path()).collect();
+    assert_eq!(files.len(),2);
+    for file in files{std::fs::remove_file(file).unwrap();}
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::remove_dir(dir.parent().unwrap()).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn monkey_freeze_verifies_before_enabling_pc_resume(){
+    let mut v=Viewer::open();
+    let folder=std::env::temp_dir().join(format!("monkey-test-{:016x}",getrandom::u64().unwrap()));
+    v.capture.folder=Some(folder.clone());
+    v.capture.enabled=true;
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_test_cartridges();
+    v.click(tr!("0.5  Снимки","0.5  Snapshots"));
+    v.click(tr!("Сбросить и запустить","Reset & launch"));
+    v.wait(|v|v.count("/v1/runners:run_crt")==1 && v.dialog.pending.is_none());
+    v.monkey_mail[0]=0xa4;
+    // CRC-16/CCITT-FALSE for a blank 64 KiB test image.
+    v.monkey_mail[22..24].copy_from_slice(&0x1d0fu16.to_le_bytes());
+    let resume=tr!("Продолжить","Resume");
+    v.wait(|v|v.labels.contains_key(resume));
+    assert_eq!(v.count("/v1/machine:writemem"),15);
+    let dir=folder.join("Monkey Freeze");
+    let file=std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let bytes=std::fs::read(&file).unwrap();
+    assert_eq!(&bytes[..8],b"MFREEZE\x05");
+    assert_eq!(bytes.len(),66592);
+    // This stand-in has blank RAM, so the saved file must fail the counter check.
+    v.click(tr!("Загрузить…","Restore…"));
+    let restore=tr!("Восстановить","Restore snapshot");
+    v.wait(|v|v.labels.contains_key(restore));
+    v.click(restore);
+    v.wait(|v|v.labels.keys().any(|s|s.contains("Inconsistent counter")));
+    assert_eq!(v.count("/v1/machine:writemem"),15);
+    v.click(resume);
+    v.wait(|v|v.monkey_mail[0]==0xa5);
+    assert_eq!(v.count("/v1/machine:writemem"),16);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    std::fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn continuous_tracking_survives_scan_cancel_and_dialog_close(){
+    let mut v=Viewer::open();
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_freeze_diagnostics();
+    let start=tr!("Отслеживать","Start tracking");
+    v.wait(|v|v.labels.contains_key(start));
+    v.click(start);
+    v.wait(|v|v.destinations.contains_key("/v1/streams/debug:start"));
+    let sock=std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    sock.send_to(&[0,0,0,0,0,0xdd,2,0xfe],v.destinations["/v1/streams/debug:start"]).unwrap();
+    v.wait(|v|v.labels.keys().any(|s|s.contains("pages touched 1")));
+    v.click(tr!("Анализ 5 с","Scan 5 seconds"));
+    v.click(tr!("Отменить","Cancel scan"));
+    v.click(tr!("Закрыть","Close"));
+    v.dialog.live_screen.as_mut().unwrap().open_freeze_diagnostics();
+    let stop=tr!("Остановить отслеживание","Stop tracking");
+    v.wait(|v|v.labels.contains_key(stop));
+    assert_eq!(v.count("/v1/streams/debug:stop"),0);
+    v.click(stop);
+    v.wait(|v|v.count("/v1/streams/debug:stop")==1);
+    assert_eq!(v.count("/v1/streams/debug:start"),1);
+    assert!(!v.requests.iter().any(|s|s.starts_with("/v1/machine:")));
+}
+
+#[test]
+fn cancel_freeze_scan_stops_only_its_debug_stream(){
+    let mut v=Viewer::open();
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_freeze_diagnostics();
+    let scan=tr!("Анализ 5 с","Scan 5 seconds");
+    v.wait(|v|v.labels.contains_key(scan));
+    assert_eq!(v.count("/v1/streams/debug:start"),0);
+    v.click(scan);
+    v.wait(|v|v.count("/v1/streams/debug:start")==1);
+    v.click(tr!("Отменить","Cancel scan"));
+    v.wait(|v|v.count("/v1/streams/debug:stop")==1);
+    assert_eq!(v.count("/v1/streams/video:stop"),0);
+    assert_eq!(v.count("/v1/streams/audio:stop"),0);
+}
+
+#[test]
+fn native_sid_timeout_leaves_video_and_audio_untouched() {
+    let mut v = Viewer::open();
+    v.wait(|v| v.destinations.contains_key("/v1/streams/audio:start"));
+    v.menu_command(tr!("Звук","Audio"),tr!("Визуализатор SID","SID visualiser"));
+    v.wait(|v|v.labels.contains_key(tr!("Голоса","Voices")));
+    v.click(tr!("Голоса","Voices"));
+    v.click("Native SID");
+    v.wait(|v| v.count("/v1/streams/debug:start") == 1);
+    v.wait(|v| v.count("/v1/streams/debug:stop") == 1);
+    assert_eq!(v.count("/v1/streams/video:start"), 1);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    assert_eq!(v.count("/v1/streams/audio:start"), 1);
+}
+
+#[test]
+fn sid_visualiser_tabs_and_lights_keep_the_stream_and_playback_unchanged() {
+    let mut v=Viewer::open();
+    v.wait(|v| v.destinations.contains_key("/v1/streams/audio:start"));
+    let playback=v.dialog.live_screen.as_ref().unwrap().playback;
+    v.menu_command(tr!("Звук","Audio"),tr!("Визуализатор SID","SID visualiser"));
+    v.wait(|v|v.labels.contains_key(tr!("Спектр","Spectrum")));
+    let audio=v.destinations["/v1/streams/audio:start"];
+    let socket=std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    for n in 0..18u16 {
+        let mut packet=[0;770];
+        packet[..2].copy_from_slice(&n.to_le_bytes());
+        for pair in packet[2..].chunks_exact_mut(4) {pair.copy_from_slice(&[0,32,0,16]);}
+        socket.send_to(&packet,audio).unwrap();
+        std::thread::sleep(Duration::from_millis(4));
+        v.frame(vec![]);
+    }
+    v.wait(|v|v.labels.contains_key(tr!("● СТЕРЕО","● LIVE MIX")));
+    v.click(tr!("Свет","Lights"));
+    v.click(tr!("Осциллограф","Scope"));
+    v.click(tr!("Водопад","Waterfall"));
+    v.click(tr!("Голоса","Voices"));
+    v.wait(|v|v.labels.contains_key(tr!("Принимать","Listen")));
+    v.click("×");
+    let screen=v.dialog.live_screen.as_ref().unwrap();
+    assert!(screen.music.lights && !screen.music.visible);
+    assert_eq!(screen.playback,playback);
+    assert_eq!(v.count("/v1/streams/video:stop"),0);
+}
+
+#[test]
 fn audio_menu_keeps_playback_local_and_verifies_mixer_changes() {
     let mut v = Viewer::open();
     let audio = tr!("Звук", "Audio");
-    v.click(audio);
+    v.open_page(audio);
     v.wait(|v| v.slider_tracks.len() == 2);
     let tracks = v.slider_tracks.clone();
     v.click_at(pos2(tracks[0].left() + 1., tracks[0].center().y));
@@ -1397,7 +2227,7 @@ fn escape_dismisses_a_live_menu_and_mute_keeps_the_stream_running() {
     v.wait(|v| v.labels.contains_key(tr!("Остановить поток", "Stop stream")));
     assert!(!v.labels.contains_key(mute) && !v.labels.contains_key(restart));
     v.click(stream);
-    v.click(tr!("Звук", "Audio"));
+    v.open_page(tr!("Звук", "Audio"));
     v.wait(|v| v.labels.contains_key(mute) && v.labels.contains_key(restart));
     v.click(mute);
     assert!(v.dialog.live_screen.as_ref().unwrap().playback.muted);
@@ -1435,4 +2265,280 @@ fn stop_keeps_viewer_open_and_title_bar_x_returns_after_streams_stop() {
         v.count("/v1/streams/audio:start"),
         v.count("/v1/streams/audio:stop")
     );
+}
+
+#[test]
+fn monkey_freeze_game_waits_for_debug_and_preserves_the_cartridge(){
+    let mut v=Viewer::open();
+    let folder=std::env::temp_dir().join(format!("game-capture-{:016x}",getrandom::u64().unwrap()));
+    v.capture.folder=Some(folder.clone());
+    v.capture.enabled=true;
+    v.wait_for_running();
+    let path=std::env::temp_dir().join(format!("game-{:016x}.prg",getrandom::u64().unwrap()));
+    let mut prg=vec![1,8,11,8,30,0,0x9e,50,48,54,49,0,0,0,0x60];
+    prg.resize(40745,0xad);
+    std::fs::write(&path,&prg).unwrap();
+    v.dialog.live_screen.as_mut().unwrap().open_library_game(Some(path.clone()));
+    v.dialog.live_screen.as_mut().unwrap().set_launch_info(crate::app::games::LaunchInfo {
+        ports: Some(crate::app::games::joystick::Preference::test_swapped()),
+        ..Default::default()
+    });
+    v.wait(|v| v.labels.contains_key(path.file_name().unwrap().to_str().unwrap()));
+    assert!(!v.labels.contains_key(tr!("Диск в приводе","Mounted disk")));
+    assert!(!v.labels.contains_key("0.8  BASIC"));
+    std::fs::remove_file(path).unwrap();
+    v.snapshot_ram=Some(vec![0;66560]);
+    v.clear_basic_link=true;
+    v.click("Advanced options");
+    v.wait(|v|v.labels.keys().any(|k|k.contains("SYS 2061")));
+    v.click("Start & play");
+    v.wait(|v|v.destinations.contains_key("/v1/streams/debug:start"));
+    assert_eq!(v.count("/v1/runners:run_crt"),0);
+    let sock=std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
+    std::thread::sleep(Duration::from_millis(25));
+    sock.send_to(&[0,0,0,0,1,0,0x35,0xfe],v.destinations["/v1/streams/debug:start"]).unwrap();
+    v.wait(|v|v.snapshot_ram.as_ref().unwrap()[198]==8);
+    assert_eq!(v.count("/v1/runners:run_crt"),1);
+    assert_eq!(v.count("/v1/runners:run_prg"),0);
+    assert!(!v.clear_basic_link);
+    let ram=v.snapshot_ram.as_mut().unwrap();
+    assert_eq!(&ram[0x277..0x27f],b"SYS2061\r");
+    assert_eq!(&ram[0x801..0x801+prg.len()-2],&prg[2..]);
+    ram[0x1be..0x1c0].copy_from_slice(&[0xa6,0]);
+    ram[0x1c0..0x1c8].copy_from_slice(&v.monkey_mail[1..9]);
+    ram[0x1cd]=0x20;
+    ram[0x1c8..0x1ca].copy_from_slice(&[0x30,0x2f]);
+    ram[0x1ce..0x1d0].copy_from_slice(&[0x34,0x12]);
+    ram[0xfffe..0x10000].copy_from_slice(&[0xe0,0x95]);
+    v.game_chips=true;
+    let dest=v.destinations["/v1/streams/debug:start"];
+    let mut debug=vec![1,0,0,0,17,0xd0,0,0xfe,18,0xd0,250,0xfe,26,0xd0,1,0xfe,13,0xdc,127,0xfe,13,0xdd,127,0xfe];
+    for _ in 0..3{
+        debug.extend([255,1,0,0xfe,254,1,0,0xfe,253,1,0x20,0xfe,254,255,0xe0,0xff,255,255,0x95,0xff]);
+    }
+    sock.send_to(&debug,dest).unwrap();
+    let (end,done)=std::sync::mpsc::channel::<()>();
+    let tracking=std::thread::spawn(move||{
+        for n in 2u16.. {
+            if !matches!(done.recv_timeout(Duration::from_millis(40)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)){break;}
+            let [lo,hi]=n.to_le_bytes();
+            // First show normal gameplay, then the cartridge's wait loop.
+            let mut packet=vec![lo,hi,0,0,0,2,0,0xff];
+            if n>=20 {
+                packet.extend([0x63,0x81,0xbd,0xff,0x6d,0x81,0xc9,0xff].repeat(8));
+            }
+            sock.send_to(&packet,dest).unwrap();
+        }
+    });
+    let reads=v.count("/v1/machine:readmem");
+    let start=std::time::Instant::now();
+    v.wait(|_|start.elapsed()>=Duration::from_millis(510));
+    assert_eq!(v.count("/v1/machine:readmem"),reads);
+    v.wait(|v|v.labels.contains_key(tr!("Пауза","Frozen")));
+    assert!(v.swapped, "library preference applied on game launch");
+    assert!(!v.labels.contains_key(tr!("Подробно","Advanced")));
+    let cpu_visible = |v: &Viewer| v.labels.keys().any(|s| s.starts_with("PC $") && s.contains("DDR "));
+    assert!(!cpu_visible(&v));
+    let status=v.labels.keys().find(|s|s.starts_with("Tracking ")).unwrap().clone();
+    v.click(&status);
+    v.wait(cpu_visible);
+    v.freeze_settings();
+    assert!(!cpu_visible(&v));
+    v.click("Confirm before restarting to load");
+    assert!(v.dialog.live_screen.as_ref().unwrap().skip_load_confirmation);
+    v.click("Confirm before restarting to load");
+    assert!(!v.dialog.live_screen.as_ref().unwrap().skip_load_confirmation);
+    v.click("Resume after saving");
+    v.click("Done");
+    let capture="+  Save to empty Slot 1";
+    v.wait(|v|v.labels.contains_key(capture));
+    let original=v.snapshot_ram.clone();
+    v.click(capture);
+    v.wait(|v|v.labels.keys().any(|s|s.contains("File verified")));
+    assert!(v.labels.contains_key(tr!("Загрузить","Load")));
+    assert!(v.snapshot_ram==original);
+    let dir=folder.join("Monkey Freeze").join("Games");
+    let title=std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    let file=std::fs::read_dir(&title).unwrap().next().unwrap().unwrap().path();
+    let saved=std::fs::read(&file).unwrap();
+    let (identity, number, bytes)=crate::app::games::freezer::SavedGame::portable(&file).unwrap();
+    assert_eq!(title.file_name().unwrap().to_str().unwrap(),identity.id);
+    assert!(file.file_name().unwrap().to_string_lossy().starts_with(&format!("Slot{number}_")));
+    assert_eq!(bytes,saved);
+    let broken=folder.join("broken.mfreeze");
+    std::fs::write(&broken,&saved[..saved.len()-1]).unwrap();
+    assert!(crate::app::games::freezer::SavedGame::portable(&broken).is_err());
+    std::fs::remove_file(broken).unwrap();
+    assert_eq!(&saved[..8],b"MFREEZE\x09");
+    let slot=file.file_name().unwrap().to_str().unwrap().as_bytes()[4]-b'0';
+    // A default load from a pause reviews a restart without touching the game.
+    let before=v.count("/v1/runners:run_crt");
+    v.click(tr!("Загрузить","Load"));
+    v.wait(|v|v.labels.contains_key("Load & play"));
+    v.click("Don’t ask again this session");
+    v.frame(game_key(Key::Escape,false));
+    v.freeze_settings();
+    assert!(!v.dialog.live_screen.as_ref().unwrap().skip_load_confirmation);
+    assert_eq!(before,v.count("/v1/runners:run_crt"));
+    v.click("Live restore with backup");
+    v.click("Review verified plan before loading");
+    v.click("Resume after live restore");
+    v.click("Done");
+    v.snapshot_ram.as_mut().unwrap()[0x5010]=0x42;
+    v.click(tr!("Загрузить","Load"));
+    v.wait(|v|v.labels.contains_key("Check load"));
+    v.click("Check load");
+    let label=format!("Load slot {slot}");
+    v.wait(|v|v.labels.contains_key(&label));
+    assert_eq!(v.snapshot_ram.as_ref().unwrap()[0x5010],0x42);
+    v.snapshot_ram.as_mut().unwrap()[0x5011]=0x77;
+    v.click(&label);
+    v.wait(|v|v.labels.keys().any(|s|s.contains("Frozen state changed")));
+    assert_eq!(v.snapshot_ram.as_ref().unwrap()[0x5011],0x77);
+    assert_eq!(std::fs::read_dir(&title).unwrap().count(),1);
+    v.click(tr!("Загрузить","Load"));
+    v.wait(|v|v.labels.contains_key("Check load"));
+    v.click("Check load");
+    v.wait(|v|v.labels.contains_key(&label));
+    v.click(&label);
+    v.wait(|v|v.labels.keys().any(|s|s.contains("Memory verified")));
+    assert!(v.snapshot_ram==original);
+    let backup=std::fs::read_dir(&title).unwrap().flatten().map(|e|e.path()).find(|p|p!=&file).unwrap();
+    assert_eq!(std::fs::read(&backup).unwrap()[24+0x5010],0x42);
+    assert_eq!(std::fs::read(&file).unwrap(),saved);
+    v.freeze_settings();
+    v.click("Review verified plan before loading");
+    v.click("Resume after saving");
+    v.click("Resume after live restore");
+    v.click("Done");
+    let load=tr!("Загрузить","Load");
+    v.wait(|v|v.labels.contains_key(load));
+    // A changed file must leave this pause untouched, even in one-click mode.
+    std::fs::write(&file,b"broken").unwrap();
+    v.click(load);
+    v.wait(|v|v.labels.keys().any(|s|s.contains("Invalid game capture")));
+    assert!(v.snapshot_ram==original);
+    std::fs::write(&file,&saved).unwrap();
+    v.click("Refresh saves");
+    v.wait(|v|v.labels.contains_key(load)&&!v.labels.keys().any(|s|s.contains("Invalid game capture")));
+    v.snapshot_ram.as_mut().unwrap()[0x5010]=0x55;
+    v.click(load);
+    v.wait(|v|v.labels.contains_key("Load saved game"));
+    assert!(v.labels.contains_key("Save integrity verified"));
+    assert_eq!(v.snapshot_ram.as_ref().unwrap()[0x5010],0x55);
+    v.click("Load & resume");
+    v.wait(|v|v.snapshot_ram.as_ref().unwrap()[0x1bf]==0x5a);
+    assert_eq!(v.snapshot_ram.as_ref().unwrap()[0x5010],original.as_ref().unwrap()[0x5010]);
+    v.snapshot_ram.as_mut().unwrap()[0x1be]=0;
+    v.wait(|v|v.labels.keys().any(|s|s.contains("loaded · verified and resumed")));
+    v.snapshot_ram=original;
+    v.wait(|v|v.labels.contains_key(tr!("Сохранить","Save")) && v.labels.contains_key(load));
+    v.click(tr!("Сохранить","Save"));
+    v.wait(|v|v.snapshot_ram.as_ref().unwrap()[0x1bf]==0x5a);
+    v.snapshot_ram.as_mut().unwrap()[0x1be]=0;
+    v.wait(|v|v.labels.keys().any(|s|s.contains("saved · verified and resumed")));
+    assert_eq!(std::fs::read_dir(&title).unwrap().count(),4);
+    assert_eq!(std::fs::read(&file).unwrap(),saved);
+    v.wait(|v|v.labels.contains_key("Playing") && v.labels.contains_key(load));
+    let writes=v.count("/v1/machine:writemem");
+    v.freeze_settings();
+    v.click("Live restore with backup");
+    v.click("Done");
+    v.click(load);
+    v.wait(|v|v.labels.contains_key("Load & play"));
+    assert_eq!(before,v.count("/v1/runners:run_crt"));
+    v.click(tr!("Отмена","Cancel"));
+    v.wait(|v|v.labels.contains_key("Playing"));
+    v.freeze_settings();
+    v.click("Live restore with backup");
+    v.click("Done");
+    v.click(load);
+    v.wait(|v|v.labels.keys().any(|l|l.starts_with("Ready to restore Slot")));
+    assert_eq!(v.count("/v1/machine:writemem"),writes);
+    v.click("Cancel");
+    v.wait(|v|!v.labels.keys().any(|l|l.starts_with("Ready to restore Slot")));
+    v.click(load);
+    v.wait(|v|v.labels.keys().any(|l|l.starts_with("Ready to restore Slot")));
+    v.snapshot_ram.as_mut().unwrap()[0x1be]=0xa6;
+    v.snapshot_ram.as_mut().unwrap()[0x1bf]=0;
+    v.wait(|v|v.labels.contains_key("Load saved game"));
+    assert_eq!(v.count("/v1/machine:writemem"),writes);
+    v.click(tr!("Отмена","Cancel"));
+    let (game,_)=crate::app::games::freezer::SavedGame::inspect(&file).unwrap();
+    let resets=v.count("/v1/runners:run_crt");
+    v.freeze_settings();
+    v.click("Live restore with backup");
+    v.click("Done");
+    let screen=v.dialog.live_screen.as_mut().unwrap();
+    screen.open_saved_game(game).unwrap();
+    v.wait(|v|v.labels.contains_key("Load & play"));
+    assert!(v.labels.contains_key("Continue playing") && v.labels.contains_key("Save integrity verified"));
+    assert!(!v.labels.contains_key(tr!("Диск в приводе","Mounted disk")));
+    assert!(!v.labels.contains_key("Include inferred SID writes"));
+    v.click("Advanced options");
+    v.wait(|v|v.labels.contains_key("Include inferred SID writes") && v.labels.contains_key("Copy path"));
+    assert!(v.labels.contains_key("Hardware at capture"));
+    assert!(v.labels.contains_key("Save file"));
+    assert!(v.labels.contains_key(file.file_name().unwrap().to_str().unwrap()));
+    assert!(!v.labels.contains_key(file.to_str().unwrap()));
+    v.click(tr!("Отмена","Cancel"));
+    v.wait(|v|!v.labels.contains_key("Continue playing"));
+    assert_eq!(v.count("/v1/runners:run_crt"),resets);
+    v.click("Quick save  F5");
+    v.wait(|v|v.snapshot_ram.as_ref().unwrap()[0x1bf]==0x5a);
+    v.snapshot_ram.as_mut().unwrap()[0x1be]=0;
+    v.wait(|v|v.labels.contains_key("Playing") && v.labels.contains_key("Quick load  F9"));
+    let quick=std::fs::read_dir(&title).unwrap().flatten().map(|e|e.path()).find(|p|p.file_name().unwrap().to_string_lossy().starts_with("Quick9_")).unwrap();
+    crate::app::games::freezer::history::check_retention(&quick,&folder.join("history-test"));
+    let (quick_save,_)=crate::app::games::freezer::SavedGame::inspect(&quick).unwrap();
+    let mut expected=monkey_freeze::GAME_CRT.to_vec();
+    quick_save.prepare(false).unwrap().patch_boot(&mut expected).unwrap();
+    v.expected_cold=Some(expected);
+    v.swapped=false; // Simulate a hardware change before restarting the game.
+    // F9 is RUN/STOP while the C64 owns keyboard input.
+    if v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured(){
+        v.frame(game_key(Key::Escape,false));
+    }
+    v.frame(game_key(Key::F9,false));
+    v.wait(|v|v.labels.contains_key("Load & play") && v.labels.contains_key("Quick save"));
+    assert_eq!(v.count("/v1/runners:run_crt"),resets);
+    v.click("Don’t ask again this session");
+    v.click("Load & play");
+    v.wait(|v|v.count("/v1/runners:run_crt")==resets+1);
+    assert!(v.expected_cold.is_none());
+    // Let the mock acknowledge the upload before ending its simulated link.
+    v.wait(|v|v.labels.contains_key("Waiting for restore cartridge…"));
+    assert!(v.swapped, "cold start reapplies the game preference");
+    let screen=v.dialog.live_screen.as_mut().unwrap();
+    assert!(screen.skip_load_confirmation);
+    screen.stop_monkey_link();
+    screen.open_saved_game(quick_save).unwrap();
+    screen.set_launch_info(Default::default());
+    // The next library load reaches preparation without a confirmation click.
+    v.wait(|v|v.labels.contains_key("Preparing Monkey Freeze"));
+    drop(end);
+    tracking.join().unwrap();
+    for entry in std::fs::read_dir(&title).unwrap(){ std::fs::remove_file(entry.unwrap().path()).unwrap(); }
+    let profiles=dir.parent().unwrap().join("Profiles");
+    let journal=profiles.join(title.file_name().unwrap()).with_extension("jsonl");
+    let results=std::fs::read_to_string(&journal).unwrap();
+    assert!(results.contains("Memory verified") && results.contains("Restore failed") && results.contains("Blocked"));
+    std::fs::remove_file(journal).unwrap();
+    for path in [&profiles,&title,&dir,dir.parent().unwrap(),&folder]{std::fs::remove_dir(path).unwrap();}
+}
+
+#[test]
+fn monkey_freeze_cancel_before_trace_keeps_c64_running() {
+    let mut v=Viewer::open();
+    v.wait_for_running();
+    v.dialog.live_screen.as_mut().unwrap().open_library_game(None);
+    v.wait(|v| v.labels.contains_key(tr!("Диск в приводе","Mounted disk")));
+    assert!(!v.labels.contains_key("0.8  BASIC"));
+    v.click(tr!("Диск в приводе","Mounted disk"));
+    v.click(tr!("Сбросить и запустить","Reset & launch"));
+    v.wait(|v|v.destinations.contains_key("/v1/streams/debug:start"));
+    v.click(tr!("Отмена","Cancel"));
+    v.wait(|v|v.count("/v1/streams/debug:stop")>0);
+    assert_eq!(v.count("/v1/runners:run_crt"),0);
+    assert_eq!(v.count("/v1/machine:writemem"),0);
 }

@@ -257,7 +257,7 @@ impl UltimateClient {
         ) || (s.contains("COMMODORE 64 BASIC") && s.contains("READY.")))
     }
 
-    fn ar_screen(&self) -> Result<String, String> {
+    pub(super) fn ar_screen(&self) -> Result<String, String> {
         Ok(screen(&self.freeze_read(0x400, 1000)?))
     }
     fn ar_wait(
@@ -307,7 +307,7 @@ impl UltimateClient {
         }
         self.ar_drive("")
     }
-    fn ar_type(&self, keys: &[u8]) -> Result<(), String> {
+    pub(super) fn ar_type(&self, keys: &[u8]) -> Result<(), String> {
         if keys.len() > 10 || self.freeze_read(198, 1)? != [0] {
             return Err("C64 keyboard buffer busy.".into());
         }

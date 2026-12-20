@@ -1,5 +1,7 @@
 //! Configuration files are inert until a reviewed selection is confirmed.
 use super::*;
+mod firmware;
+mod profiles;
 mod reu;
 use monkey_commander_infra::pick::ultimate_json;
 use monkey_commander_infra::ultimate::configuration::{
@@ -33,6 +35,8 @@ pub(in crate::app) struct Configuration {
     folder: PathBuf,
     state: Option<Current>,
     library: Library,
+    profiles: profiles::Browser,
+    updates: firmware::Center,
     selected: Option<(Option<PathBuf>, Snapshot)>,
     pending: Option<Receiver<Result<ResultData, String>>>,
     checked: Keys,
@@ -140,6 +144,9 @@ impl MonkeyCommanderApp {
             .iter()
             .any(|t| Arc::ptr_eq(&t.client, &p.target.client));
         p.poll_transfer(ctx);
+        if !reu {
+            p.poll_updates(ctx, connected);
+        }
         if !connected && !p.busy() {
             return;
         }
@@ -211,7 +218,7 @@ impl MonkeyCommanderApp {
                 .open(&mut keep)
                 .collapsible(false)
                 .default_size(if reu { size } else { vec2(900., 650.) })
-                .show(ctx, |ui| p.show(ui, &self.settings, self.hwnd));
+                .show_with_grip(ctx, |ui| p.show(ui, &self.settings, self.hwnd));
         } else {
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
@@ -236,7 +243,7 @@ impl MonkeyCommanderApp {
                             .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
-                    egui::CentralPanel::default().show(ui, |ui| p.show(ui, &self.settings, 0));
+                    resizable_viewport(ui, |ui| p.show(ui, &self.settings, 0));
                 },
             );
         }
@@ -253,6 +260,7 @@ impl MonkeyCommanderApp {
 impl Configuration {
     fn new(target: UltimateTarget, folder: PathBuf) -> Self {
         Self {
+            updates: firmware::Center::load(&folder),
             folder,
             target,
             reu: None,
@@ -264,6 +272,7 @@ impl Configuration {
             name: String::new(),
             description: String::new(),
             include_pc: true,
+            profiles: Default::default(),
             differences: true,
             filter: String::new(),
             page: Page::All,
@@ -360,28 +369,6 @@ impl Configuration {
         self.filter.clear();
         self.message = "Review differences and select the settings to apply.".into();
         self.error = false;
-    }
-
-    fn store_copy(&mut self, rename: bool) {
-        let Some((path, snapshot)) = &self.selected else {
-            return;
-        };
-        let mut copy = snapshot.clone();
-        copy.name = self.name.trim().to_owned();
-        copy.description = self.description.clone();
-        let result = if rename && let Some(path) = path {
-            copy.save(path, true).map(|_| path.clone())
-        } else {
-            copy.store(&self.folder)
-        };
-        match result {
-            Ok(path) => {
-                self.select(Some(path), copy);
-                self.page = Page::Profiles;
-                self.reload_library();
-            }
-            Err(e) => self.fail(e),
-        }
     }
 
     fn show(&mut self, ui: &mut Ui, settings: &config::Settings, owner: isize) {
@@ -517,7 +504,10 @@ impl Configuration {
                 .clicked()
                 && let Some(path) = ultimate_json(owner, false)
             {
-                self.open_backup(path, false);
+                match load_profile(&path) {
+                    Ok(s) => self.select(None, s),
+                    Err(e) => self.fail(e),
+                }
             }
         });
         ui.separator();
@@ -556,7 +546,7 @@ impl Configuration {
             vec2(if compact { 144. } else { 174. }, body.height()),
         );
         let content = Rect::from_min_max(pos2(rail.right(), body.top()), body.max);
-        ui.painter().rect_filled(rail, rad(7.), NAV_BG());
+        paint_inset(ui, rail);
         ui.painter().rect_filled(footer, rad(7.), NAV_BG());
         let previous = self.target.client.previous_firmware().is_some();
         place(ui, egui::UiBuilder::new().max_rect(rail.shrink(7.)), |ui| {
@@ -570,7 +560,7 @@ impl Configuration {
                             .iter()
                             .filter(|r| page.includes(&r.key.0) && (!compare || r.changed))
                             .count();
-                        let badge = if page == Page::Firmware && previous {
+                        let badge = if page == Page::Firmware && (previous || self.update_available()) {
                             "!".into()
                         } else if page.inspector() {
                             count.to_string()
@@ -593,10 +583,6 @@ impl Configuration {
             |ui| {
                 ui.set_clip_rect(ui.clip_rect().intersect(content));
                 if self.page.inspector() {
-                    if self.state.is_none() {
-                        ui.weak("Refresh to read the current device settings.");
-                        return;
-                    }
                     if let Some((_, s)) = &self.selected
                         && self.state.as_ref().is_some_and(|c| {
                             c.snapshot.product != s.product || c.snapshot.firmware != s.firmware
@@ -664,15 +650,27 @@ impl Configuration {
                             ui.checkbox(&mut self.differences, "Differences only");
                         }
                     });
-                    comparison(
-                        ui,
-                        rows,
-                        &mut self.checked,
-                        &self.filter,
-                        self.differences && compare,
-                        compare,
-                        self.page,
-                    );
+                    // The viewport itself uses BG(), so give the table its own depth.
+                    let size = ui.available_size();
+                    let fill = mix(BG(), Color32::BLACK, if is_dark() { 0.22 } else { 0.045 });
+                    inset_panel_with_fill(ui, size.x, size.y, fill, |ui| {
+                        if self.state.is_none() {
+                            ui.add_space(18.);
+                            ui.weak("Refresh to read the current device settings.");
+                            return;
+                        }
+                        comparison(
+                            ui,
+                            rows,
+                            &mut self.checked,
+                            &self.filter,
+                            self.differences && compare,
+                            compare,
+                            self.page,
+                        );
+                    });
+                } else if self.page == Page::Profiles {
+                    self.profiles(ui, &local, owner);
                 } else {
                     egui::ScrollArea::vertical()
                         .id_salt(("tools", self.page))
@@ -731,7 +729,6 @@ impl Configuration {
         });
         ui.separator();
         match self.page {
-            Page::Profiles => self.profiles(ui, local, owner),
             Page::Backup => {
                 ui.label("Save the current device configuration as a JSON file.");
                 ui.small("Network settings, credentials and SID sockets are excluded.");
@@ -762,58 +759,7 @@ impl Configuration {
                     );
                 }
             }
-            Page::Firmware => {
-                if let Some(c) = &self.state {
-                    ui.strong(format!(
-                        "{} · Firmware {}",
-                        c.snapshot.product, c.snapshot.firmware
-                    ));
-                    ui.small(format!(
-                        "{} categories · {}",
-                        c.snapshot.settings.len(),
-                        c.snapshot.created
-                    ));
-                    if !c.excluded.is_empty() {
-                        ui.collapsing("Excluded categories", |ui| {
-                            ui.label(c.excluded.join(", "));
-                        });
-                    }
-                }
-                if self.target.client.previous_firmware().is_none() {
-                    ui.weak("No previous firmware snapshot for this device.");
-                }
-                if let Some(issue) = self.target.client.firmware_issue() {
-                    ui.colored_label(RED, issue);
-                }
-                if let Some(previous) = self.target.client.previous_firmware() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong(format!("Previous firmware · {}", previous.firmware));
-                        ui.small(&previous.created);
-                        if ui.button("Compare previous settings").clicked() {
-                            self.select(None, (*previous).clone());
-                        }
-                    });
-                }
-                if let Some(current) = &self.state
-                && ui
-                    .button("Save pre-upgrade profile")
-                    .on_hover_text(
-                        "Read the device again and keep a named snapshot across future updates.",
-                    )
-                    .clicked()
-            {
-                let name = format!(
-                    "Before upgrade · {} · {}",
-                    current.snapshot.firmware,
-                    chrono::Local::now().format("%Y-%m-%d %H:%M")
-                );
-                self.start(
-                    &ctx,
-                    Job::Capture(name, self.description.clone(), self.include_pc, None),
-                    local.clone(),
-                );
-            }
-            }
+            Page::Firmware => self.firmware(ui, local, owner),
             Page::Flash => {
                 ui.label("These commands affect every device setting, including network access.");
                 for (op, title, help) in [
@@ -850,258 +796,7 @@ impl Configuration {
             _ => {}
         }
     }
-    fn open_backup(&mut self, path: PathBuf, importing: bool) {
-        match load_profile(&path) {
-            Ok(s) => {
-                self.select(None, s);
-                if importing {
-                    self.page = Page::Profiles;
-                }
-            }
-            Err(e) => self.fail(e),
-        }
-    }
 
-    fn profile_rows(&self, ui: &mut Ui, recovery: bool) -> Option<(usize, bool)> {
-        let mut action = None;
-        for (i, (path, s)) in self
-            .library
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, s))| is_recovery(s) == recovery)
-        {
-            let active = self.selected.as_ref().and_then(|(p, _)| p.as_ref()) == Some(path);
-            ui.push_id(path, |ui| {
-                ui.separator();
-                ui.allocate_ui_with_layout(
-                    vec2(ui.available_width(), ui.spacing().interact_size.y),
-                    Layout::right_to_left(Align::Center),
-                    |ui| {
-                        if ui.button("Manage").clicked() {
-                            action = Some((i, false));
-                        }
-                        let compare = ui.button("Compare").clicked();
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 27.),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                let label = ui
-                                    .add(
-                                        egui::Label::new(RichText::new(&s.name).strong().color(
-                                            if active {
-                                                BLUE()
-                                            } else {
-                                                ui.visuals().text_color()
-                                            },
-                                        ))
-                                        .truncate()
-                                        .sense(Sense::click())
-                                        .halign(Align::Min),
-                                    )
-                                    .on_hover_text(format!(
-                                        "{}\n{}\nDouble-click to compare",
-                                        s.name,
-                                        path.display()
-                                    ));
-                                if label.double_clicked() || compare {
-                                    action = Some((i, true));
-                                }
-                            },
-                        );
-                    },
-                );
-                if !s.description.is_empty() {
-                    ui.add(egui::Label::new(&s.description).truncate())
-                        .on_hover_text(&s.description);
-                }
-                let date = chrono::DateTime::parse_from_rfc3339(&s.created)
-                    .map(|t| {
-                        t.with_timezone(&chrono::Local)
-                            .format("%Y-%m-%d %H:%M")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|_| s.created.clone());
-                ui.horizontal_wrapped(|ui| {
-                    ui.small(format!(
-                        "{}  ·  FW {}  ·  Captured {}",
-                        s.product, s.firmware, date
-                    ));
-                    if let Some(c) = &self.state {
-                        let (color, text) = if c.snapshot.product != s.product {
-                            (BLUE(), "Different model")
-                        } else if c.snapshot.firmware != s.firmware {
-                            (BLUE(), "Different firmware")
-                        } else {
-                            (TEAL, "Firmware matches")
-                        };
-                        ui.label(RichText::new(text).color(color).small());
-                    }
-                });
-            });
-        }
-        action
-    }
-
-    fn profiles(&mut self, ui: &mut Ui, local: &Local, owner: isize) {
-        let ctx = ui.ctx().clone();
-        let available = self.state.is_some();
-        let top = ui.cursor().min;
-        ui.horizontal_wrapped(|ui| {
-            if let Some((path, s)) = &self.selected {
-                ui.strong(format!(
-                    "{} · {}",
-                    if path.is_some() { "Manage" } else { "Import" },
-                    s.name
-                ));
-                if ui.button("New profile").clicked() {
-                    self.selected = None;
-                    self.name.clear();
-                    self.description.clear();
-                    self.checked.clear();
-                }
-            } else {
-                ui.strong("New profile");
-            }
-            if ui.button("Open JSON…").clicked()
-                && let Some(path) = ultimate_json(owner, false)
-            {
-                self.open_backup(path, true);
-            }
-        });
-        if self.selected.is_some() {
-            ui.small("Edit the name and description below. Saving current settings creates a new profile.");
-        }
-        ui.checkbox(
-            &mut self.include_pc,
-            "Include Live View when saving current settings",
-        );
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.name)
-                    .hint_text("Profile name")
-                    .desired_width(184.)
-                    .char_limit(90),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.description)
-                    .hint_text("Optional description")
-                    .desired_width(252.)
-                    .char_limit(350),
-            );
-            let named = !self.name.trim().is_empty();
-            if ui
-                .add_enabled(
-                    named && available,
-                    egui::Button::new("Save current as profile"),
-                )
-                .clicked()
-            {
-                self.start(
-                    &ctx,
-                    Job::Capture(
-                        self.name.trim().into(),
-                        self.description.clone(),
-                        self.include_pc,
-                        None,
-                    ),
-                    local.clone(),
-                );
-            }
-        });
-        if let Some((path, s)) = &self.selected {
-            let saved = path.is_some();
-            let meta = format!(
-                "{} · {} · {}  {}",
-                s.product, s.firmware, s.created, s.description
-            );
-            ui.horizontal_wrapped(|ui| {
-                let named = !self.name.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        named,
-                        egui::Button::new(if saved {
-                            "Duplicate"
-                        } else {
-                            "Import as profile"
-                        }),
-                    )
-                    .clicked()
-                {
-                    self.store_copy(false);
-                }
-                if saved
-                    && ui
-                        .add_enabled(named, egui::Button::new("Rename / edit"))
-                        .clicked()
-                {
-                    self.store_copy(true);
-                }
-                if ui.button("Export…").clicked()
-                    && let Some(path) = ultimate_json(owner, true)
-                    && let Some((_, snapshot)) = &self.selected
-                {
-                    match snapshot.save(&path, true) {
-                        Ok(()) => {
-                            self.error = false;
-                            self.message = format!("Exported {}", path.display());
-                        }
-                        Err(e) => self.fail(e),
-                    }
-                }
-                if saved && ui.button("Delete…").clicked() {
-                    self.confirm = Some(Confirm::Delete);
-                }
-                ui.small(meta);
-            });
-        }
-        ui.add_space(10.);
-        let recovery = self.library.iter().filter(|(_, s)| is_recovery(s)).count();
-        let saved = self.library.len() - recovery;
-        ui.strong(format!("Saved profiles ({saved})"));
-        if saved == 0 {
-            ui.weak("No saved profiles yet. Enter a name and save current settings, or open a JSON backup and choose Import as profile.");
-        }
-        let mut action = self.profile_rows(ui, false);
-        if recovery > 0 {
-            ui.add_space(6.);
-            egui::CollapsingHeader::new(format!("Recovery copies ({recovery})"))
-                .id_salt("profile-recovery")
-                .show(ui, |ui| {
-                    action = action.or(self.profile_rows(ui, true));
-                });
-        }
-        if let Some((index, compare)) = action {
-            let (path, s) = self.library[index].clone();
-            self.select(Some(path), s);
-            if !compare {
-                self.page = Page::Profiles;
-                ui.scroll_to_rect(Rect::from_min_size(top, vec2(1., 1.)), Some(Align::Min));
-            }
-        }
-        ui.add_space(10.);
-        ui.separator();
-        ui.strong("Profile storage");
-        ui.small(format!(
-            "Saved profiles: {saved}    ·    Recovery copies: {recovery}"
-        ));
-        let folder = self.folder.display().to_string();
-        ui.add(egui::Label::new(&folder).wrap().selectable(true));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Open folder").clicked()
-                && let Err(e) = fsops::open_external(&self.folder)
-            {
-                self.fail(format!("Could not open profile folder: {e}"));
-            }
-            if ui.button("Copy path").clicked() {
-                ctx.copy_text(folder);
-                self.message = "Profile folder path copied.".into();
-                self.error = false;
-            }
-        });
-    }
-}
-
-impl Configuration {
     fn confirmation(
         &mut self,
         ui: &mut Ui,
@@ -1482,7 +1177,7 @@ fn comparison(
         width
     };
     let (header, _) = ui.allocate_exact_size(vec2(width, 30.), Sense::hover());
-    ui.painter().rect_filled(header, rad(4.), NAV_BG());
+    ui.painter().rect_filled(header, rad(4.), inset_header_color());
     cell(ui, header, left, now, "Setting", TEXT_SOFT(), true);
     cell(ui, header, now, saved, "Current", TEXT_SOFT(), true);
     if compare {
@@ -1491,6 +1186,7 @@ fn comparison(
     ui.spacing_mut().item_spacing.y = 1.;
     egui::ScrollArea::vertical()
         .id_salt(("configuration-table", page, filter, differences))
+        .min_scrolled_height(0.)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             for items in rows.chunk_by(|a, b| a.key.0 == b.key.0) {
@@ -1635,7 +1331,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",");
             for payload in [
-                r#"{"errors":[],"product":"Ultimate","firmware_version":"1.2.1"}"#.to_string(),
+                r#"{"errors":[],"product":"C64 Ultimate","firmware_version":"1.2.1"}"#.to_string(),
                 r#"{"errors":[],"categories":["Audio Mixer"]}"#.into(),
                 format!(r#"{{"errors":[],"Audio Mixer":{{{items}}}}}"#),
             ] {
@@ -1752,9 +1448,20 @@ mod tests {
             click(&mut panel, "Drives");
             assert!(!frame(&mut panel, vec![]).contains_key("Volume 0"));
             click(&mut panel, "Profiles");
-            assert!(frame(&mut panel, vec![]).contains_key("Save current as profile"));
+            assert!(frame(&mut panel, vec![]).contains_key("New profile"));
             click(&mut panel, "Firmware");
-            assert!(frame(&mut panel, vec![]).contains_key("Save pre-upgrade profile"));
+            panel.updates.preview(false);
+            let fw = frame(&mut panel, vec![]);
+            for label in ["Save pre-upgrade profile", "Check for updates", "What's new", "Update available", "Download firmware"] {
+                assert!(fw.contains_key(label), "Missing {label} at {size:?} {fw:?}");
+            }
+            assert!(fw["Latest release"].x > fw["Installed"].x);
+            click(&mut panel, "What's new");
+            for _ in 0..15 {frame(&mut panel, vec![]);}
+            assert!(frame(&mut panel, vec![]).contains_key("Test release notes"));
+            panel.updates.preview(true);
+            assert!(frame(&mut panel, vec![]).contains_key("Check failed"));
+            panel.updates = Default::default();
             click(&mut panel, "Flash tools");
             assert!(frame(&mut panel, vec![]).contains_key("Reload from flash"));
             click(&mut panel, "Audio & SID");
@@ -1762,38 +1469,36 @@ mod tests {
             assert!(matches!(panel.confirm, Some(Confirm::Device(Op::Apply))));
             click(&mut panel, "Cancel");
             assert!(panel.pending.is_none());
-            if size.y >= 710. {
-                click(&mut panel, "Profiles");
-                click(&mut panel, "New profile");
-                let empty = frame(&mut panel, vec![]);
-                assert!(empty.contains_key("Saved profiles (0)"));
-                assert!(empty.contains_key("Open folder"));
-                assert!(empty.contains_key("Copy path"));
-                let mut music = panel.state.as_ref().unwrap().snapshot.clone();
-                music.name = "Music".into();
-                let mut recovery = music.clone();
-                recovery.name = format!("Recovery · {}", recovery.created);
-                recovery.description = "Automatic backup before Apply".into();
-                panel.library = vec![
-                    ("profile-test.json".into(), music),
-                    ("profile-backup.json".into(), recovery),
-                ];
-                let listed = frame(&mut panel, vec![]);
-                for label in [
-                    "Saved profiles (1)",
-                    "Recovery copies (1)",
-                    "Firmware matches",
-                    "Music",
-                ] {
-                    assert!(listed.contains_key(label), "Missing {label}");
-                }
-                click(&mut panel, "Manage");
-                assert_eq!(panel.name, "Music");
-                assert!(frame(&mut panel, vec![]).contains_key("Duplicate"));
-                click(&mut panel, "Compare");
-                assert!(panel.page == Page::All);
-                assert!(panel.pending.is_none());
-            }
+            click(&mut panel, "Profiles");
+            assert!(frame(&mut panel, vec![]).contains_key("Saved · 0"));
+            click(&mut panel, "New profile");
+            frame(&mut panel, vec![]);
+            click(&mut panel, "Cancel");
+            click(&mut panel, "Profile storage");
+            frame(&mut panel, vec![]);
+            click(&mut panel, "Close");
+            let mut music = panel.state.as_ref().unwrap().snapshot.clone();
+            music.name = "Studio".into();
+            let mut recovery = music.clone();
+            recovery.name = format!("Recovery · {}", recovery.created);
+            recovery.description = "Automatic backup before Apply".into();
+            panel.library = vec![
+                ("profile-test.json".into(), music),
+                ("profile-backup.json".into(), recovery),
+            ];
+            click(&mut panel, "Recovery · 1");
+            assert!(!frame(&mut panel, vec![]).contains_key("Studio"));
+            click(&mut panel, "Saved · 1");
+            assert!(frame(&mut panel, vec![]).contains_key("Studio"));
+            click(&mut panel, "…");
+            frame(&mut panel, vec![]);
+            click(&mut panel, "Duplicate");
+            frame(&mut panel, vec![]);
+            click(&mut panel, "Cancel");
+            assert_eq!(panel.checked.len(), 40);
+            click(&mut panel, "Compare");
+            assert!(panel.page == Page::All);
+            assert!(panel.pending.is_none());
         }
     }
 

@@ -220,7 +220,7 @@ impl Loc {
         match self {
             Loc::DiskMember { image, member, .. } => Ok(Box::new(io::Cursor::new(image.extract(member)?))),
             Loc::Local(p) if crate::archive::is_d64_member(p) => {
-                let (data, _) = crate::archive::read(p, crate::d64::MAX_IMAGE_BYTES, false, &AtomicBool::new(false))?;
+                let (data, _) = crate::archive::read(p, crate::d64::DiskFormat::D81.max_bytes(), false, &AtomicBool::new(false))?;
                 Ok(Box::new(io::Cursor::new(data)))
             }
             Loc::Local(p) => Ok(Box::new(fs::File::open(p)?)),

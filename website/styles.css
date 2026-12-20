@@ -370,85 +370,6 @@ h2 span {
   border-block: 2px solid;
 }
 
-.catalogue-demo .demo-title span {
-  color: #a8e5b3;
-}
-
-.catalogue-demo .selected {
-  color: #ffdec6;
-  background: #673b20;
-}
-
-.firmware-demo .demo-title {
-  flex-wrap: wrap;
-  justify-content: space-between;
-}
-
-.firmware-demo button {
-  cursor: pointer;
-  background: transparent;
-  border: 1px solid #777;
-  color: inherit;
-  border-radius: 4px;
-  padding: .35rem .55rem;
-  font: 600 .8rem var(--sans);
-}
-
-.firmware-demo button[aria-pressed="true"] {
-  background: var(--orange);
-  color: var(--ink);
-  border-color: var(--orange);
-}
-
-.firmware-screen {
-  padding: 1rem;
-  background: #101019;
-  color: #f6f6ff;
-  letter-spacing: .1em;
-}
-
-.firmware-screen>div:first-child {
-  text-align: center;
-  line-height: 1.25;
-  background: linear-gradient(#43439c 50%,#9a4049 50%);
-}
-
-.firmware-screen>div:last-child span {
-  float: right;
-}
-
-.firmware-list {
-  display: grid;
-  margin: .6rem 0;
-  padding: .4rem 0 1.3rem;
-  border: 2px solid;
-}
-
-.firmware-list span {
-  padding: .2rem .7rem;
-}
-
-.firmware-list span:last-child {
-  background: var(--paper);
-  color: var(--ink);
-}
-
-.firmware-demo.modern .firmware-screen {
-  background: #2b231b;
-  letter-spacing: normal;
-  font-family: var(--sans);
-}
-
-.firmware-demo.modern .firmware-screen>div:first-child {
-  background: #40352b;
-  color: var(--orange);
-  letter-spacing: .15em;
-}
-
-.firmware-demo.modern .firmware-list span:last-child {
-  background: var(--orange);
-}
-
 .release-links {
   display: flex;
   flex-wrap: wrap;
@@ -492,31 +413,11 @@ h2 span {
   background: radial-gradient(circle, currentColor 3px, transparent 4px);
 }
 
-.shelf-demo, .settings-demo, .checkpoint-demo {
+.settings-demo, .checkpoint-demo {
   display: grid;
   padding: clamp(.7rem, 2vw, 1.4rem);
   gap: clamp(.45rem, 1.4vw, 1rem);
 }
-
-.shelf-demo {
-  grid-template-columns: repeat(3, minmax(0,1fr));
-}
-
-.shelf-demo div {
-  display: flex;
-  flex-direction: column;
-  justify-content: end;
-  padding: .65rem;
-  min-height: 9rem;
-  border-radius: 4px;
-  color: white;
-  background: repeating-linear-gradient(125deg, #ffffff12 0 7px, transparent 7px 16px) top / 100% 36% no-repeat, #24635a;
-  font: 750 clamp(.88rem, 1.6vw, 1.3rem)/1.12 var(--sans);
-}
-
-.shelf-demo div:nth-child(2) { background-color: #51418d; }
-.shelf-demo div:nth-child(3) { background-color: #853835; }
-.shelf-demo small { margin-top: .55rem; font: .72rem var(--mono); }
 
 .settings-demo { grid-template-columns: 1.4fr 1fr 1fr; }
 .settings-demo strong, .checkpoint-demo strong { color: var(--orange); }
@@ -573,6 +474,7 @@ h2 span {
 }
 
 .demo {
+  margin: 0;
   overflow: hidden;
   border-radius: 7px;
   background: #1d2024;
@@ -580,6 +482,15 @@ h2 span {
   border: 1px solid #383b3f;
   font: .9rem/1.45 var(--mono);
   box-shadow: 0 8px 18px #3b342116;
+}
+
+.demo figcaption {
+  padding: .65rem 1rem;
+  border-top: 1px solid #44464a;
+  background: #292b30;
+  color: var(--orange);
+  font: 600 .875rem/1.45 var(--sans);
+  text-align: center;
 }
 
 .demo-title {
@@ -598,47 +509,100 @@ h2 span {
   color: #939599;
 }
 
-.panes {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  min-height: 10.2rem;
-}
-
-.panes>div {
-  padding: .7rem .85rem;
-}
-
-.panes>div+div {
-  border-left: 1px solid #414247;
-}
-
-.panes strong,.panes code,.listing code,.basic code {
+.listing code {
   display: block;
   font: inherit;
 }
 
-.panes strong {
-  color: #ffb374;
-  border-bottom: 1px solid #424449;
-  padding: .12rem .35rem .4rem;
-  margin-bottom: .35rem;
+.tour-shot {
+  display: block;
+  background: #29241e;
+  color: var(--orange);
+  border-radius: 9px;
+  overflow: hidden;
+  cursor: zoom-in;
+  box-shadow: 0 8px 20px #342c201c;
+  text-decoration: none;
 }
 
-.panes code {
-  padding: .12rem .35rem;
+.tour-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
 }
 
-.selected {
-  background: #34465f;
-  color: white;
+.tour-shot > span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .6rem;
+  padding: .65rem;
+  font-weight: 650;
+  border-top: 1px solid #534436;
 }
 
-.listing,.basic {
-  min-height: 10.2rem;
-  padding: 1.05rem;
+.tour-shot:hover > span, #screenshot-viewer button:hover {
+  background: var(--orange);
+  color: var(--ink);
 }
+
+body:has(#screenshot-viewer[open]) { overflow: hidden; }
+
+#screenshot-viewer {
+  padding: 0;
+  border: 1px solid #534436;
+  border-radius: 10px;
+  background: var(--ink);
+  color: var(--paper);
+  max-width: 97vw;
+  max-height: 96dvh;
+}
+
+#screenshot-viewer::backdrop { background: #090a0dee; }
+
+#screenshot-viewer form {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .7rem;
+}
+
+#screenshot-viewer strong { margin-right: auto; }
+
+#screenshot-viewer button {
+  border: 1px solid #63594c;
+  border-radius: 6px;
+  background: #322d27;
+  color: inherit;
+  font: inherit;
+  padding: .4rem .7rem;
+  cursor: pointer;
+}
+
+#screenshot-viewer div {
+  overflow: auto;
+  max-height: calc(96dvh - 5rem);
+}
+
+#screenshot-viewer img {
+  display: block;
+  width: min(96vw, calc((96dvh - 5rem) * var(--ratio)));
+  height: auto;
+}
+
+#screenshot-viewer .actual-size img { width: var(--native-width); }
+#screenshot-viewer .actual-size { width: min(var(--native-width), 96vw); }
+@media(max-width: 520px), (max-height: 360px) {
+  #screenshot-viewer strong { position: absolute; clip-path: inset(50%); }
+  #screenshot-viewer form { justify-content: space-between; }
+}
+
+.release-highlights { background: var(--ink); }
+.release-highlights article a { display: inline-block; margin-top: 1rem; color: var(--orange); }
 
 .listing {
+  min-height: 10.2rem;
+  padding: 1.05rem;
   color: #e9c48e;
   background: #171b21;
 }
@@ -646,21 +610,6 @@ h2 span {
 .listing code+code {
   margin-top: 1.6rem;
 }
-
-.basic {
-  background: #393b84;
-  color: #dad4ff;
-  text-align: center;
-}
-
-.basic code+code {
-  margin-top: .65rem;
-}
-
-.basic code:last-child {
-  text-align: left;
-}
-
 .preview h3 {
   font-size: 1.5rem;
   margin: 1.45rem 0 .55rem;
@@ -1017,9 +966,6 @@ footer {
   }
   .header-download {
     font-size: .8rem;
-  }
-  .panes>div {
-    padding: .5rem;
   }
 }
 

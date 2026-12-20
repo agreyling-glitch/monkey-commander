@@ -111,7 +111,7 @@ pub(super) fn legend(key: &str, shifted: bool, commodore: bool) -> Option<char> 
 
 pub(super) fn picker(ui: &mut Ui) -> Option<Chord> {
     let mut selected = None;
-    menu_title(ui, "PETSCII");
+    menubar::group_heading(ui, "PETSCII");
     ui.spacing_mut().button_padding = vec2(4.0, 2.0);
     egui::Grid::new("petscii-characters")
         .spacing(vec2(3.0, 3.0))
@@ -148,7 +148,7 @@ pub(super) fn picker(ui: &mut Ui) -> Option<Chord> {
             }
             ui.end_row();
         });
-    if menu_item_icon(ui, Some(Glyph::Code), tr!(
+    if menubar::context_item(ui, Glyph::Code, tr!(
             "Сменить набор символов (Shift + C=)",
             "Switch character set (Shift + C=)"
         ), "", true, false)

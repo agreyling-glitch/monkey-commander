@@ -1,9 +1,18 @@
 //! A native preview of the selected Ultimate's picture and stereo sound.
 mod capture;
+mod diagnostics;
+mod freeze_diagnostics;
+mod monkey_freeze;
+mod gpu;
+mod gaming;
+mod vic_compute;
+mod export_progress;
 mod sound;
 mod replay;
 mod keycaps;
 mod monitor;
+mod music;
+mod vintage;
 mod menus;
 mod joystick_mode;
 pub(super) mod picture;
@@ -11,17 +20,35 @@ use super::keyboard::KeyboardCapture;
 use super::*;
 use crate::config::LivePicture;
 use monkey_commander_infra::ultimate::audio::AudioStatus;
-use monkey_commander_infra::ultimate::live::{LiveVideo, VideoStatus};
+use monkey_commander_infra::ultimate::live::{LatencyProfile, LiveVideo, SidStatus, VideoStatus};
 use monkey_commander_infra::ultimate::video::IndexedFrame;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+fn latency_label(profile: LatencyProfile) -> &'static str {
+    match profile {
+        LatencyProfile::Quality => tr!("Качество", "Quality"),
+        LatencyProfile::Balanced => tr!("Баланс", "Balanced"),
+        LatencyProfile::LowLatency => tr!("Низкая задержка", "Low Latency"),
+    }
+}
+
 pub(super) struct LiveScreen {
     pub(super) target: UltimateTarget,
     pub(super) control_target: UltimateTarget,
-    session: Result<LiveVideo, String>,
+    pub(super) freeze_diagnostics: bool,
+    pub(super) monkey_freeze: bool,
+    monkey_version: monkey_freeze::Version,
+    monkey_game: monkey_freeze::Setup,
+    skip_load_confirmation: bool,
+    monkey_link: Option<monkey_freeze::Link>,
+    pub(super) session: Result<LiveVideo, String>,
     texture: Option<egui::TextureHandle>,
     indices: Option<IndexedFrame>,
+    diagnostics: Option<Box<diagnostics::Overlay>>,
+    latency: LatencyProfile,
+    gaming: Option<gaming::Mode>,
+    history: monkey_commander_infra::ultimate::recording::PhosphorHistory,
     recording: Option<capture::Active>,
     folder_picker: Option<(capture::FolderPurpose, FolderPicker)>,
     finishing: Option<(PathBuf, monkey_commander_infra::ultimate::recording::Recording)>,
@@ -30,12 +57,15 @@ pub(super) struct LiveScreen {
     captured_image: Arc<Mutex<Option<(Option<PathBuf>, Result<egui::ColorImage, String>)>>>,
     capture_message: Option<String>,
     monitor_artwork: Option<monitor::Artwork>,
+    monitor_off: bool,
+    immersion: vintage::Immersion,
     started: Instant,
     last_frame: Option<Instant>,
     closing: bool,
     pub(super) fullscreen: bool,
     playback: config::Playback,
     sound: sound::Panel,
+    music: music::Music,
     pub(super) picture: LivePicture,
     keyboard: Arc<Mutex<KeyboardCapture>>,
     joystick_mode: joystick_mode::ModeStatus,
@@ -58,6 +88,16 @@ impl LiveScreen {
             session,
             texture: None,
             indices: None,
+            diagnostics: None,
+            freeze_diagnostics: false,
+            monkey_freeze: false,
+            monkey_version: Default::default(),
+            monkey_game: Default::default(),
+            skip_load_confirmation: false,
+            monkey_link: None,
+            latency: LatencyProfile::default(),
+            gaming: None,
+            history: Default::default(),
             recording: None,
             folder_picker: None,
             finishing: None,
@@ -66,12 +106,15 @@ impl LiveScreen {
             capture_message: None,
             captured_image: Default::default(),
             monitor_artwork: None,
+            monitor_off: false,
+            immersion: Default::default(),
             started: Instant::now(),
             last_frame: None,
             closing: false,
             fullscreen: false,
             playback,
             sound: Default::default(),
+            music: Default::default(),
             picture,
             keyboard: KeyboardCapture::for_viewer(ctx),
             joystick_mode: Default::default(),
@@ -79,6 +122,8 @@ impl LiveScreen {
     }
 
     pub(super) fn checkpoints(&mut self, library: &mut crate::app::games::Library, ready: bool) {
+        if self.exited_to_library(){library.open();}
+        if let Some(id)=self.manage_requested(){library.open_freeze_saves(id);}
         let action = self.keyboard().checkpoint_load.take();
         let (linked, message) = library.live_checkpoint(&self.control_target, ready && !self.closing, action, || {
             if self.last_frame?.elapsed() > Duration::from_secs(2) { return None; }
@@ -95,13 +140,54 @@ impl LiveScreen {
     }
 
     pub(super) fn apply_profile(&mut self, ctx: &egui::Context, prefs: &config::Settings) {
+        self.monitor_off = false;
         self.playback = prefs.live_audio;
         self.picture = prefs.live_picture;
         if let Ok(session) = &self.session { session.set_playback(self.playback); }
-        if let Some(frame) = &self.indices {
-            let palette = self.picture.colours().map(|[r,g,b]| Color32::from_rgb(r,g,b));
-            self.upload(ctx, egui::ColorImage::new(frame.size(), frame.pixels(&palette)));
+        self.history = Default::default();
+        self.upload_picture(ctx);
+        self.update_recording_picture();
+    }
+
+    fn receive_picture(&mut self) -> bool {
+        if let Some(frame) = self.session.as_ref().ok().and_then(LiveVideo::take_indexed_frame) {
+            self.indices = Some(match self.monkey_link.as_mut() {
+                Some(link) => link.display_frame(frame),
+                None => frame,
+            });
+            self.last_frame = Some(Instant::now());
+            true
+        } else {
+            false
         }
+    }
+
+    fn set_latency(&mut self, profile: LatencyProfile) {
+        self.latency = profile;
+        if let Ok(session) = &self.session {
+            session.set_latency_profile(profile);
+        }
+        #[cfg(windows)]
+        self.keyboard().set_priority(profile);
+    }
+
+    fn upload_picture(&mut self, ctx: &egui::Context) {
+        let Some(frame) = &self.indices else { return };
+        let palette = self.picture.colours();
+        if self.texture.as_ref().is_some_and(|t| t.size() == frame.size()) && gpu::active(ctx) {
+            self.immersion.sample_indices(frame, &palette);
+            return;
+        }
+        let signal = picture::preview_settings(self.picture, self.latency).effects.signal;
+        let image = if self.picture.crt && signal.temporal() {
+            let mut rgb = frame.pixels(&palette);
+            self.history.apply(&mut rgb, signal);
+            egui::ColorImage::from_rgb(frame.size(), rgb.as_flattened())
+        } else {
+            let colours = palette.map(|[r,g,b]| Color32::from_rgb(r,g,b));
+            egui::ColorImage::new(frame.size(), frame.pixels(&colours))
+        };
+        self.upload(ctx, image);
     }
 
     pub(super) fn playback(&self) -> config::Playback { self.playback }
@@ -125,6 +211,7 @@ impl LiveScreen {
     }
 
     pub(super) fn capture_keys(&mut self, raw: &mut egui::RawInput) -> bool {
+        if self.frozen_game(){return false;}
         self.keyboard().capture_keys(raw)
     }
 
@@ -184,6 +271,7 @@ impl LiveScreen {
     }
 
     fn upload(&mut self, ctx: &egui::Context, image: egui::ColorImage) {
+        self.immersion.sample(&image);
         let options = egui::TextureOptions::NEAREST;
         if let Some(texture) = &mut self.texture {
             texture.set(image, options);
@@ -192,12 +280,17 @@ impl LiveScreen {
         }
     }
 
+    fn native_sid_active(&self) -> bool {
+        self.session.as_ref().is_ok_and(|s| s.sid_status().is_running())
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         close: bool,
         powering_off: bool,
         machine_ready: bool,
+        machine_failed: bool,
         prefs: &mut config::LiveCapture,
         chosen: &mut Option<PaneCommand>,
         feedback: impl FnOnce(&mut Ui),
@@ -218,16 +311,23 @@ impl LiveScreen {
         if self.keyboard().poll() {
             self.closing = false;
         }
-        if self.folder_picker.is_none() && !self.sound_open() && matches!(status, VideoStatus::Waiting) && !self.closing && !close && !powering_off && !crate::tray::window_hidden() {
+        let menu = self.game_menu_open() || self.frozen_game();
+        if menu && !close && !self.closing && !powering_off {
+            self.keyboard().suspend_for_menu();
+        } else if !self.replay.reviewing() && self.folder_picker.is_none() && !self.sound_open() && matches!(status, VideoStatus::Waiting) && !self.closing && !close && !powering_off && !crate::tray::window_hidden() {
             self.keyboard().enable_for_stream(ui, &self.target.client);
         } else {
             self.release_keyboard();
         }
-        let incoming = self.session.as_ref().ok().and_then(LiveVideo::take_indexed_frame);
-        let fresh = incoming.is_some();
-        if fresh {
-            self.indices = incoming;
-            self.last_frame = Some(Instant::now());
+        // With a latency profile, pick up the newest frame after menu and device
+        // work, immediately before converting the pixels for the preview.
+        let late_pickup = self.latency != LatencyProfile::Quality && self.indices.is_some();
+        let mut fresh = !late_pickup && self.receive_picture();
+        // A lost UDP stream can leave the receiver running with a frozen picture.
+        if self.last_frame.is_some_and(|at| finished || at.elapsed() >= Duration::from_secs(4)) {
+            self.texture = None;
+            self.indices = None;
+            self.history = Default::default();
         }
 
         let native = self.indices.as_ref().map(IndexedFrame::size)
@@ -245,19 +345,29 @@ impl LiveScreen {
             self.screenshot_requested = true;
         }
         let capture = std::mem::take(&mut self.screenshot_requested).then(|| prefs.folder.clone().filter(|_| prefs.enabled));
-        if machine_ready && !close && !self.closing && !powering_off && matches!(status, VideoStatus::Waiting) {
+        if capture.is_some() && self.in_game() {
+            self.capture_message = None;
+        }
+        if !self.in_game() && machine_ready && !close && !self.closing && !powering_off && matches!(status, VideoStatus::Waiting) {
             self.joystick_mode.poll(ui.ctx(), &self.target.client);
         }
         let previous = self.picture;
+        let prior_latency = self.latency;
         let prior_audio = self.playback;
+        let was_off = self.monitor_off;
         let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, machine_ready, chosen);
-        if previous != self.picture { self.update_recording_picture(); }
-        if prior_audio != self.playback && let Ok(session) = &self.session {
-            session.set_playback(self.playback);
+        if menu && !close && !self.closing && !powering_off {
+            self.game_menu(ui, prefs, machine_ready, matches!(status, VideoStatus::Waiting));
         }
-        if (fresh || previous.colours() != self.picture.colours()) && let Some(frame) = &self.indices {
-            let palette = self.picture.colours().map(|[r, g, b]| Color32::from_rgb(r, g, b));
-            self.upload(ui.ctx(), egui::ColorImage::new(frame.size(), frame.pixels(&palette)));
+        let signal = self.picture.effects.signal;
+        let old = previous.effects.signal;
+        if late_pickup { fresh = self.receive_picture(); }
+        let reset = prior_latency != self.latency || previous.colours() != self.picture.colours()
+            || previous.crt != self.picture.crt
+            || old.persistence != signal.persistence || old.noise != signal.noise;
+        if reset { self.history = Default::default(); }
+        if fresh || reset {
+            self.upload_picture(ui.ctx());
         }
         if !self.fullscreen {
             let bar = egui::Panel::bottom("ultimate-live-status")
@@ -290,29 +400,80 @@ impl LiveScreen {
             }
         }
 
-        let (canvas, display) =
-            ui.allocate_exact_size(ui.available_size().max(egui::Vec2::ZERO), Sense::hover());
+        // Reserve the freezer beside the picture, inside the full-width
+        // live toolbar and status bar so their controls stay accessible.
+        self.show_monkey_link(ui, machine_ready, machine_failed);
+        self.show_exports(ui);
+        let reviewing = self.replay.reviewing();
+        self.replay.timeline(ui, self.picture, self.export_playback(), prefs, &mut self.capture_message);
+        if !reviewing && self.replay.reviewing() { self.release_keyboard(); }
+        let reviewing = self.replay.reviewing();
+        let studio = self.music.visible && self.music.studio;
+        let (canvas, display) = if studio {
+            let (monitor, toggle) = self.music.show_studio(ui, self.session.as_ref().ok(), self.fullscreen);
+            if toggle { self.toggle_fullscreen(ui.ctx()); }
+            (monitor, ui.interact(monitor, ui.scope_id().with("studio-monitor"), Sense::hover()))
+        } else {
+            self.music.show(ui, self.session.as_ref().ok(), native[1] == 240);
+            ui.allocate_exact_size(ui.available_size().max(egui::Vec2::ZERO), Sense::hover())
+        };
         // Include the bezel and virtual keyboard, but leave menu and popup clicks alone.
-        if display.contains_pointer() && !egui::Popup::is_any_open(ui.ctx())
+        if !menu && !reviewing && display.contains_pointer() && !egui::Popup::is_any_open(ui.ctx())
             && ui.input(|i| i.pointer.primary_clicked())
         {
             self.keyboard().recapture(ui);
         }
-        let (picture_rect, keyboard_rect) = monitor::paint(
-            ui,
-            canvas,
-            native,
-            self.texture.as_ref(),
-            self.picture,
-            self.fullscreen,
-            &mut self.monitor_artwork,
-        );
-        self.keyboard().mouse_picture(ui, picture_rect);
+        if let (Some(frame), Some(texture)) = (&self.indices, &self.texture) {
+            gpu::schedule(ui, canvas, frame, texture,
+                picture::preview_settings(self.picture, self.latency), self.diagnostics.as_deref());
+            if fresh && let Some(stats) = &mut self.diagnostics {
+                stats.frame(frame.ready_at(), Instant::now());
+            }
+        }
+        let cabinet = if studio {
+            Some(self.picture.vintage.cabinet.unwrap_or(config::monitors::Cabinet::C1084S))
+        } else {
+            self.picture.cabinet(self.fullscreen)
+        };
+        let display_texture = self.replay.texture().or(self.texture.as_ref());
+        let display_native = display_texture.map_or(native, egui::TextureHandle::size);
+        let preview = picture::Preview {
+            timer: self.diagnostics.as_ref().filter(|_| !reviewing && self.picture.crt).map(|s| &s.gpu),
+            profile: if reviewing { LatencyProfile::Quality } else { self.latency },
+        };
+        let (picture_rect, keyboard_rect) = if let Some(model) = cabinet {
+            let keyboard = self.picture.vintage.keyboard;
+            if studio { self.picture.vintage.keyboard = false; }
+            let rects = vintage::paint(ui, canvas, model, display_texture, &mut self.picture,
+                &mut self.playback, &mut self.monitor_off, &mut self.immersion, preview);
+            self.picture.vintage.keyboard = keyboard;
+            rects
+        } else {
+            self.monitor_off = false;
+            self.immersion.direct_view();
+            monitor::paint(ui, canvas, display_native, display_texture, self.picture,
+                self.fullscreen, self.gaming.is_some(), &mut self.monitor_artwork, preview)
+        };
+        if self.music.lighting() && !self.monitor_off && let Some(rect) = picture_rect && let Ok(session) = &self.session {
+            self.music.illuminate(ui, canvas, rect, session.levels(), cabinet.is_some());
+        }
+        if previous != self.picture { self.update_recording_picture(); }
+        if (prior_audio != self.playback || was_off != self.monitor_off)
+            && let Ok(session) = &self.session
+        {
+            session.set_playback(self.export_playback());
+        }
+        let hum = !reviewing && cabinet.is_some() && self.picture.vintage.immersion.hum && !self.monitor_off;
+        if hum != self.immersion.humming && let Ok(session) = &self.session {
+            session.set_monitor_hum(hum);
+            self.immersion.humming = hum;
+        }
+        self.keyboard().mouse_picture(ui, picture_rect.filter(|_| !self.monitor_off && !reviewing));
         let shortcut = std::mem::take(&mut self.keyboard().save_replay);
         if (std::mem::take(&mut self.replay.requested) || shortcut) && !self.closing && !close && !powering_off
             && self.replay.buffer.is_some() && self.replay.worker.is_none()
         {
-            if let Err(err) = self.save_replay(ui, picture_rect, prefs.folder.as_deref(), prefs.lossless_audio) {
+            if let Err(err) = self.save_replay(prefs) {
                 self.capture_message = Some(trf!("Ошибка повтора: {err}", "Replay failed: {err}"));
             }
         }
@@ -323,13 +484,13 @@ impl LiveScreen {
                 Err(error) => self.capture_message = Some(trf!("Ошибка снимка: {error}", "Screen shot failed: {error}")),
             }
         }
-        if let Some(target) = capture && let Some(rect) = picture_rect && let Some(texture) = &self.texture {
+        if let Some(target) = capture && let Some(rect) = picture_rect && let Some(texture) = self.replay.texture().or(self.texture.as_ref()) {
             let monitor = ui.input(|i| i.viewport().monitor_size.map(|size| size * i.pixels_per_point()));
             if let Some(size) = monitor {
                 let result = self.captured_image.clone();
                 let ctx = ui.ctx().clone();
                 let viewport = ctx.viewport_id();
-                picture::capture(ui, rect, texture, size, self.picture, self.fullscreen, move |image| {
+                picture::capture(ui, rect, texture, size, self.picture, self.fullscreen && self.gaming.is_none() && cabinet.is_none(), move |image| {
                     *result.lock().unwrap() = Some((target.clone(), image));
                     ctx.request_repaint_of(viewport);
                 });
@@ -342,7 +503,7 @@ impl LiveScreen {
             let levels = self.session.as_ref().map_or([0.; 2], LiveVideo::levels);
             self.sound.show(ui.ctx(), &self.control_target.client, levels, machine_ready && !powering_off && !close);
         }
-        let interactive = self.folder_picker.is_none() && !self.closing && !self.sound_open()
+        let interactive = !menu && !reviewing && self.folder_picker.is_none() && !self.closing && !self.sound_open()
             && !close
             && !powering_off
             && ui.input(|i| i.focused);
@@ -350,8 +511,8 @@ impl LiveScreen {
         if let Some(rect) = keyboard_rect {
             let mut keyboard = self.keyboard();
             if !can_type { keyboard.clear_mouse_modifiers(); }
-            match keycaps::show(ui, rect, can_type.then_some(&*keyboard), interactive && machine_ready) {
-                Some("freeze") => *chosen = Some(PaneCommand::Freeze),
+            match keycaps::show(ui, rect, can_type.then_some(&*keyboard), interactive && machine_ready, cabinet.map(|model| model.light_keys())) {
+                Some("commodore_down") => keyboard.set_commodore(true, &self.target.client, ui.ctx()),
                 Some("menu") => *chosen = Some(PaneCommand::Machine(MachineAction::MenuButton)),
                 Some(key) => keyboard.click_key(key, &self.target.client, ui.ctx()),
                 None => {}
@@ -362,6 +523,17 @@ impl LiveScreen {
         } else {
             self.keyboard().clear_mouse_modifiers();
         }
+
+        // Also release on pointer-up outside the key, hidden keyboard or loss of focus.
+        if !can_type || keyboard_rect.is_none() || !ui.input(|i| i.pointer.primary_down()) {
+            self.keyboard().set_commodore(false, &self.target.client, ui.ctx());
+        }
+
+        if let Some(stats) = &mut self.diagnostics {
+            stats.show(ui, canvas, self.session.as_ref().ok(), self.latency, self.picture.crt && !self.monitor_off && !reviewing);
+        }
+
+        self.game_hud(ui, if studio { ui.max_rect() } else { canvas }, fresh, &status);
 
         if close && self.request_close() {
             return false;
@@ -376,6 +548,11 @@ impl LiveScreen {
         } else if restart {
             let mut next = Self::open(self.target.clone(), ui.ctx(), self.picture, self.playback);
             next.control_target = self.control_target.clone();
+            if let Some(stats) = &self.diagnostics { stats.release(ui); }
+            next.diagnostics = self.diagnostics.as_ref().map(|_| Default::default());
+            next.set_latency(self.latency);
+            next.music.visible = self.music.visible;
+            next.music.lights = self.music.lights;
             next.finishing = self.finishing.take();
             next.keyboard().copy_ports(&self.keyboard());
             *self = next;
@@ -431,8 +608,18 @@ mod tests {
             control_target: target.clone(),
             target,
             session: Err("Stopped test source".into()),
+            monkey_freeze: false,
+            monkey_version: Default::default(),
+            monkey_game: Default::default(),
+            skip_load_confirmation: false,
+            monkey_link: None,
             texture: None,
             indices: None,
+            diagnostics: None,
+            freeze_diagnostics: false,
+            latency: LatencyProfile::default(),
+            gaming: None,
+            history: Default::default(),
             recording: None,
             folder_picker: None,
             finishing: None,
@@ -441,12 +628,15 @@ mod tests {
             capture_message: None,
             captured_image: Default::default(),
             monitor_artwork: None,
+            monitor_off: false,
+            immersion: Default::default(),
             started: Instant::now(),
             last_frame: None,
             closing: false,
             fullscreen: false,
             playback: Default::default(),
             sound: Default::default(),
+            music: Default::default(),
             picture: LivePicture::default(),
             keyboard: KeyboardCapture::for_viewer(&ctx),
             joystick_mode: Default::default(),
@@ -461,7 +651,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert!(screen.show(ui, false, false, true, &mut Default::default(), &mut None, |_| {}));
+                    assert!(screen.show(ui, false, false, true, false, &mut Default::default(), &mut None, |_| {}));
                 },
             )
         };
@@ -512,18 +702,12 @@ mod tests {
                 assert!(window.contains_rect(bounds));
                 assert!(clip.contains_rect(label) && window.contains_rect(label));
                 assert!(label.bottom() <= bounds.top());
-                let compact = viewport.x < 535.;
-                let mut menus = vec![
+                for menu in [
                     tr!("Захват", "Capture"),
-                    tr!("Звук", "Audio"),
-                    if compact { tr!("Вид", "View") } else { tr!("Изображение", "Picture") },
-                    if compact { tr!("Клав.", "Keys") } else { tr!("Клавиатура", "Keyboard") },
-                    tr!("Джойстик", "Joystick"),
-                    "C64",
-                ];
-                if viewport.x >= 540. { menus.push(tr!("Диски", "Drives")); }
-                if viewport.x >= tr!(760., 650.) { menus.push(tr!("Производительность", "Performance")); }
-                for menu in menus {
+                    tr!("Медиа", "Media"),
+                    tr!("Ввод", "Input"),
+                    tr!("Машина", "Machine"),
+                ] {
                     assert!(out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
                         if t.galley.job.text == menu && window.contains_rect(t.visual_bounding_rect())
                         && t.visual_bounding_rect().bottom() <= bounds.top())), "Menu outside the bar at {viewport:?}: {menu}");

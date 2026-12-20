@@ -433,7 +433,7 @@ impl DuplicateDialog {
             .default_rect(Rect::from_center_size(bounds.center(), size))
             .min_size(vec2(405.0, 252.0).min(bounds.size()))
             .constrain_to(bounds)
-            .show(ctx, |ui| {
+            .show_with_grip(ctx, |ui| {
                 ui.spacing_mut().item_spacing = vec2(9.0, 6.0);
                 // Allocate actions from the bottom first so wrapped buttons have room
                 // even when the results body needs to scroll.

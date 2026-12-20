@@ -72,13 +72,11 @@ fn load_document(
         let info = format!("{} · CRT · {}", cart.machine, format_size(cart.file_size));
         return Ok((Document::Cartridge(cart), info));
     }
-    if DiskFormat::for_path(path) == Some(DiskFormat::D64) {
-        let (disk, info) = disk::ProgramDisk::load(path, cancel)?;
+    if let Some(format) = DiskFormat::for_path(path) {
+        let (disk, info) = disk::ProgramDisk::load(format, path, cancel)?;
         return Ok((Document::Disk(disk), info));
     }
-    let (content, info) = if let Some(format) = DiskFormat::for_path(path) {
-        disk::load(format, path, cancel)?
-    } else if monkey_commander_domain::paths::is_tapecart(path) {
+    let (content, info) = if monkey_commander_domain::paths::is_tapecart(path) {
         disk::load_tapecart(path)?
     } else if !is_photo_extension(&ext.to_string_lossy().to_ascii_lowercase())
         && monkey_commander_infra::archive::is_d64_member(path)

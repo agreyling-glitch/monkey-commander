@@ -1,6 +1,7 @@
-//! Virtual archive and D64 folders, including D64 files stored inside a ZIP.
+//! Virtual archive and Commodore disk folders, including disks stored inside a ZIP.
 //! F5 imports into native and Ultimate D64 files are handled by the disk import worker.
 pub(crate) mod disk;
+pub use disk::disk_program;
 mod native;
 pub(crate) mod update;
 pub use update::save_text;
@@ -49,8 +50,8 @@ pub fn location(path: &Path) -> Option<(PathBuf, PathBuf)> {
     }
     path.ancestors()
         .find(|p| {
-            (is_extended_archive(p) || monkey_commander_domain::paths::is_tapecart(p) || p.extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("zip") || e.eq_ignore_ascii_case("d64")))
+            (is_extended_archive(p) || monkey_commander_domain::paths::is_tapecart(p) || disk_extension(p)
+                || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")))
                 && p.is_file()
         })
         .map(|archive| {
@@ -61,14 +62,13 @@ pub fn location(path: &Path) -> Option<(PathBuf, PathBuf)> {
         })
 }
 
-fn d64_extension(p: &Path) -> bool {
-    p.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("d64"))
+fn disk_extension(p: &Path) -> bool {
+    crate::d64::DiskFormat::for_path(p).is_some()
 }
 
 /// Native D64 files can receive F5 imports. A D64 member of a ZIP stays read-only.
 pub fn is_d64_destination(path: &Path) -> bool {
-    d64_extension(path)
+    crate::d64::DiskFormat::for_path(path) == Some(crate::d64::DiskFormat::D64)
         && !monkey_commander_domain::remote::is_remote(path)
         && !monkey_commander_domain::remote::is_d64_view(path)
         && fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !crate::stdfs::is_link(&m))
@@ -77,11 +77,11 @@ pub fn is_d64_destination(path: &Path) -> bool {
 /// The innermost disk image and the path within it. A ZIP folder named `x.d64`
 /// stays an ordinary folder; only an actual ZIP file entry can be a disk image.
 fn disk_location(archive: &Path, member: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> {
-    if d64_extension(archive) {
+    if disk_extension(archive) {
         return Ok(Some((archive.to_owned(), member.to_owned())));
     }
     if is_extended_archive(archive) { return Ok(None); }
-    let mut candidates = member.ancestors().filter(|p| d64_extension(p)).peekable();
+    let mut candidates = member.ancestors().filter(|p| disk_extension(p)).peekable();
     if candidates.peek().is_none() {
         return Ok(None);
     }
@@ -113,7 +113,7 @@ fn disk_location(archive: &Path, member: &Path) -> io::Result<Option<(PathBuf, P
 }
 
 pub fn is_d64_member(path: &Path) -> bool {
-    path.ancestors().skip(1).any(d64_extension)
+    path.ancestors().skip(1).any(disk_extension)
         && location(path)
             .and_then(|(a, m)| disk_location(&a, &m).ok().flatten())
             .is_some_and(|(_, member)| !member.as_os_str().is_empty())
@@ -337,7 +337,7 @@ pub(super) fn member_sha256(archive: &Path, member: &Path, cancel: &AtomicBool) 
 
 pub fn size(path: &Path) -> io::Result<u64> {
     let (archive, member) = location(path).ok_or_else(missing)?;
-    if d64_extension(&archive) && member.as_os_str().is_empty() {
+    if disk_extension(&archive) && member.as_os_str().is_empty() {
         if monkey_commander_domain::remote::is_remote(&archive) {
             return Err(io::ErrorKind::IsADirectory.into());
         }
@@ -959,6 +959,12 @@ mod tests {
             let a = entries[0].path.clone();
             let b = entries[1].path.clone();
             assert!(is_d64_member(&b));
+            let (parent, bytes, slot) = disk_program(&b).unwrap();
+            assert_eq!(parent, image);
+            assert_eq!(&*bytes, original.as_slice());
+            assert_eq!(crate::d64::extract_file(&bytes, slot).unwrap(), [1, 8, 1]);
+            assert!(disk_program(&entries[2].path).is_err());
+            assert!(disk_program(&entries[4].path).is_err());
             assert_eq!(stat(&b).unwrap().size, 3);
             assert_eq!(read(&b, 3, false, &flag).unwrap().0, [1, 8, 1]);
             f.copy(
@@ -1052,6 +1058,10 @@ mod tests {
         panel.wait_loaded();
         assert!(panel.error.is_none(), "{:?}", panel.error);
         assert!(panel.all.iter().any(|e| e.path == member));
+        let (parent, bytes, slot) = disk_program(&member).unwrap();
+        assert_eq!(parent, raw);
+        assert_eq!(crate::d64::extract_file(&bytes, slot).unwrap(), [1, 8, 1]);
+        assert_eq!(&*bytes, original.as_slice());
         panel.go_up().unwrap();
         panel.wait_loaded();
         assert_eq!(panel.path, site.path("/home"));

@@ -96,6 +96,19 @@ pub fn disconnect(site: &Site) {
     }
 }
 
+/// A powered-off device cannot reply to QUIT. Never wait for its control
+/// socket here or evict a new login that replaced the monitored session.
+pub fn discard_offline_ultimate(site: &Site, expected: &Arc<crate::ultimate::UltimateClient>) -> bool {
+    let mut connections = registry().lock().unwrap();
+    let matches = connections.get(site).is_some_and(|conn| {
+        conn.ultimate.lock().unwrap().as_ref().is_some_and(|client| Arc::ptr_eq(client, expected))
+    });
+    if matches {
+        connections.remove(site);
+    }
+    matches
+}
+
 pub fn is_connected(site: &Site) -> bool {
     registry().lock().unwrap().contains_key(site)
 }

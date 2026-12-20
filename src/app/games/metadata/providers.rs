@@ -527,7 +527,13 @@ impl Sources {
                 ui.weak(format!("{} results", rows.len()));
             });
         });
-        ui.separator();
+        let height = (ui.ctx().content_rect().height() - 348.).clamp(116., 402.);
+        inset_panel(ui, ui.available_width(), height, |ui| {
+            self.coverage_results(ui, rows);
+        });
+    }
+
+    fn coverage_results(&mut self, ui: &mut Ui, rows: &[(&Title, [bool; 4])]) {
         if rows.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(24.);
@@ -546,14 +552,15 @@ impl Sources {
         }
         egui::ScrollArea::vertical()
             .id_salt(("source-list", self.filter))
-            .max_height((ui.ctx().content_rect().height() - 348.).clamp(116., 402.))
+            .max_height(ui.available_height())
+            .auto_shrink([false, false])
             .show_rows(ui, 32., rows.len(), |ui, range| {
                 for i in range {
                     let (t, f) = rows[i];
                     ui.push_id(&t.key, |ui| {
                         ui.horizontal(|ui| {
                             ui.set_height(32.);
-                            let title_width = ui.available_width() - 360.;
+                            let title_width = (ui.available_width() - 360.).max(0.);
                             ui.allocate_ui_with_layout(
                                 vec2(title_width, 32.),
                                 Layout::left_to_right(Align::Center),
@@ -1014,6 +1021,7 @@ mod tests {
         let k = l.index.title(0).key.clone();
         for label in [
             "Coverage",
+            "Match…",
             "Import GameBase64…",
             "CSDb screenshots",
             "Search CSDb",

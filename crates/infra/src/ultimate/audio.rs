@@ -1,6 +1,6 @@
 //! Receive the Ultimate mixer's interleaved stereo PCM stream on a worker thread.
 //! <https://1541u-documentation.readthedocs.io/en/latest/data_streams.html#audio-stream-id-1>
-use super::playback::AudioOutput;
+use super::playback::{AudioOutput, BufferControl};
 use monkey_commander_core::Waker;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -113,14 +113,50 @@ impl Playback {
     }
 }
 
+/// About 43 ms of the unmodified stereo stream, before PC volume, mute and hum.
+pub const VISUAL_FRAMES: usize = 2048;
+
+#[derive(Default)]
+struct AudioTap {
+    recent: std::collections::VecDeque<[i16; 2]>,
+    unread: usize,
+}
+
+impl AudioTap {
+    fn push(&mut self, samples: &Samples) {
+        let discard = (self.recent.len() + SAMPLES).saturating_sub(VISUAL_FRAMES);
+        self.recent.drain(..discard);
+        self.recent.extend(samples.iter().copied());
+        self.unread += SAMPLES;
+    }
+
+    fn snapshot(&mut self, out: &mut [[i16;2]; VISUAL_FRAMES]) -> bool {
+        if self.unread == 0 { return false; }
+        self.unread = 0;
+        let (front, back) = self.recent.as_slices();
+        let gap = VISUAL_FRAMES - self.recent.len();
+        out[..gap].fill([0;2]);
+        out[gap..gap+front.len()].copy_from_slice(front);
+        out[gap+front.len()..].copy_from_slice(back);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Monitor {
+    tap: Option<AudioTap>,
+    hum: bool,
     playback: Playback,
     power: [f32; 2],
 }
 
 impl Monitor {
     fn measure(&mut self, samples: &Samples) {
+        if let Some(tap) = &mut self.tap {
+            // Stop copying automatically after the visualiser stops requesting audio.
+            if tap.unread >= 24000 { self.tap = None; }
+            else { tap.push(samples); }
+        }
         // Smooth packet mean square with an approximately 100 ms time constant.
         let mut sum = [0.0; 2];
         for frame in samples {
@@ -158,6 +194,7 @@ impl Shared {
 }
 
 pub struct AudioReceiver {
+    buffer: BufferControl,
     destination: SocketAddrV4,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
@@ -204,16 +241,17 @@ impl AudioReceiver {
                         return;
                     }
                 };
-                if started.send(Ok(())).is_ok()
+                if started.send(Ok(output.buffer_control())).is_ok()
                     && let Err(error) = receive(socket, peer, &state, &mut output)
                 {
                     state.report(AudioStatus::Failed(error));
                 }
             })
             .map_err(|e| e.to_string())?;
-        init.recv()
+        let buffer = init.recv()
             .map_err(|_| "The audio output worker stopped during setup.")??;
         Ok(Self {
+            buffer,
             destination,
             shared,
             worker: Some(worker),
@@ -234,8 +272,32 @@ impl AudioReceiver {
         self.shared.status.lock().unwrap().clone()
     }
 
+    pub(super) fn set_hum(&self, enabled: bool) {
+        self.shared.monitor.lock().unwrap().hum = enabled;
+    }
+
     pub(super) fn set_playback(&self, settings: Playback) {
         self.shared.monitor.lock().unwrap().playback = settings;
+    }
+
+    pub(super) fn set_latency_profile(&self, profile: super::live::LatencyProfile) {
+        self.buffer.set_profile(profile);
+    }
+
+    pub(super) fn buffered_ms(&self) -> f64 {
+        f64::from(self.buffer.buffered_us.load(Ordering::Relaxed)) / 1000.
+    }
+
+    pub(super) fn visual_samples(&self, out: &mut [[i16;2]; VISUAL_FRAMES]) -> Option<u32> {
+        let mut monitor = self.shared.monitor.lock().unwrap();
+        let tap = monitor.tap.get_or_insert_with(|| AudioTap {
+            recent: std::collections::VecDeque::with_capacity(VISUAL_FRAMES),
+            unread: 0,
+        });
+        if !tap.snapshot(out) { return None; }
+        Some(if self.shared.ntsc.load(Ordering::Relaxed) {
+            super::playback::NTSC_RATE
+        } else { super::playback::PAL_RATE })
     }
 
     pub(super) fn levels(&self) -> [f32; 2] {
@@ -262,6 +324,7 @@ impl Drop for AudioReceiver {
 }
 
 trait Sink {
+    fn buffer_control(&self) -> BufferControl { Default::default() }
     fn push(&mut self, samples: &Samples) -> Result<(), String>;
     fn set_muted(&mut self, muted: bool);
     fn set_ntsc(&mut self, ntsc: bool);
@@ -271,6 +334,9 @@ trait Sink {
 }
 
 impl Sink for AudioOutput {
+    fn buffer_control(&self) -> BufferControl {
+        AudioOutput::buffer_control(self)
+    }
     fn push(&mut self, samples: &Samples) -> Result<(), String> {
         AudioOutput::push(self, samples)
     }
@@ -294,6 +360,27 @@ impl Sink for () {
     fn set_ntsc(&mut self, _: bool) {}
 }
 
+// Keep the mains oscillator continuous across packets. Ramp over about 20 ms.
+#[derive(Default)]
+struct Transformer {
+    phase: f32,
+    gain: f32,
+}
+
+impl Transformer {
+    fn mix(&mut self, local: &mut Samples, enabled: bool, ntsc: bool) {
+        let (hz, rate) = if ntsc { (60., super::playback::NTSC_RATE) } else { (50., super::playback::PAL_RATE) };
+        let step = std::f32::consts::TAU * hz / rate as f32;
+        for frame in local {
+            self.gain = (self.gain + if enabled { 0.001 } else { -0.001 }).clamp(0., 1.);
+            let tone = 74. * self.phase.sin() + 132. * (2. * self.phase).sin() + 34. * (4. * self.phase).sin();
+            let delta = (self.gain * tone) as i16;
+            for sample in frame { *sample = sample.saturating_add(delta); }
+            self.phase = (self.phase + step) % std::f32::consts::TAU;
+        }
+    }
+}
+
 fn receive(
     socket: UdpSocket,
     peer: Ipv4Addr,
@@ -303,6 +390,7 @@ fn receive(
     // Winsock rejects oversized datagrams with a socket error if the input
     // buffer is too small. Discard unwanted formats after receiving them.
     let mut datagram = vec![0; 65_536];
+    let mut transformer = Transformer::default();
     let mut queue = PacketQueue::default();
     let mut last_valid = Instant::now();
     let (mut muted, mut ntsc) = (false, false);
@@ -326,17 +414,20 @@ fn receive(
         match socket.recv_from(&mut datagram) {
             Ok((length, from)) if from.ip() == peer => {
                 if queue.push(&datagram[..length], |samples| {
-                    if let Some(replay) = state.replay.lock().unwrap().as_ref() { replay.audio(samples); }
-                    let settings = {
+                    let preview = state.replay.lock().unwrap().as_ref().and_then(|replay| replay.audio(samples));
+                    let (settings, hum) = {
                         let mut monitor = state.monitor.lock().unwrap();
                         monitor.measure(samples);
-                        monitor.playback
+                        (monitor.playback, monitor.hum)
                     };
                     if let Some(input) = state.recording.lock().unwrap().as_ref() { input.audio(samples, settings); }
-                    if settings == Playback::default() {
+                    let samples = preview.as_ref().unwrap_or(samples);
+                    if settings == Playback::default() && !hum && transformer.gain == 0. {
                         sink.push(samples)
                     } else {
                         let mut local = *samples;
+                        // Only the speaker copy receives hum, before local gain and mute.
+                        if hum || transformer.gain > 0. { transformer.mix(&mut local, hum, ntsc); }
                         settings.process(&mut local);
                         sink.push(&local)
                     }
@@ -375,6 +466,29 @@ mod tests {
     }
 
     #[test]
+    fn transformer_hum_fades_and_respects_mute_and_clipping() {
+        for ntsc in [false, true] {
+            let mut hum = Transformer::default();
+            let mut samples = [[0; 2]; SAMPLES];
+            hum.mix(&mut samples, true, ntsc);
+            assert!(samples.iter().any(|s| s[0] != 0));
+            assert!(samples.iter().all(|s| s[0] == s[1] && s[0].abs() <= 240));
+            Playback { muted: true, ..Playback::default() }.process(&mut samples);
+            assert_eq!(samples, [[0; 2]; SAMPLES]);
+            for _ in 0..8 {
+                samples.fill([i16::MAX, i16::MIN]);
+                hum.mix(&mut samples, true, ntsc);
+                assert!(samples.iter().all(|s| s[0] > 32000 && s[1] < -32000));
+            }
+            for _ in 0..7 {
+                samples.fill([0; 2]);
+                hum.mix(&mut samples, false, ntsc);
+            }
+            assert_eq!(samples, [[0; 2]; SAMPLES]);
+        }
+    }
+
+    #[test]
     fn playback_balances_swaps_and_downmixes_without_overflow() {
         let mut samples = [[20000, -10000]; SAMPLES];
         Playback { volume: 50, balance: 50, swap: true, ..Default::default() }.process(&mut samples);
@@ -384,6 +498,22 @@ mod tests {
         Playback { mono: true, balance: -100, ..Default::default() }.process(&mut samples);
         assert_eq!(samples[0], [i16::MIN, 0]);
         assert_eq!(samples[1], [5000, 0]);
+    }
+
+    #[test]
+    fn visual_tap_keeps_the_newest_stereo_samples_in_order_and_expires() {
+        let mut monitor = Monitor {tap:Some(AudioTap::default()),..Default::default()};
+        let mut out = [[0;2]; VISUAL_FRAMES];
+        for n in 1..=20 {
+            monitor.measure(&[[n,-n]; SAMPLES]);
+        }
+        let tap = monitor.tap.as_mut().unwrap();
+        assert!(tap.snapshot(&mut out));
+        assert_eq!(out[0], [10,-10]);
+        assert_eq!(out[VISUAL_FRAMES-1], [20,-20]);
+        assert!(!tap.snapshot(&mut out));
+        for _ in 0..130 { monitor.measure(&[[0;2];SAMPLES]); }
+        assert!(monitor.tap.is_none());
     }
 
     #[test]

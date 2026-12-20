@@ -74,7 +74,7 @@ pub(super) fn folder(library: &Path, g: &Game) -> Option<PathBuf> {
             .join(format!("{:x}", Sha256::digest(source.as_bytes()))),
     )
 }
-fn device(t: &UltimateTarget) -> String {
+pub(super) fn device(t: &UltimateTarget) -> String {
     format!("{}:{}", t.site.host.to_ascii_lowercase(), t.http_port)
 }
 #[derive(Serialize, Deserialize, Clone)]
@@ -103,13 +103,18 @@ impl Info {
     }
 }
 #[derive(Clone)]
-struct Slot {
-    dir: PathBuf,
+pub(super) struct Slot {
+    pub(super) dir: PathBuf,
     info: Info,
-    time: i64,
+    pub(super) time: i64,
 }
 impl Slot {
-    fn bytes(&self) -> Result<Vec<u8>, String> {
+    pub(super) fn name(&self) -> &str { &self.info.name }
+    pub(super) fn engine(&self) -> &'static str {
+        if self.info.replay || self.info.disk { "Action Replay" } else { "Native" }
+    }
+
+    pub(super) fn bytes(&self) -> Result<Vec<u8>, String> {
         let data = if let Some(m) = self.info.memory {
             let (actual, bytes) = expansion::checked(
                 self.dir.parent().ok_or("Invalid slot")?,
@@ -168,7 +173,7 @@ fn write_info(dir: &Path, info: &Info) -> Result<(), String> {
     monkey_commander_infra::write_settings_file(&dir.join("state.json"), &bytes)
         .map_err(|e| e.to_string())
 }
-fn list(dir: &Path) -> Result<Vec<Slot>, String> {
+pub(super) fn list(dir: &Path) -> Result<Vec<Slot>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(v) => v,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -334,7 +339,6 @@ pub(super) struct States {
     name: String,
     pub(super) message: String,
     prompt: Option<Prompt>,
-    show: bool,
     request: Option<Capture>,
     pub(super) active: Option<(PathBuf, String)>,
     pub(super) prg: bool,
@@ -572,7 +576,7 @@ impl States {
         self.replay = replay;
         self.armed = None;
         self.message = if replay {
-            "Action Replay active · Choose Save state or FREEZE before pressing the physical freezer.".into()
+            "Action Replay active · Choose Save state or C64 → Freeze before pressing the physical freezer.".into()
         } else {
             String::new()
         };
@@ -684,73 +688,28 @@ impl States {
             self.restoring = false;
             self.waiting = false;
             self.message = result.unwrap_or_else(|e| e);
+            freezer::changed();
             self.reload();
         }
         if self.busy() {
             ctx.request_repaint_after(Duration::from_millis(80))
         }
     }
-    pub(super) fn header(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>, shelf: bool) {
-        if self.selected.is_none() {
-            return;
-        }
-        let setup = self.prg
-            && !self.manual.detected()
-            && self.selected.as_deref().is_some_and(replay_only)
-            && self.slots.is_empty()
-            && !matches!(self.cart_result, Some(Ok(())))
-            && !(self.replay
-                && self.active.as_ref().map(|(root, _)| root) == self.selected.as_ref());
-        if shelf
-            && ui
-                .button(
-                    if self.manual.frozen() && self.manual_available() && !self.replay {
-                        "Link save…"
-                    } else if setup {
-                        "Set up saves…"
-                    } else {
-                        "Save states…"
-                    },
-                )
-                .clicked()
-        {
-            self.show = true
-        }
-        if let Some(slot) = self.slots.first()
-            && ui
-                .add_enabled(
-                    target.is_some() && !self.busy(),
-                    egui::Button::new("Resume").min_size(vec2(90., 38.)),
-                )
-                .on_disabled_hover_text(
-                    "Connect an Ultimate and wait for pending operations to finish.",
-                )
-                .on_hover_text(format!("Continue from {}", slot.info.name))
-                .clicked()
-            && let Some(t) = target
-        {
-            self.prompt = Some(Prompt::Load(slot.clone(), t.clone()));
-        }
-    }
     pub(super) fn available(&self) -> bool {
         self.selected.is_some()
     }
+    #[cfg(test)]
     pub(super) fn has_resume(&self) -> bool {
         !self.slots.is_empty()
     }
     pub(super) fn dismiss(&mut self) {
-        self.show = false;
         self.prompt = None;
     }
+    pub(super) fn confirming(&self) -> bool { self.prompt.is_some() }
+    pub(super) fn load_checkpoint(&mut self, slot: &Slot, target: &UltimateTarget) {
+        self.prompt = Some(Prompt::Load(slot.clone(),target.clone()));
+    }
     pub(super) fn dialogs(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>) {
-        if self.show && self.prompt.is_none() {
-            let modal = egui::Modal::new(Id::unique("shelf-saves")).show(ui.ctx(), |ui| {
-                self.save_window(ui, target);
-            });
-            if modal.should_close() {
-                self.show = false
-            }
-        }
         let Some(mut prompt) = self.prompt.take() else {
             return;
         };
@@ -789,7 +748,10 @@ impl States {
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
                 accept = ui
-                    .add_enabled(!self.busy(), egui::Button::new(action))
+                    .add_enabled(!self.busy() && match &prompt {
+                        Prompt::Load(_, t) => target.is_some_and(|now| device(t)==device(now)),
+                        _ => true,
+                    }, egui::Button::new(action))
                     .clicked();
             });
         });
@@ -797,7 +759,6 @@ impl States {
             let result = match prompt {
                 Prompt::Load(slot, t) => {
                     self.run(slot, t);
-                    self.show = true;
                     return;
                 }
                 Prompt::Rename(slot, name) => {
@@ -806,6 +767,7 @@ impl States {
                 Prompt::Delete(slot) => slot.delete().map(|_| "Checkpoint deleted".to_string()),
             };
             self.message = result.unwrap_or_else(|e| e);
+            freezer::changed();
             self.reload();
         } else if !cancel && !modal.should_close() {
             self.prompt = Some(prompt)
@@ -831,10 +793,10 @@ impl FreezeStatus {
     pub(in crate::app) fn hint(self) -> &'static str {
         match self {
             Self::Inactive => {
-                "Use Game Library → Save states to link a running game, or choose Play with Action Replay."
+                "Use Saved Games → Advanced to link a running game, or choose Play with Action Replay."
             }
             Self::Setup => {
-                "Link the running game in Game Library → Save states or choose a v5 CRT in Library settings."
+                "Link the running game in Saved Games → Advanced or choose a v5 CRT in Library settings."
             }
             Self::Busy => "Wait for the current Ultimate operation to finish.",
             Self::Native => "Quick save the running game to Game Library.",
@@ -853,6 +815,7 @@ impl FreezeStatus {
 
 impl Library {
     pub(in crate::app) fn end_game(&mut self, target: &UltimateTarget) {
+        self.playing.remove(&device(target));
         let s = &mut self.states;
         if s.active
             .as_ref()
@@ -1204,7 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn replay_launch_is_visible_in_both_views() {
+    fn replay_launch_is_hidden_in_both_views() {
         for inspector in [false, true] {
             let mut lib = Library::default();
             let path = std::env::temp_dir().join("mc-ar-ui/library.json");
@@ -1252,14 +1215,14 @@ mod tests {
                     .collect();
             }
             assert!(
-                labels.iter().any(|l| l == "Play with Action Replay")
+                !labels.iter().any(|l| l == "Play with Action Replay")
                     && labels.iter().any(|l| l == "Play"),
                 "inspector={inspector} {labels:?}"
             );
         }
     }
     #[test]
-    fn resume_and_save_controls_fit_with_a_checkpoint() {
+    fn saved_games_controls_fit_with_a_checkpoint() {
         let root = std::env::temp_dir().join(format!(
             "mc-save-ui-{}-{}",
             std::process::id(),
@@ -1316,18 +1279,8 @@ mod tests {
                         }
                     }
                 }
-                for name in [
-                    "Play",
-                    "Resume",
-                    if inspector {
-                        "Save states"
-                    } else {
-                        "Save states…"
-                    },
-                ] {
-                    assert!(labels.contains_key(name), "{name} at {size:?} {labels:?}");
-                }
-                assert!((labels["Play"].y - labels["Resume"].y).abs() < 4.);
+                assert!(labels.contains_key("Play") && labels.keys().any(|l|l.starts_with("Saved Games")), "{size:?} {labels:?}");
+                assert!(!labels.contains_key("Save states…"));
             }
         }
         fs::remove_dir_all(root).unwrap();

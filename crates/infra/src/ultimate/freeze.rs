@@ -9,6 +9,7 @@ use std::{
 };
 
 pub mod action_replay;
+pub mod monkey;
 mod kernal;
 mod native;
 mod wizball_launch;

@@ -202,11 +202,14 @@ pub fn split(path: &Path) -> Option<(Site, String)> {
 }
 
 fn disk_name(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("d64"))
+    name.rsplit_once('.').is_some_and(|(stem, ext)| !stem.is_empty()
+        && ["d64", "d71", "d81"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)))
 }
 
 /// Reserve the complete virtual scheme, including malformed or overly deep
 /// paths. They must never fall back to ordinary filesystem writes.
+// Keep the existing d64+ftp scheme for all CBM disk views so saved paths
+// retain their identity. The image extension determines the geometry.
 pub fn is_d64_view(path: &Path) -> bool {
     path.to_str().and_then(|uri| uri.split_once(':')).is_some_and(|(scheme, _)| {
         scheme.eq_ignore_ascii_case("d64+ftp") || scheme.eq_ignore_ascii_case("d64+ftps")
@@ -375,6 +378,11 @@ mod tests {
         assert!(!is_d64_view(&image));
         assert!(d64_view(Path::new("sftp://me@host/x.d64")).is_none());
         assert!(d64_view(Path::new("ftp://me@host/x.zip")).is_none());
+        for ext in ["d71", "D81"] {
+            let disk = PathBuf::from(format!("ftp://me@host/SD/demo.{ext}"));
+            let view = d64_view(&disk).unwrap();
+            assert_eq!(d64_parts(&view.join("GAME.prg")), Some((disk, "GAME.prg".into())));
+        }
         assert!(d64_parts(Path::new("d64+sftp://me@host/x.d64")).is_none());
         let root_disk = d64_view(Path::new("ftp://me@host/D.D64")).unwrap();
         assert_eq!(parent(&root_disk), Some(PathBuf::from("ftp://me@host/")));

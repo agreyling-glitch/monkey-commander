@@ -231,7 +231,7 @@ mod tests {
                 }));
             let mut dialog = UltimateDialog::new(None, vec![target.clone()]);
             let (tx, receiver) = mpsc::channel();
-            tx.send(Ok(Update { command, status: None })).unwrap();
+            tx.send(Ok(Update { command, status: None, ports: None })).unwrap();
             dialog.pending = Some(Pending { replaces_game: true, receiver, changes_device: true, disk_change: Some(DiskChange::PowerOff), finish_on_exit: None });
             dialog.poll(&mut sets);
             assert!(dialog.pending.is_none());

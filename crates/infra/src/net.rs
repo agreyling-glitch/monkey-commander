@@ -9,6 +9,7 @@
 //! Logins are kept in memory for the life of the process, so a dropped connection is
 //! re-established transparently on the next call.
 
+pub use crate::smb::{SmbLease, connect_smb};
 use crate::{ftp, mtp, sftp};
 use monkey_commander_core::ports::Size;
 use monkey_commander_domain::entry::Meta;
@@ -59,7 +60,7 @@ pub fn connect(site: &Site, login: Login, trust: Option<String>) -> Result<PathB
     match site.protocol {
         Protocol::Sftp => sftp::connect(site, login, trust),
         Protocol::Ftp | Protocol::Ftps => ftp::connect(site, login),
-        Protocol::Smb => crate::smb::connect(site, login.password),
+        Protocol::Smb => connect_smb(site, login.password).map(|(folder, _)| folder),
         Protocol::Mtp => {
             let _ = login;
             mtp::Remote::open(site.clone(), "/".into()).map(|r| site.path(&r.path)).map_err(|e| ConnectError::Failed(e.to_string()))

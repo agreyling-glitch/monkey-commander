@@ -8,6 +8,7 @@ use crate::config::JoystickSource as Source;
 #[derive(Default)]
 struct Pad {
     state: Option<u8>,
+    blocked: u8,
     retry: Option<Instant>,
 }
 
@@ -76,7 +77,9 @@ fn read_pad(slot: usize, previous: u8) -> Option<u8> {
         return None;
     }
     let pad = state.Gamepad;
-    Some(gamepad(pad.wButtons, pad.sThumbLX, pad.sThumbLY, previous))
+    // Bit seven is reserved for the local menu and never sent to the C64.
+    let start = u8::from(pad.wButtons & XINPUT_GAMEPAD_START != 0) << 7;
+    Some(gamepad(pad.wButtons, pad.sThumbLX, pad.sThumbLY, previous) | start)
 }
 
 #[cfg(not(windows))]
@@ -102,6 +105,7 @@ impl Joysticks {
                 continue;
             }
             pad.state = read_pad(i, pad.state.unwrap_or_default());
+            pad.blocked &= pad.state.unwrap_or_default();
             pad.retry = pad
                 .state
                 .is_none()
@@ -113,7 +117,7 @@ impl Joysticks {
         self.bindings.map(|source| match source {
             Source::Off | Source::Mouse(_) => 0,
             Source::Keys => directions(self.keys),
-            Source::Pad(i) => self.pads[i].state.unwrap_or_default(),
+            Source::Pad(i) => self.pads[i].state.unwrap_or_default() & !self.pads[i].blocked & 0x7f,
         })
     }
 
@@ -236,6 +240,26 @@ fn port_button(ui: &mut Ui, port: usize, source: &str, selected: bool) -> Respon
 }
 
 impl KeyboardCapture {
+    #[cfg(test)]
+    pub(in crate::app::ultimate) fn test_menu_buttons(&mut self, buttons: u8) {
+        for (slot, pad) in self.joysticks.pads.iter_mut().enumerate() {
+            pad.state = (slot == 0).then_some(buttons);
+            pad.retry = Some(Instant::now() + Duration::from_secs(60));
+        }
+    }
+
+    // A held Select or Back button must not fire the joystick when play resumes.
+    pub(in crate::app::ultimate) fn block_menu_buttons(&mut self) {
+        for pad in &mut self.joysticks.pads {
+            pad.blocked = pad.state.unwrap_or_default();
+        }
+    }
+
+    pub(in crate::app::ultimate) fn menu_buttons(&mut self) -> u8 {
+        self.joysticks.sample(true);
+        self.joysticks.pads.iter().filter_map(|pad| pad.state).fold(0, |buttons, state| buttons | state)
+    }
+
     pub(in crate::app::ultimate) fn joystick_summary(&self) -> String {
         let [one, two] = self.joysticks.bindings.map(|source| match source {
             Source::Off => tr!("Выкл.", "Off").to_owned(),
@@ -556,6 +580,18 @@ mod tests {
             ),
             10
         );
+    }
+
+    #[test]
+    fn controller_start_and_held_menu_buttons_never_reach_the_c64() {
+        let mut capture = KeyboardCapture::default();
+        capture.joysticks.assign(1, Source::Pad(0));
+        capture.test_menu_buttons(128 | 16);
+        assert_eq!(capture.joysticks.current(), [0, 16]);
+        capture.block_menu_buttons();
+        assert_eq!(capture.joysticks.current(), [0, 0]);
+        capture.test_menu_buttons(128 | 16 | 8);
+        assert_eq!(capture.joysticks.current(), [0, 8]);
     }
 
     #[test]

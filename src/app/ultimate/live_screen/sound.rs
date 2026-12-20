@@ -23,8 +23,25 @@ impl Page {
 
 impl LiveScreen {
     pub(super) fn audio_menu(&mut self, ui: &mut Ui, running: bool, ready: bool) {
+        if live_option(ui, Glyph::Performance, tr!("Визуализатор SID", "SID visualiser"),
+            self.music.visible, true, "").clicked() {
+            self.music.visible = !self.music.visible;
+            ui.close();
+        }
+        let native = self.native_sid_active();
+        if live_option(ui, Glyph::Music, tr!("Прямой эфир SID", "Native SID music"),
+            native, running, "").on_hover_text(music::native_hint()).clicked() {
+            if let Ok(session) = &self.session {
+                if native { self.music.studio = false; session.native_sid(false); } else { self.music.start_native(session); }
+            }
+            ui.close();
+        }
+        if live_option(ui, Glyph::Brightness, tr!("Свет в такт музыке", "Audio-reactive lighting"),
+            self.music.lighting(), true, "").clicked() {
+            self.music.toggle_lighting();
+        }
         let playback = &mut self.playback;
-        menu_title(ui, tr!("Воспроизведение на ПК", "PC playback"));
+        menubar::group_heading(ui, tr!("Воспроизведение на ПК", "PC playback"));
         if live_option(
             ui,
             Glyph::Mute,
@@ -81,9 +98,7 @@ impl LiveScreen {
             }
         }
         if let Ok(session) = &self.session
-            && menu_item_icon(
-                ui,
-                Some(Glyph::Refresh),
+            && menubar::context_item(ui, Glyph::Refresh,
                 tr!("Перезапустить звук", "Restart audio"),
                 "",
                 running && session.audio_status() != AudioStatus::Waiting,
@@ -94,9 +109,7 @@ impl LiveScreen {
             session.restart_audio();
             ui.close();
         }
-        if menu_item_icon(
-            ui,
-            Some(Glyph::Refresh),
+        if menubar::context_item(ui, Glyph::Refresh,
             tr!("Сбросить настройки звука ПК", "Reset playback settings"),
             "",
             true,
@@ -107,7 +120,7 @@ impl LiveScreen {
             *playback = Default::default();
         }
         menu_sep(ui);
-        menu_title(ui, "C64 Ultimate");
+        menubar::group_heading(ui, "C64 Ultimate");
         for page in [
             Page::Device(Section::Mixer),
             Page::Device(Section::UltiSid),
@@ -132,7 +145,7 @@ impl LiveScreen {
                 }),
             };
             let enabled=ready && reason.is_none();
-            let row=menu_item_icon(ui, Some(icon), &format!("{}…", page.title()), "", enabled, false);
+            let row=menubar::context_item(ui, icon, &format!("{}…", page.title()), "", enabled, false);
             if let Some(reason)=reason {
                 row.on_hover_text(reason).on_disabled_hover_text(reason);
             } else if enabled && row.clicked() {

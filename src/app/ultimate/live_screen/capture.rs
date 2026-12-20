@@ -8,15 +8,15 @@ pub(super) struct Active {
     _standard: VideoStandardGuard,
 }
 
-fn movie_picture(p: config::LivePicture) -> Picture {
+pub(super) fn movie_picture(p: config::LivePicture) -> Picture {
     Picture { palette: p.colours(), hide_border: p.hide_border, sharp: p.sharp_bilinear,
-        crt: p.crt, scanlines: p.scanlines, brightness: p.brightness, contrast: p.contrast, saturation: p.saturation }
+        crt: p.crt, effects: p.effects, scanlines: p.scanlines, brightness: p.brightness, contrast: p.contrast, saturation: p.saturation }
 }
 
 pub(super) fn settings(ui: &mut Ui, prefs: &mut config::LiveCapture) {
     menu_style(ui, 255.);
     let options = &mut prefs.recording;
-    menu_title(ui, tr!("Источник видео", "Video source"));
+    menubar::group_heading(ui, tr!("Источник видео", "Video source"));
     for (displayed, label) in [(false, tr!("Исходное изображение C64", "Original C64 output")),
         (true, tr!("Как на экране", "As displayed"))] {
         if live_option(ui, Glyph::Video, label, options.displayed == displayed, true, "").clicked() {
@@ -24,7 +24,7 @@ pub(super) fn settings(ui: &mut Ui, prefs: &mut config::LiveCapture) {
         }
     }
     menu_sep(ui);
-    menu_title(ui, tr!("Источник звука", "Audio source"));
+    menubar::group_heading(ui, tr!("Источник звука", "Audio source"));
     for (heard, label) in [(false, tr!("Исходный стереозвук", "Original stereo")),
         (true, tr!("Как на ПК", "As heard"))] {
         if live_option(ui, Glyph::Music, label, options.heard == heard, true, "").clicked() {
@@ -32,7 +32,7 @@ pub(super) fn settings(ui: &mut Ui, prefs: &mut config::LiveCapture) {
         }
     }
     menu_sep(ui);
-    menu_title(ui, tr!("Разрешение записи", "Output resolution"));
+    menubar::group_heading(ui, tr!("Разрешение записи", "Output resolution"));
     for resolution in Resolution::ALL {
         let label = match resolution {
             Resolution::Native => tr!("Исходное", "Native"),
@@ -49,12 +49,14 @@ pub(super) fn settings(ui: &mut Ui, prefs: &mut config::LiveCapture) {
         .on_hover_text(tr!("Исходный 16-битный звук без регулировок ПК для записей и повторов", "Original 16-bit stereo before PC controls for recordings and replays")).clicked() {
         prefs.lossless_audio = !prefs.lossless_audio;
     }
-    if options.displayed && options.resolution == Resolution::Native {
-        ui.weak(tr!("Для эффекта ЭЛТ и строк растра выберите 720p или выше.", "Choose 720p or higher for scanlines and CRT effects."));
-    }
-    if options.resolution != Resolution::Native {
-        ui.weak(tr!("Видео кодируется после остановки. Нужно около 180 МБ/мин.", "Video encodes after Stop. Allow about 180 MB/min of temporary space."));
-    }
+    // Keep the submenu height stable when changing sources or output size.
+    // Repositioning a tall flyout under the pointer can dismiss it mid-selection.
+    let hint = if options.resolution != Resolution::Native {
+        tr!("Видео кодируется после остановки. Нужно около 180 МБ/мин.", "Video encodes after Stop. Allow about 180 MB/min of temporary space.")
+    } else {
+        tr!("Для эффекта ЭЛТ и строк растра выберите 720p или выше.", "Choose 720p or higher for scanlines and CRT effects.")
+    };
+    ui.weak(hint);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

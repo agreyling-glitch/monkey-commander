@@ -1,4 +1,5 @@
 /target
+/scripts/__pycache__/
 /release
 /website/downloads/
 /website/changelog.html

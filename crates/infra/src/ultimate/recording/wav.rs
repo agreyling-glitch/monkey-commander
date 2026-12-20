@@ -104,7 +104,7 @@ mod tests {
             });
             let recording = Recording::start(&path, [384, height], true, Default::default(), Default::default()).unwrap();
             let samples = std::array::from_fn(|i| [i16::MIN + i as i16, i16::MAX - i as i16]);
-            recording.input.video(&vec![0x22; 384 * height / 2]);
+            recording.input.video(vec![0x22; 384 * height / 2].into());
             for _ in 0..8 {
                 recording.input.audio(&samples, Default::default());
             }

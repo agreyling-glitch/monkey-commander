@@ -45,10 +45,11 @@ pub(super) fn section(ui: &mut Ui, icon: Glyph, title: &str, body: impl FnOnce(&
 }
 
 impl Library {
-    pub(super) fn settings_panel(&mut self, ui: &mut Ui) {
+    pub(super) fn settings_panel(&mut self, ui: &mut Ui, target: Option<&UltimateTarget>) -> Option<Command> {
         if !self.settings_open {
-            return;
+            return None;
         }
+        let mut command = None;
         let mut changed = false;
         let modal = egui::Modal::new(Id::unique("library-settings")).show(ui.ctx(), |ui| {
             let bounds = ui.ctx().content_rect();
@@ -66,32 +67,129 @@ impl Library {
                         }
                     });
                 });
-                section(ui, Glyph::Drive, "Save states", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.strong("Action Replay Professional v5");
-                        ui.weak("Optional");
+                ui.collapsing("Monkey Freeze",|ui|{
+                    let prefs=&mut self.db.freeze_options;
+                    if ui.checkbox(&mut prefs.remember,"Remember launch preference per game version").changed(){
+                        self.session_modes.clear();
+                        changed=true;
+                    }
+                    changed |= ui.checkbox(&mut prefs.resume_save,"Automatically resume after saving").changed();
+                    changed |= ui.checkbox(&mut prefs.resume_load,"Automatically resume after a live restore").changed();
+
+                    changed |= ui.checkbox(&mut prefs.confirm_reset,"Confirm before resetting the C64").changed();
+                    if !prefs.confirm_reset {ui.colored_label(YELLOW,"Play, Continue, Load and Quick load can reset the C64 immediately and discard unsaved progress. Only open trusted saves.");}
+                    changed |= ui.checkbox(&mut prefs.technical,"Show technical information by default").changed();
+                    ui.small("New sessions use these settings. Advanced pause controls always resume manually.");
+                });
+                ui.collapsing("Advanced settings", |ui| {
+                    section(ui,Glyph::Archive,"Monkey Freeze · Save history",|ui|{
+                        let prefs=&mut self.db.freeze_options;
+                        ui.horizontal_wrapped(|ui|{
+                            ui.label("Previous saves per slot");
+                            changed |= ui.add(egui::DragValue::new(&mut prefs.previous_saves).range(0..=20)).changed();
+                        });
+                        changed |= ui.checkbox(&mut prefs.keep_recovery,"Keep live restore backups").changed();
+                        ui.small("New sessions trim older versions after a verified save. Quick saves have their own history. Zero keeps only the current save.");
+                        ui.small("Live restores always verify a backup first. When enabled, each slot keeps the same number of backups, with a minimum of one.");
+                        if ui.button("Review and clear save history…").clicked(){
+                            self.settings_open=false;
+                            self.freezer.history();
+                        }
                     });
-                    ui.small("Use your own CRT to enable Play with Action Replay for single-load PAL BASIC programs.");
-                    self.states.cartridge_controls(ui);
-                    ui.separator();
-                    ui.strong("Without a cartridge");
-                    ui.small("You can resume existing backups and use native saves for supported PAL editions of Wizball and Frogger.");
+                    section(ui, Glyph::Drive, "Action Replay Professional v5", |ui| {
+                        ui.small("Optional cartridge for PAL single-load BASIC programs. Open Saved Games → Advanced for launch and capture controls.");
+                        self.states.cartridge_controls(ui);
+                    });
+                });
+                section(ui, Glyph::Microchip, "Developer tools", |ui| {
+                    changed |= ui.checkbox(&mut self.db.developer_tools, "Enable Developer tools").changed();
+                    if !self.db.developer_tools {
+                        ui.small("Optional tools for testing Monkey Freeze and troubleshooting games.");
+                        return;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_enabled_ui(target.is_some(), |ui| {
+                            if ui.button("Freeze diagnostics…").clicked() {
+                                command = Some(Command::Tool(target.unwrap().clone(), FreezeTool::Diagnostics));
+                            }
+                            if ui.button("Test cartridges…").clicked() {
+                                command = Some(Command::Tool(target.unwrap().clone(), FreezeTool::TestCartridges));
+                            }
+                        });
+                        if ui.button("Compatibility reports…").clicked() {
+                            self.freezer.reports();
+                            self.settings_open = false;
+                        }
+                    });
+                    if target.is_none() {
+                        ui.weak("Connect an Ultimate and finish any pending transfer or pause to use live tools.");
+                    }
+                    ui.small("For hardware tracking, choose Start tracking in diagnostics or right-click a game’s launch button. Use a trusted network.");
+                    ui.small("Test cartridges cover versions 0.2–0.8. Launching one resets the C64.");
                 });
             });
         });
-        if modal.should_close() {
+        if modal.should_close() || command.is_some() {
             self.settings_open = false;
         }
         if changed {
             self.reselect = true;
             self.save();
         }
+        command
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn freeze_preferences_migrate_and_persist(){
+        let mut db:Collection=serde_json::from_str(r#"{"games":[],"inspector":false}"#).unwrap();
+        let f=&mut db.freeze_options;
+        assert!(f.confirm_reset && f.remember && f.resume_save && f.resume_load && f.keep_recovery && !f.technical);
+        assert_eq!(f.previous_saves,3);
+        f.previous_saves=5;
+        f.resume_load=false;
+        f.technical=true;
+        f.remember=false;
+        let saved:Collection=serde_json::from_slice(&serde_json::to_vec(&db).unwrap()).unwrap();
+        let f=saved.freeze_options;
+        assert_eq!(f.previous_saves,5);
+        assert!(f.confirm_reset && !f.remember && f.resume_save && !f.resume_load && f.keep_recovery && f.technical);
+    }
+    #[test]
+    fn freeze_developer_tools_are_opt_in_and_persist() {
+        let mut lib = Library::default();
+        lib.db = serde_json::from_str(r#"{"games":[],"inspector":false}"#).unwrap();
+        assert!(!lib.db.developer_tools);
+        lib.settings_open = true;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &Default::default());
+        for enabled in [false, true, false] {
+            lib.db.developer_tools = enabled;
+            lib.db = serde_json::from_slice(&serde_json::to_vec(&lib.db).unwrap()).unwrap();
+            let mut labels = HashSet::new();
+            for _ in 0..4 {
+                let mut out = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1100., 940.))),
+                    ..Default::default()
+                }, |ui| { lib.settings_panel(ui, None); });
+                out.textures_delta.clear();
+                labels.clear();
+                for shape in out.shapes {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        labels.insert(t.galley.job.text.clone());
+                    }
+                }
+            }
+            assert!(labels.contains("Enable Developer tools"));
+            for label in ["Freeze diagnostics…", "Test cartridges…", "Compatibility reports…"] {
+                assert_eq!(labels.contains(label), enabled, "{label}");
+            }
+        }
+    }
+
     #[test]
     fn library_settings_fit_small_and_desktop_windows() {
         for size in [vec2(740., 540.), vec2(1000., 740.)] {
@@ -108,7 +206,7 @@ mod tests {
                         screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
                         ..Default::default()
                     },
-                    |ui| lib.settings_panel(ui),
+                    |ui| { lib.settings_panel(ui, None); },
                 );
                 out.textures_delta.clear();
                 labels.clear();
@@ -127,9 +225,7 @@ mod tests {
             for label in [
                 "Library settings",
                 "Format priority",
-                "Save states",
-                "Change cartridge…",
-                "Without a cartridge",
+                "Advanced settings",
             ] {
                 assert!(
                     labels.contains(label),

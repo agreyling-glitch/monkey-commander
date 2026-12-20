@@ -207,6 +207,26 @@ impl Keyboard {
         })
     }
 
+    /// Prioritise input under local CPU load without changing key dwell times.
+    #[cfg(windows)]
+    pub fn set_priority(&self, profile: super::live::LatencyProfile) {
+        use super::live::LatencyProfile;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Threading::{
+            SetThreadPriority, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_ABOVE_NORMAL,
+            THREAD_PRIORITY_HIGHEST,
+        };
+        if let Some(worker) = &self.worker {
+            let priority = match profile {
+                LatencyProfile::Quality => THREAD_PRIORITY_NORMAL,
+                LatencyProfile::Balanced => THREAD_PRIORITY_ABOVE_NORMAL,
+                LatencyProfile::LowLatency => THREAD_PRIORITY_HIGHEST,
+            };
+            // The JoinHandle owns this handle. Priority is best effort.
+            unsafe { SetThreadPriority(worker.as_raw_handle(), priority); }
+        }
+    }
+
     /// Enqueue one physical transition or a self-releasing tap. The HTTP worker
     /// paces and sends events without blocking the desktop event loop.
     pub fn send(&self, event: KeyEvent) -> Result<(), String> {

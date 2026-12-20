@@ -717,6 +717,32 @@ fn joystick_mode_and_explicit_assignments() {
 }
 
 #[test]
+fn temporary_cartridge_tracks_successful_launches_by_device() {
+    let (client, server) = listener();
+    let other_window = UltimateClient::new("127.0.0.1", server.local_addr().unwrap().port(), "").unwrap();
+    let worker = thread::spawn(move || {
+        for status in ["200 OK", "400 Bad Request", "200 OK", "200 OK", "200 OK"] {
+            respond(&server, status, r#"{"errors":[]}"#);
+        }
+    });
+    let cart = MediaSource::Memory {
+        path: "MonkeyFreeze.crt".into(),
+        bytes: include_bytes!("freeze/monkey-freeze-09.crt").as_slice().into(),
+    };
+    client.perform(MediaAction::RunCrt, &cart).unwrap();
+    let game = MediaSource::Device("/usb/game.crt".into());
+    assert!(client.perform(MediaAction::RunCrt, &game).is_err());
+    client.machine(MachineAction::Reset).unwrap();
+    assert_eq!(other_window.temporary_cartridge().as_deref(), Some("Monkey Freeze 0.9"));
+    assert_eq!(UltimateClient::new("other", 80, "").unwrap().temporary_cartridge(), None);
+    client.perform(MediaAction::RunCrt, &game).unwrap();
+    assert_eq!(client.temporary_cartridge().as_deref(), Some("game.crt"));
+    client.machine(MachineAction::Reboot).unwrap();
+    assert_eq!(other_window.temporary_cartridge(), None);
+    worker.join().unwrap();
+}
+
+#[test]
 fn configured_cartridge_distinguishes_a_named_cartridge_an_empty_setting_and_an_error() {
     for (body, expected) in [
         (
@@ -1333,6 +1359,69 @@ fn verify_bin_upload(source: MediaSource) {
 }
 
 #[test]
+fn d71_d81_browse_and_launch_selected_program_from_ftp() {
+    use crate::{archive, d64::DiskFormat};
+    use std::sync::atomic::AtomicBool;
+    let (root, site) = crate::ftp_test_server::served("large-cbm-disks");
+    for (ext, sectors, header, dir, last) in [
+        ("d71", 1366, 357, 358, [70, 16]),
+        ("d81", 3200, 1560, 1563, [80, 39]),
+    ] {
+        let mut data = vec![0u8; sectors * 256];
+        data[header * 256 + 2] = b'D';
+        for i in 0..2 {
+            let offset = dir * 256 + i * 32;
+            data[offset + 2..offset + 9].copy_from_slice(&[0x82, 1, i as u8, b'G', b'A', b'M', b'E']);
+        }
+        data[..5].copy_from_slice(&[0, 4, 1, 8, 10]);
+        // The second program starts on track one and ends on the last sector.
+        data[256..258].copy_from_slice(&last);
+        data[258..260].copy_from_slice(&[1, 8]);
+        let end = (sectors - 1) * 256;
+        data[end..end + 4].copy_from_slice(&[0, 3, 77, 88]);
+        let local = root.join(format!("home/Game.{ext}"));
+        std::fs::write(&local, &data).unwrap();
+        assert!(!archive::is_d64_destination(&local));
+        let raw = site.path(&format!("/home/Game.{ext}"));
+        let view = monkey_commander_domain::remote::d64_view(&raw).unwrap();
+        let cancel = AtomicBool::new(false);
+        for path in [&local, &view] {
+            let rows = archive::read_dir(path, &cancel).unwrap();
+            assert_eq!(rows[1].name, "GAME (2).prg");
+            assert_eq!(rows[1].size, 256);
+            assert!(archive::is_d64_member(&rows[1].path));
+        }
+        let (path, image, slot) = archive::disk_program(&view.join("GAME (2).prg")).unwrap();
+        assert_eq!(path, raw);
+        let (client, server) = listener();
+        let worker = thread::spawn(move || {
+            let ok = r#"{"errors":[]}"#;
+            respond(&server, "200 OK", r#"{"drives":[{"a":{"enabled":true,"bus_id":8}}],"errors":[]}"#);
+            let mount = respond(&server, "200 OK", ok);
+            assert_eq!(mount.line, format!("POST /v1/drives/a:mount?type={ext}&mode=readonly HTTP/1.1"));
+            let run = respond(&server, "200 OK", ok);
+            assert_eq!(run.line, "POST /v1/runners:run_prg HTTP/1.1");
+            (mount.body, run.body)
+        });
+        client.mount_and_run_disk(Drive::A, &path, image, Some(slot)).unwrap();
+        let (mounted, program) = worker.join().unwrap();
+        assert_eq!(mounted, data);
+        assert_eq!(program.len(), 256);
+        assert_eq!(&program[..2], &[1, 8]);
+        assert_eq!(&program[254..], &[77, 88]);
+        let format = DiskFormat::for_path(&path).unwrap();
+        data.resize(sectors * 257, 1);
+        assert_eq!(format.extract_file(&data, slot).unwrap(), program);
+        *data.last_mut().unwrap() = 2;
+        assert!(format.extract_file(&data, slot).is_err());
+        *data.last_mut().unwrap() = 1;
+        data[end..end + 2].copy_from_slice(&[1, 1]);
+        assert!(format.extract_file(&data, slot).is_err());
+    }
+    crate::net::disconnect(&site);
+}
+
+#[test]
 fn mount_and_run_d64_uses_disk_order_and_selected_slot_and_stops_on_failure() {
     use crate::d64::{ImportFile, ImportType, create_blank, import_files, parse_directory};
     let temp = tempfile::tempdir().unwrap();
@@ -1366,7 +1455,7 @@ fn mount_and_run_d64_uses_disk_order_and_selected_slot_and_stops_on_failure() {
             assert_eq!(run.line, "POST /v1/runners:run_prg HTTP/1.1");
             assert_eq!(run.body, expected);
         });
-        client.mount_and_run_d64(Drive::B, &path, image.clone(), slot).unwrap();
+        client.mount_and_run_disk(Drive::B, &path, image.clone(), slot).unwrap();
         worker.join().unwrap();
     }
 
@@ -1376,9 +1465,9 @@ fn mount_and_run_d64_uses_disk_order_and_selected_slot_and_stops_on_failure() {
         respond(&server, "400 Bad Request", r#"{"errors":["Mount refused"]}"#);
     });
     for slot in [dir.entries[0].slot, 999] {
-        assert!(client.mount_and_run_d64(Drive::B, &path, image.clone(), Some(slot)).is_err());
+        assert!(client.mount_and_run_disk(Drive::B, &path, image.clone(), Some(slot)).is_err());
     }
-    assert!(client.mount_and_run_d64(Drive::B, &path, image, None).unwrap_err().contains("Mount refused"));
+    assert!(client.mount_and_run_disk(Drive::B, &path, image, None).unwrap_err().contains("Mount refused"));
     worker.join().unwrap();
 }
 

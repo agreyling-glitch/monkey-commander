@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 pub(super) const MUSIC: usize = 6;
 pub(super) const PRIORITIES: [&str; 5] = ["Cartridge", "Program", "Disk", "GCR disk", "BIN"];
-fn normalized(raw: &str) -> String {
+pub(super) fn normalized(raw: &str) -> String {
     // Strip known packaging tags only. Keep sequel numbers, regions, edition and
     // publisher qualifiers when we do not know what they mean.
     static TAG: LazyLock<Regex> = LazyLock::new(|| {
@@ -85,6 +85,23 @@ pub(super) struct Title {
     pub base: Option<PathBuf>,
 }
 impl Title {
+    fn group_copies(&mut self, db: &Collection) {
+        self.versions.clear();
+        let mut seen = HashMap::<(String, [u8; 32]), usize>::new();
+        for &i in &self.members {
+            let g = &db.games[i];
+            if let Some(hash) = g.digest {
+                let key = (ext(&g.files[0]), hash);
+                if let Some(&slot) = seen.get(&key) {
+                    self.versions[slot].push(i);
+                    continue;
+                }
+                seen.insert(key, self.versions.len());
+            }
+            self.versions.push(vec![i]);
+        }
+    }
+
     pub fn pick(&self, db: &Collection, f: usize) -> Option<usize> {
         if f == 1 && !self.fav || f == 2 && self.last == 0 {
             return None;
@@ -152,7 +169,6 @@ impl Index {
             }
             t.base = t.members.iter().find_map(|&i| db.games[i].base.clone());
             let mut formats = vec![];
-            let mut seen = HashMap::<(String, [u8; 32]), usize>::new();
             for &i in &t.members {
                 let g = &db.games[i];
                 t.search.push(' ');
@@ -161,17 +177,9 @@ impl Index {
                 if !formats.contains(&format) {
                     formats.push(format.clone());
                 }
-                if let Some(hash) = g.digest {
-                    let key = (ext(&g.files[0]), hash);
-                    if let Some(&slot) = seen.get(&key) {
-                        t.versions[slot].push(i);
-                        out.duplicates += 1;
-                        continue;
-                    }
-                    seen.insert(key, t.versions.len());
-                }
-                t.versions.push(vec![i]);
             }
+            t.group_copies(db);
+            out.duplicates += t.members.len() - t.versions.len();
             t.summary = formats.join(" · ");
             for f in 0..FILTERS.len() {
                 if t.pick(db, f).is_some() {
@@ -181,6 +189,23 @@ impl Index {
         }
         out
     }
+    // Content hashes only affect the version picker, never title membership or save links.
+    pub(super) fn apply_hashes(&mut self, db: &mut Collection, results: Vec<(usize, Option<[u8; 32]>)>) {
+        let mut changed = HashSet::new();
+        for (i, digest) in results {
+            if db.games[i].digest != digest {
+                db.games[i].digest = digest;
+                changed.insert(self.owner[i]);
+            }
+        }
+        for id in changed {
+            let title = &mut self.titles[id];
+            self.duplicates -= title.members.len() - title.versions.len();
+            title.group_copies(db);
+            self.duplicates += title.members.len() - title.versions.len();
+        }
+    }
+
     pub fn title(&self, i: usize) -> &Title {
         &self.titles[self.owner[i]]
     }
@@ -237,6 +262,10 @@ fn content_hash(g: &Game) -> Option<[u8; 32]> {
 }
 impl Library {
     pub(super) fn version_picker(&mut self, ui: &mut Ui, dirty: &mut bool) {
+        self.version_controls(ui, dirty, false);
+    }
+
+    pub(super) fn version_controls(&mut self, ui: &mut Ui, dirty: &mut bool, manage: bool) {
         let t = self.index.title(self.selected);
         let db = &mut self.db;
         let ids = &t.members;
@@ -296,17 +325,14 @@ impl Library {
                 ui.separator();
             }
         }
-        ui.horizontal_wrapped(|ui| {
+        let mut controls = |ui:&mut Ui| {
+            if !manage {
             if t.versions.len() > 1 && !(db.inspector && (self.tab == 1 || self.tab == 2)) {
                 ui.label(if audio { "Music" } else { "Version" });
                 let width = if db.inspector {
                     (ui.available_size_before_wrap().x-6.).max(100.)
                 } else {
-                    // Leave space for Preferred, Manage and any extra selectors.
-                    let mut reserve = 255.;
-                    if music > 0 && count > 0 { reserve += 126.; }
-                    if copies > 1 { reserve += 150.; }
-                    (ui.available_size_before_wrap().x - reserve).clamp(106., 420.)
+                    (ui.available_size_before_wrap().x - if ids.len()>1 {115.} else {0.}).clamp(95., 420.)
                 };
                 ui.scope(|ui| {
                     ui.set_max_width(width);
@@ -349,6 +375,12 @@ impl Library {
                 ui.label(if audio { "Music" } else { "Version" });
                 ui.strong(format!("{} · {}", g.format(), FILTERS[g.source()])).on_hover_text(g.location());
             }
+            if ids.len() > 1 && ui.selectable_label(g.preferred, "Preferred")
+                .on_hover_text("Remember this version and location for this title").clicked() {
+                prefer = true;
+            }
+            }
+            if !db.inspector && !manage { return; }
             if copies > 1 {
                 egui::ComboBox::from_id_salt("copies")
                     .selected_text(format!("{copies} locations"))
@@ -371,15 +403,7 @@ impl Library {
             {
                 pick = ids.iter().find(|&&j| db.games[j].music() != audio).copied();
             }
-            if ids.len() > 1
-                && ui
-                    .selectable_label(g.preferred, "Preferred")
-                    .on_hover_text("Remember this version and location for this title")
-                    .clicked()
-            {
-                prefer = true;
-            }
-            ui.menu_button("Manage…", |ui| {
+            ui.menu_button(if manage {"Manage versions"} else {"Manage…"}, |ui| {
                 ui.set_width(280.);
                 ui.strong(&t.name);
                 ui.small(format!("{count} versions · {music} soundtracks"));
@@ -440,7 +464,8 @@ impl Library {
                     }
                 }
             });
-        });
+        };
+        if manage { controls(ui); } else { ui.horizontal_wrapped(controls); }
         if check {
             let entries = ids
                 .iter()
@@ -516,6 +541,7 @@ impl Library {
     }
 
     pub(super) fn rebuild(&mut self) {
+        self.freezer.library_changed();
         self.index = Index::build(&self.db);
         self.metadata.sync(&self.db, &self.index);
     }
@@ -564,10 +590,7 @@ impl Library {
             .is_some_and(|(_, job)| job.is_finished())
         {
             if let Ok(results) = self.hashing.take().unwrap().1.join() {
-                for (i, digest) in results {
-                    self.db.games[i].digest = digest;
-                }
-                self.rebuild();
+                self.index.apply_hashes(&mut self.db, results);
             }
         } else if self.hashing.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));

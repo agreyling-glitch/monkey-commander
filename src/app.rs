@@ -34,6 +34,10 @@ mod folder_picker;
 use folder_picker::FolderPicker;
 mod find;
 mod menubar;
+mod about;
+mod manual;
+mod changelog;
+mod sunset;
 mod rename;
 mod preview;
 mod checksum;
@@ -125,9 +129,14 @@ fn row_double_clicked(resp: &Response, target: Id) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     CalculateSha256(PathBuf),
+    UserGuide,
     Help,
     About,
     Changelog,
+    CommandFinder,
+    CheckUpdates,
+    ToggleCase,
+    SortBy(SortKey),
     Rename,
     View,
     Edit,
@@ -202,6 +211,7 @@ pub enum Action {
     CalculateAllSizes,
     CancelSizes,
     Connect,
+    ConnectSaved { index: usize, wake: bool },
     Assembly64,
     GameLibrary,
     UpdateHvsc,
@@ -215,6 +225,7 @@ pub enum Action {
     Disconnect,
     /// Close the connection of the server (or device) this path is on.
     DisconnectFrom(PathBuf),
+    DisconnectNas(monkey_commander_domain::remote::Site),
     /// A tab showing this folder was closed (its server may now be unused).
     TabClosed(PathBuf),
     /// Show this folder in the current tab of the pane opposite to the given one.
@@ -241,14 +252,56 @@ fn fkeys() -> [(Key, &'static str, Action); 12] {
     ]
 }
 
-fn fkey_color(i: usize) -> Color32 {
-    match i {
-        4 => BLUE(),
-        5 => GREEN,
-        7 => RED,
-        9 => ORANGE,
+fn keycap_face(p: &egui::Painter, rect: Rect, accent: Color32, hot: bool, pressed: bool) -> Rect {
+    let radius = rad(7.);
+    let face = Rect::from_min_max(rect.min, rect.max - vec2(0., 3.));
+    let shadow = mix(BORDER(), Color32::BLACK, if is_dark() { 0.62 } else { 0.16 });
+    p.rect_filled(face.translate(vec2(0., 3.)), radius, shadow);
+    let face = face.translate(vec2(0., if pressed { 3. } else { 0. }));
+    let fill = if pressed { mix(CARD(), accent, 0.22) }
+        else if hot { mix(CARD(), accent, 0.13) }
+        else { mix(CARD(), Color32::WHITE, 0.035) };
+    let ink = mix(accent, TEXT(), if is_dark() { 0.12 } else { 0.33 });
+    let outline = if hot || pressed { Stroke::new(1.5, ink) } else { Stroke::new(1., BORDER()) };
+    p.rect(face, radius, fill, outline, egui::StrokeKind::Inside);
+    face
+}
+
+fn function_keycap(ui: &mut Ui, rect: Rect, index: usize, key: Key, label: &str, action: &Action, on: Option<bool>) -> bool {
+    let response = ui.interact(rect, Id::unique(("fkey", index)), Sense::click());
+    let legend = format!("F{}", index + 1);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{legend} {label}")));
+    let pressed = response.is_pointer_button_down_on()
+        || ui.input(|i| i.modifiers.is_none() && i.key_down(key));
+    let hot = response.hovered() || response.has_focus();
+    let accent = match action {
+        Action::Copy => BLUE(),
+        Action::Move => GREEN,
+        Action::Delete => RED,
+        Action::Quit => ORANGE,
+        _ if on == Some(true) => BLUE(),
         _ => SLATE(),
+    };
+    let ink = mix(accent, TEXT(), if is_dark() { 0.12 } else { 0.33 });
+    let p = ui.painter();
+    let face = keycap_face(p, rect, accent, hot, pressed);
+    if (4..8).contains(&index) {
+        let y = face.bottom() - 1.;
+        p.line_segment([pos2(face.left() + 6., y), pos2(face.right() - 6., y)], Stroke::new(2., accent));
     }
+    let center = face.center();
+    p.text(center - vec2(0., 9.), Align2::CENTER_CENTER, legend, semibold(14.), ink);
+    let font = semibold(12.);
+    let shown = elide_with_suffix(p, label, &font, face.width() - 8., "…");
+    p.text(center + vec2(0., 9.), Align2::CENTER_CENTER, &shown, font, TEXT());
+    if on == Some(true) {
+        p.circle_filled(face.right_top() + vec2(-8., 8.), 2.6, BLUE());
+    }
+    let clicked = response.clicked();
+    if shown != label {
+        response.on_hover_text(label);
+    }
+    clicked
 }
 
 #[derive(Default)]
@@ -281,8 +334,9 @@ enum Modal {
     Checksum(checksum::Calculator),
     None,
     Help,
-    About,
-    Changelog,
+    About(about::About),
+    Changelog(changelog::Browser),
+    CommandFinder(menubar::Finder),
     Filter { first: bool },
     Settings { group: SettingsGroup, filter: String, duplicate_folder_name: String },
     PlaceEdit(Box<PlaceEditor>),
@@ -559,6 +613,9 @@ pub struct MonkeyCommanderApp {
     /// queue no longer uses them (see `release_idle_sites`).
     idle_sites: Vec<monkey_commander_domain::remote::Site>,
     ultimate_sessions: Vec<remote::UltimateTarget>,
+    ultimate_watches: std::collections::HashMap<monkey_commander_domain::remote::Site, remote::SessionWatch>,
+    nas_sessions: remote::NasSessions,
+    sidebar_login: Option<remote::SidebarLogin>,
     ultimate_disk_sets: Vec<ultimate::DiskSet>,
     /// Keeps the native viewer and its device commands alive while the panes are in use.
     detached_ultimate: Option<Box<ultimate::UltimateDialog>>,
@@ -800,6 +857,9 @@ impl MonkeyCommanderApp {
             queue_open: false,
             idle_sites: Vec::new(),
             ultimate_sessions: Vec::new(),
+            ultimate_watches: Default::default(),
+            nas_sessions: Default::default(),
+            sidebar_login: None,
             ultimate_disk_sets: Vec::new(),
             detached_ultimate: None,
             ultimate_menu: None,
@@ -1345,7 +1405,7 @@ impl MonkeyCommanderApp {
             Action::ClipboardCut | Action::ClipboardCopy | Action::ClipboardPaste | Action::Pack(_) | Action::Unzip | Action::FindFiles | Action::ConvertImages |
             Action::WindowsMenu | Action::FolderWindowsMenu) {
             let path = &self.ap_ref().path;
-            let ultimate_disk = monkey_commander_domain::remote::is_d64_view(path)
+            let ultimate_disk = monkey_commander_domain::remote::is_d64_view(path) && d64_import_target(path, false)
                 && remote::site_for(path).is_some_and(|site| monkey_commander_infra::ftp::is_ultimate(&site));
             let message = if ultimate_disk || monkey_commander_infra::archive::is_d64_destination(path) {
                 tr!("Для копирования PRG и SEQ в образ или извлечения файлов используйте F5.", "Use F5 to copy PRG and SEQ files into this disk image or to extract files from it.")
@@ -1380,10 +1440,24 @@ impl MonkeyCommanderApp {
             }
             Action::CancelSizes => self.ap().folder_sizes.stop(),
             Action::Help => self.modal = Modal::Help,
+            Action::UserGuide => {
+                if let Err(error) = manual::open(ctx) {
+                    self.toast(trf!("Не удалось открыть руководство: {error}", "Could not open the user guide: {error}"), true);
+                }
+            }
+            Action::CommandFinder => self.modal = Modal::CommandFinder(Default::default()),
+            Action::CheckUpdates => self.request_update_check(ctx),
+            Action::SortBy(key) => self.ap().set_sort(key),
+            Action::ToggleCase => {
+                self.settings.case_sensitive = !self.settings.case_sensitive;
+                self.sync_settings();
+                self.save_settings();
+            }
             Action::Connect => {
                 let server = is_smb_server(&self.ap_ref().path).then(|| self.ap_ref().path.clone());
                 self.open_connect(server.as_deref());
             }
+            Action::ConnectSaved { index, wake } => self.connect_saved(index, wake),
             Action::Disconnect => self.disconnect_current(),
             Action::Assembly64 => self.open_assembly(),
             Action::GameLibrary => self.games.open(),
@@ -1406,11 +1480,12 @@ impl MonkeyCommanderApp {
             Action::UltimatePane(site, cmd) => self.run_ultimate_pane(ctx, &site, cmd),
             Action::CreateBlankD64 | Action::CreateBlankTapecart => self.open_blank_image(a == Action::CreateBlankTapecart),
             Action::UltimateDiskSet(paths) => self.open_ultimate_disk_set(paths),
+            Action::DisconnectNas(site) => self.disconnect_nas(site, ctx),
             Action::DisconnectFrom(path) => self.disconnect_from(&path),
             Action::TabClosed(path) => self.tab_closed(&path),
             Action::OpenInOtherPane(from, path) => self.open_in_other_pane(from, path),
-            Action::Changelog => self.modal = Modal::Changelog,
-            Action::About => self.modal = Modal::About,
+            Action::Changelog => self.modal = Modal::Changelog(changelog::Browser::new()),
+            Action::About => self.modal = Modal::About(Default::default()),
             Action::FindFiles => self.open_find(),
             Action::FindDuplicates => self.open_duplicates(),
             Action::UndoDelete => match self.undo.take() {
@@ -2101,56 +2176,37 @@ impl MonkeyCommanderApp {
 
     fn fkey_bar(&mut self, ui: &mut egui::Ui) {
         let bar = egui::Panel::bottom("fkeys")
-            .exact_size(52.0)
+            .exact_size(69.0)
+            .resizable(false)
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(CARD())
+                    .fill(BG())
                     .stroke(Stroke::new(1.0, BORDER()))
-                    .inner_margin(Margin::symmetric(12, 8)),
+                    .inner_margin(Margin { right: 16, ..Margin::symmetric(12, 8) }),
             )
             .show(ui, |ui| {
                 let avail = ui.available_rect_before_wrap();
-                let gap = 6.0;
+                let gap = 5.0;
                 let w = (avail.width() - gap * 11.0) / 12.0;
-                let painter = ui.painter().clone();
                 // each button shows what its F-key does now (it may have been reassigned)
-                let short: Vec<(Action, &str)> = fkeys().into_iter().map(|(_, l, a)| (a, l)).collect();
-                let slots: Vec<Option<(String, Action)>> = fkeys().iter().map(|(key, _, _)| {
-                    hotkeys::with(|m| {
-                        let i = m.owner(&hotkeys::Combo::new(false, false, false, *key))?;
-                        let a = m.commands[i].action.clone();
-                        let label = short.iter().find(|(sa, _)| *sa == a).map_or(m.commands[i].name, |(_, l)| *l);
-                        Some((label.to_string(), a))
-                    })
-                }).collect();
-                for (i, slot) in slots.into_iter().enumerate() {
+                let keys = fkeys();
+                for (i, &(key, _, _)) in keys.iter().enumerate() {
+                    let slot = hotkeys::with(|m| {
+                        let owner = m.owner(&hotkeys::Combo::new(false, false, false, key))?;
+                        let command = &m.commands[owner];
+                        let label = keys.iter().find(|(_, _, a)| *a == command.action)
+                            .map_or(command.name, |(_, short, _)| *short);
+                        Some((label, command.action.clone()))
+                    });
                     let Some((label, a)) = slot else { continue };
                     let r = Rect::from_min_size(pos2(avail.left() + i as f32 * (w + gap), avail.top()), vec2(w, avail.height()));
-                    let resp = ui.interact(r, Id::unique(("fkey", i)), Sense::click());
-                    if resp.hovered() {
-                        painter.rect_filled(r, rad(8.0), HOVER());
-                    }
-                    let col = fkey_color(i);
-                    let badge = Rect::from_min_size(pos2(r.left() + 4.0, r.center().y - 12.0), vec2(36.0, 24.0));
-                    painter.rect_filled(badge, rad(6.0), mix(col, CARD(), 0.84));
-                    painter.text(badge.center(), Align2::CENTER_CENTER, format!("F{}", i + 1), semibold(13.0), mix(col, Color32::BLACK, 0.1));
                     let on = match a {
                         Action::ToggleHidden => Some(self.settings.show_hidden),
                         Action::ToggleDual => Some(self.settings.dual),
                         _ => None,
                     };
-                    painter.with_clip_rect(r.shrink2(vec2(2.0, 0.0))).text(
-                        pos2(badge.right() + 7.0, r.center().y),
-                        Align2::LEFT_CENTER,
-                        &label,
-                        regular(13.5),
-                        TEXT(),
-                    );
-                    if on == Some(true) {
-                        painter.circle_filled(pos2(r.right() - 7.0, r.center().y), 3.0, BLUE());
-                    }
-                    if resp.clicked() {
+                    if function_keycap(ui, r, i, key, label, &a, on) {
                         self.actions.push(a);
                     }
                 }
@@ -2160,35 +2216,43 @@ impl MonkeyCommanderApp {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let ctx = &ui.ctx().clone();
+        let labels = self.settings.sidebar_labels;
         egui::Panel::left("sidebar")
-            .exact_size(if self.settings.sidebar_labels { 220.0 } else { 68.0 })
+            .exact_size(if labels { 220.0 } else { 70.0 })
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
-                    .fill(CARD())
+                    .fill(if labels { CARD() } else { BG() })
                     .stroke(Stroke::new(1.0, BORDER()))
-                    .inner_margin(Margin::symmetric(12, 14)),
+                    .inner_margin(Margin::symmetric(10, 8)),
             )
             .show(ui, |ui| {
                 // vertical divider: one physical pixel on the panel's own right edge, so the file
                 // panes drawn next to it cannot cover it (the frame stroke sits half outside)
                 let px = 1.0 / ctx.pixels_per_point();
-                let edge = ui.max_rect().expand2(vec2(12.0, 14.0));
+                let edge = ui.max_rect().expand2(vec2(10.0, 8.0));
                 ui.painter().vline(edge.right() - px / 2.0, edge.y_range(), Stroke::new(px, BORDER()));
                 let cur = self.sides[self.active].panel().path.clone();
-                let labels = self.settings.sidebar_labels;
+                if sidebar_toggle(ui, labels).clicked() {
+                    self.settings.sidebar_labels = !labels;
+                    self.save_settings();
+                    ctx.request_repaint();
+                }
                 let looks: Vec<Look> = self.settings.places.iter().map(|pl| place_look(&mut self.icon_cache, ctx, pl)).collect();
                 let w = ui.available_width();
                 let mut op = None;
                 let mut side_actions = Vec::new();
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = if labels { 4.0 } else { 8.0 };
+                    ui.spacing_mut().item_spacing.y = if labels { 4.0 } else { 6.0 };
+                    if labels {
+                        sidebar_heading(ui, w, tr!("ИЗБРАННОЕ", "FAVORITES"));
+                    }
                     let n = self.settings.places.len();
                     let mut rects = Vec::with_capacity(n);
                     for (i, place) in self.settings.places.iter().enumerate() {
                         let dragging_me = self.side_drag == Some(i);
-                        let resp = side_btn(ui, looks[i], cur == place.path || dragging_me, labels.then_some(place.name.as_str()), w);
+                        let resp = side_btn(ui, looks[i], cur == place.path || dragging_me, &place.name, labels, w, None);
                         rects.push(resp.rect);
                         if resp.drag_started_by(egui::PointerButton::Primary) {
                             self.side_drag = Some(i);
@@ -2204,32 +2268,32 @@ impl MonkeyCommanderApp {
                         resp.context_menu(|ui| {
                             menu_style(ui, 240.0);
                             menu_title(ui, &place.name);
-                            if menu_item_icon(ui, Some(Glyph::Pencil), tr!("Изменить название и значок…", "Edit name and icon…"), "", true, false).clicked() {
+                            if menubar::context_item(ui, Glyph::Pencil, tr!("Изменить название и значок…", "Edit name and icon…"), "", true, false).clicked() {
                                 op = Some(PlaceOp::Edit(i));
                                 ui.close();
                             }
-                            if menu_item_icon(ui, Some(Glyph::ArrowUp), tr!("Переместить выше", "Move up"), "", i > 0, false).clicked() {
+                            if menubar::context_item(ui, Glyph::ArrowUp, tr!("Переместить выше", "Move up"), "", i > 0, false).clicked() {
                                 op = Some(PlaceOp::Up(i));
                                 ui.close();
                             }
-                            if menu_item_icon(ui, Some(Glyph::ArrowDown), tr!("Переместить ниже", "Move down"), "", i + 1 < n, false).clicked() {
+                            if menubar::context_item(ui, Glyph::ArrowDown, tr!("Переместить ниже", "Move down"), "", i + 1 < n, false).clicked() {
                                 op = Some(PlaceOp::Down(i));
                                 ui.close();
                             }
                             let local = !place.path.as_os_str().is_empty() && (!is_remote(&place.path) || is_device(&place.path));
                             if cfg!(windows) && local {
-                                menu_sep(ui);
-                                if menu_item_icon(ui, Some(Glyph::Windows), tr!("Показать меню Windows", "Show Windows menu"), "", true, false).clicked() {
+                                context_group(ui, "Windows");
+                                if menubar::context_item(ui, Glyph::Windows, tr!("Показать меню Windows", "Show Windows menu"), "", true, false).clicked() {
                                     side_actions.push(Action::WindowsMenuOf(place.path.clone()));
                                     ui.close();
                                 }
-                                if menu_item_icon(ui, Some(Glyph::Info), tr!("Свойства", "Properties"), "", true, false).clicked() {
+                                if menubar::context_item(ui, Glyph::Info, tr!("Свойства", "Properties"), "", true, false).clicked() {
                                     side_actions.push(Action::PropertiesOf(place.path.clone()));
                                     ui.close();
                                 }
                             }
                             menu_sep(ui);
-                            if menu_item_icon(ui, Some(Glyph::Trash), tr!("Убрать из избранного", "Remove from favorites"), "", true, true).clicked() {
+                            if menubar::context_item(ui, Glyph::Trash, tr!("Убрать из избранного", "Remove from favorites"), "", true, true).clicked() {
                                 op = Some(PlaceOp::Remove(i));
                                 ui.close();
                             }
@@ -2265,14 +2329,13 @@ impl MonkeyCommanderApp {
                     } else {
                         self.side_drag = None;
                     }
-                    let add = side_btn(ui, Look::glyph(Glyph::Plus), false, labels.then_some(tr!("Добавить в избранное", "Add to favorites")), w);
+                    let add = side_btn(ui, Look::glyph(Glyph::Plus), false, tr!("Добавить в избранное", "Add to favorites"), labels, w, None);
                     let add = if labels { add } else { add.on_hover_text(tr!("Добавить текущую папку в избранное", "Add current folder to favorites")) };
                     if add.clicked() {
                         op = Some(PlaceOp::Add);
                     }
                     if self.settings.show_drives {
-                        let (r, _) = ui.allocate_exact_size(vec2(w, 10.0), Sense::hover());
-                        ui.painter().line_segment([pos2(r.left() + 6.0, r.center().y), pos2(r.right() - 6.0, r.center().y)], Stroke::new(1.0, BORDER()));
+                        sidebar_heading(ui, w, if labels { tr!("ДИСКИ", "DRIVES") } else { "" });
                         let mut hovered = None;
                         for d in self.drives.clone() {
                             let info = self.drive(&d);
@@ -2284,25 +2347,22 @@ impl MonkeyCommanderApp {
                                 DriveKind::Device => Glyph::Phone,
                                 _ => Glyph::Drive,
                             };
-                            let resp = side_btn(ui, Look::glyph(glyph), cur == d, labels.then_some(title.as_str()), w);
+                            let detail = if labels {
+                                info.as_ref().and_then(|i| i.space)
+                                    .map(|(_, free)| trf!("Свободно {}", "{} free", format_size(free)))
+                            } else {
+                                (kind != DriveKind::Device).then(|| root_label(&d))
+                            };
+                            let resp = side_btn(ui, Look::glyph(glyph), cur == d, &title, labels, w, detail.as_deref());
                             // a thin usage line along the bottom of the button, as in Explorer's «This PC»
                             if let Some(frac) = info.as_ref().and_then(|i| i.used_fraction()) {
                                 let r = resp.rect;
                                 let line = if labels {
-                                    Rect::from_min_max(pos2(r.left() + 40.0, r.bottom() - 5.0), pos2(r.right() - 10.0, r.bottom() - 2.5))
+                                    Rect::from_min_max(pos2(r.left() + 40.0, r.bottom() - 23.), pos2(r.right() - 10.0, r.bottom() - 19.))
                                 } else {
-                                    Rect::from_min_max(pos2(r.left() + 9.0, r.bottom() - 4.5), pos2(r.right() - 9.0, r.bottom() - 2.0))
+                                    Rect::from_min_max(pos2(r.left() + 9.0, r.bottom() - 9.), pos2(r.right() - 9.0, r.bottom() - 6.))
                                 };
                                 icons::bar(ui.painter(), line, frac, usage_color(frac));
-                            }
-                            if !labels && kind != DriveKind::Device {
-                                ui.painter().text(
-                                    resp.rect.right_bottom() - vec2(5.0, 6.0),
-                                    Align2::RIGHT_BOTTOM,
-                                    root_label(&d).trim_end_matches(':'),
-                                    semibold(10.0),
-                                    if cur == d { BLUE() } else { TEXT_SOFT() },
-                                );
                             }
                             if resp.hovered() {
                                 hovered = Some(d.clone());
@@ -2316,7 +2376,7 @@ impl MonkeyCommanderApp {
                                 menu_style(ui, 250.0);
                                 menu_title(ui, &title);
                                 let mut item = |ui: &mut Ui, g: Glyph, text: &str, a: Action| {
-                                    if menu_item_icon(ui, Some(g), text, "", true, false).clicked() {
+                                    if menubar::context_item(ui, g, text, "", true, false).clicked() {
                                         picked = Some(a);
                                         ui.close();
                                     }
@@ -2325,7 +2385,7 @@ impl MonkeyCommanderApp {
                                 item(ui, Glyph::Plus, tr!("Открыть в новой вкладке", "Open in new tab"), Action::OpenInNewTab(d.clone()));
                                 item(ui, Glyph::Star, tr!("Добавить в избранное…", "Add to favorites…"), Action::AddFavoritePath(d.clone()));
                                 if cfg!(windows) {
-                                    menu_sep(ui);
+                                    context_group(ui, "Windows");
                                     if removable {
                                         item(ui, Glyph::Unpack, tr!("Извлечь", "Eject"), Action::Eject(d.clone()));
                                     }
@@ -2345,6 +2405,13 @@ impl MonkeyCommanderApp {
                             }
                             ctx.request_repaint_after(std::time::Duration::from_millis(250));
                         }
+                    }
+                    if let Some(action) = remote::connection_shortcuts(
+                        ui, &self.settings.connections, &cur, labels, w,
+                        self.sidebar_login.as_ref(),
+                        |profile| remote::connected_site(profile, &self.ultimate_sessions, &self.nas_sessions),
+                    ) {
+                        side_actions.push(action);
                     }
                 });
                 self.actions.extend(side_actions);
@@ -2367,12 +2434,11 @@ impl MonkeyCommanderApp {
             }
             let qv_side = self.quick_view.as_ref().map(|q| q.side);
             if self.settings.dual || qv_side.is_some() {
-                let mid = r.center().x.round();
-                ui.painter().line_segment([pos2(mid, r.top()), pos2(mid, r.bottom())], Stroke::new(1.0, BORDER()));
-                let rects = [
-                    Rect::from_min_max(r.min, pos2(mid - 0.5, r.max.y)),
-                    Rect::from_min_max(pos2(mid + 0.5, r.min.y), r.max),
-                ];
+                let before = self.settings.pane_split;
+                let rects = pane_divider(ui, r, &mut self.settings.pane_split, idle);
+                if before != self.settings.pane_split {
+                    self.save_settings();
+                }
                 for (i, pr) in rects.into_iter().enumerate() {
                     if Some(i) == qv_side {
                         let panel = self.sides[1 - i].panel();
@@ -2386,14 +2452,14 @@ impl MonkeyCommanderApp {
                     let active = self.active == i;
                     self.pane_rects[i] = Some(pr);
                     #[allow(deprecated)]
-                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions, &self.games)).inner;
+                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
                     outs.push((i, out));
                 }
             } else {
                 let i = self.active;
                 self.pane_rects[i] = Some(r);
                 #[allow(deprecated)]
-                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions, &self.games)).inner;
+                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
                 outs.push((i, out));
             }
             for (i, out) in &mut outs {
@@ -2584,8 +2650,9 @@ impl MonkeyCommanderApp {
                 }
                 outcome == columns::Outcome::Open
             }
-            Modal::Changelog => self.changelog_ui(ctx, esc || enter),
-            Modal::About => self.about_ui(ctx, esc || enter),
+            Modal::Changelog(browser) => browser.show(ctx, esc, enter),
+            Modal::CommandFinder(finder) => finder.show(self, ctx, esc),
+            Modal::About(page) => page.show(ctx, esc || enter, self.logo.as_ref()),
             Modal::Settings { group, filter, duplicate_folder_name } => {
                 enum Transfer { Import, Export }
                 let mut transfer = None;
@@ -3802,6 +3869,9 @@ impl eframe::App for MonkeyCommanderApp {
                 self.run(a, ctx);
             }
         }
+        self.poll_sidebar_login(ctx);
+        self.poll_ultimate_watches();
+        self.poll_nas_sessions(ctx);
         self.menu_bar(ui);
         self.fkey_bar(ui);
         self.sidebar(ui);
@@ -3892,7 +3962,65 @@ impl Cols {
     }
 }
 
-fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget], games: &games::Library) -> PaneOut {
+fn pane_divider(ui: &mut Ui, area: Rect, split: &mut f32, enabled: bool) -> [Rect; 2] {
+    split_panels(ui, area, split, enabled, [350., 350.], 0.5)
+}
+
+fn split_panels(ui: &mut Ui, area: Rect, split: &mut f32, enabled: bool, mins: [f32; 2], default: f32) -> [Rect; 2] {
+    let gap = area.width().clamp(0., 10.);
+    let available = (area.width() - gap).max(0.);
+    let minimum = mins[0].min(available * (mins[0] / (mins[0] + mins[1])));
+    let maximum = (available - mins[1]).max(minimum);
+    let mut left = (available * *split).clamp(minimum, maximum);
+    let handle = Rect::from_min_size(area.min + vec2(left, 0.), vec2(gap, area.height()));
+    let response = ui.interact(handle, ui.make_persistent_id("pane-divider"),
+        if enabled { Sense::click_and_drag() } else { Sense::hover() });
+    let primary = egui::PointerButton::Primary;
+    let hot = enabled && (response.hovered() || response.dragged_by(primary));
+    if hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if response.drag_started_by(primary) {
+        let offset = ui.input(|i| i.pointer.press_origin()).map_or(0., |p| p.x - handle.center().x);
+        ui.data_mut(|data| data.insert_temp(response.id, offset));
+    }
+    if enabled && response.double_clicked_by(primary) {
+        *split = default;
+        left = (available * default).clamp(minimum, maximum);
+    } else if enabled && maximum > minimum
+        && (response.dragged_by(primary) || response.drag_stopped_by(primary))
+        && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+    {
+        // Keep the grab offset and preview the drag without writing settings every frame.
+        let offset = ui.data(|data| data.get_temp::<f32>(response.id)).unwrap_or_default();
+        left = (pointer.x - offset - area.left() - gap * 0.5).clamp(minimum, maximum);
+        if response.drag_stopped_by(primary) {
+            *split = left / available;
+            ui.ctx().request_repaint();
+        }
+    }
+    let x = area.left() + left + gap * 0.5;
+    let y = area.center().y;
+    let p = ui.painter();
+    let line = Stroke::new(1., if hot { BLUE() } else { BORDER() });
+    p.vline(x, area.top()..=y - 14., line);
+    p.vline(x, (y + 14.)..=area.bottom(), line);
+    for offset in [-7., 0., 7.] {
+        p.circle_filled(pos2(x, y + offset), 1.7, if hot { BLUE() } else { MUTED() });
+    }
+    if enabled {
+        response.on_hover_text(if default == 0.5 { tr!("Перетащите для изменения ширины. Двойной щелчок — поровну.",
+            "Drag to resize panes. Double-click for equal widths.") } else {
+            tr!("Перетащите для изменения ширины. Двойной щелчок — сброс.", "Drag to resize panels. Double-click to reset.")
+        });
+    }
+    [
+        Rect::from_min_max(area.min, pos2(x - gap * 0.5, area.bottom())),
+        Rect::from_min_max(pos2(x + gap * 0.5, area.top()), area.max),
+    ]
+}
+
+fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) -> PaneOut {
     let mut out = PaneOut::default();
     let full = ui.max_rect();
     if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) {
@@ -3907,7 +4035,7 @@ fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &
     let panel = side.panel_mut();
     let site = remote::site_for(&panel.path);
     let ultimate = site.as_ref().and_then(|s| sessions.iter().find(|target| target.site == *s));
-    toolbar(ui, panel, idx, tool_r, ultimate, games, &mut out);
+    toolbar(ui, panel, idx, tool_r, ultimate, &mut out);
     table(ui, panel, active, idx, table_r, col_widths, layout, &mut out, file_icons, sessions);
     out.zone.area = full;
     footer(ui, panel, foot_r);
@@ -4011,11 +4139,11 @@ fn tab_strip(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, rect: Rect,
             menu_style(ui, 260.0);
             menu_title(ui, &side.tabs[i].title());
             let other = if idx == 0 { tr!("Открыть в правой панели", "Open in right pane") } else { tr!("Открыть в левой панели", "Open in left pane") };
-            if menu_item_icon(ui, Some(Glyph::Columns), other, "", true, false).clicked() {
+            if menubar::context_item(ui, Glyph::Columns, other, "", true, false).clicked() {
                 out.actions.push(Action::OpenInOtherPane(idx, path.clone()));
                 ui.close();
             }
-            if menu_item_icon(ui, Some(Glyph::Plus), tr!("Дублировать вкладку", "Duplicate tab"), "", true, false).clicked() {
+            if menubar::context_item(ui, Glyph::Plus, tr!("Дублировать вкладку", "Duplicate tab"), "", true, false).clicked() {
                 select = Some(i);
                 duplicate = Some(i);
                 ui.close();
@@ -4027,13 +4155,13 @@ fn tab_strip(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, rect: Rect,
                 } else {
                     trf!("Отключиться от {}", "Disconnect from {}", site.host)
                 };
-                if menu_item_icon(ui, Some(Glyph::Unpack), &text, "", true, true).clicked() {
+                if menubar::context_item(ui, Glyph::Unpack, &text, "", true, true).clicked() {
                     out.actions.push(Action::DisconnectFrom(path.clone()));
                     ui.close();
                 }
             }
             menu_sep(ui);
-            if menu_item_icon(ui, Some(Glyph::Close), tr!("Закрыть вкладку", "Close tab"), "Ctrl+W", n > 1, false).clicked() {
+            if menubar::context_item(ui, Glyph::Close, tr!("Закрыть вкладку", "Close tab"), &hotkeys::menu_key(&Action::CloseTab, "Ctrl+W"), n > 1, false).clicked() {
                 close = Some(i);
                 ui.close();
             }
@@ -4124,7 +4252,7 @@ fn tool_btn(ui: &Ui, rect: Rect, id: Id, g: Glyph, enabled: bool) -> Response {
     resp
 }
 
-fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, games: &games::Library, out: &mut PaneOut) {
+fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, out: &mut PaneOut) {
     let cy = rect.center().y;
     let b = 34.0;
     let mut x = rect.left() + 10.0;
@@ -4147,7 +4275,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Opt
     let mut right = rect.right() - 10.0;
     if let Some(target) = ultimate {
         let button = Rect::from_min_size(pos2(right - 66.0, cy - b / 2.0), vec2(66.0, b));
-        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel, games.freeze_status(target)) {
+        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel) {
             out.actions.push(action);
         }
         right = button.left() - 8.0;
@@ -4314,6 +4442,11 @@ fn menu_row_width(ui: &Ui, want: f32) -> f32 {
     if ui.is_sizing_pass() { want } else { ui.available_width().max(want) }
 }
 
+fn context_group(ui: &mut Ui, title: &str) {
+    menu_sep(ui);
+    menubar::group_heading(ui, title);
+}
+
 /// Thin separator with extra breathing room between menu groups.
 fn menu_sep(ui: &mut Ui) {
     ui.add_space(2.0);
@@ -4351,7 +4484,7 @@ fn menu_item_icon(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, 
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum MenuRowStyle { Normal, Checked, Danger, Ultimate }
+enum MenuRowStyle { Normal, Checked, Danger }
 
 fn menu_row(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enabled: bool, style: MenuRowStyle) -> Response {
     menu_row_sized(ui, icon, text, shortcut, enabled, style, MENU_ROW_H)
@@ -4359,12 +4492,11 @@ fn menu_row(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enable
 
 fn menu_row_sized(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, enabled: bool, style: MenuRowStyle, height: f32) -> Response {
     let danger = style == MenuRowStyle::Danger;
-    let ultimate = style == MenuRowStyle::Ultimate;
     let checked = style == MenuRowStyle::Checked;
     let font = regular(13.5);
     let key_font = regular(12.0);
-    let text_col = if !enabled { GRAY } else if ultimate { Color32::WHITE } else if danger { RED } else { TEXT() };
-    let key_col = if ultimate { text_col } else if enabled { MUTED() } else { DISABLED() };
+    let text_col = if !enabled { GRAY } else if danger { RED } else { TEXT() };
+    let key_col = if enabled { MUTED() } else { DISABLED() };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, text_col);
     let key_galley = ui.painter().layout_no_wrap(shortcut.to_owned(), key_font, key_col);
     let gap = if shortcut.is_empty() { 0.0 } else { 28.0 };
@@ -4376,9 +4508,7 @@ fn menu_row_sized(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, 
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let t = ui.ctx().animate_bool_with_time(resp.id, enabled && resp.hovered(), 0.08);
-        if ultimate {
-            p.rect_filled(rect, 0.0, ultimate::button_fill(resp.hovered() || resp.has_focus()));
-        } else if t > 0.0 {
+        if t > 0.0 {
             let base = if danger { DANGER_SOFT() } else { BLUE_SOFT() };
             let fill = if resp.is_pointer_button_down_on() {
                 if danger { DANGER_PRESSED() } else { PRESSED() }
@@ -4387,10 +4517,10 @@ fn menu_row_sized(ui: &mut Ui, icon: Option<Glyph>, text: &str, shortcut: &str, 
             };
             p.rect_filled(rect, rad(4.0), fill.gamma_multiply(t));
         }
-        let col = if enabled && resp.hovered() && !danger && !ultimate { BLUE() } else { text_col };
+        let col = if enabled && resp.hovered() && !danger { BLUE() } else { text_col };
         if let Some(g) = icon {
             let ic = Rect::from_center_size(pos2(rect.left() + MENU_ICON_X + 8.0, rect.center().y), vec2(16.0, 16.0));
-            let icol = if danger || ultimate || !enabled { text_col } else if resp.hovered() { BLUE() } else { TEXT_SOFT() };
+            let icol = if danger || !enabled { text_col } else if resp.hovered() { BLUE() } else { TEXT_SOFT() };
             icons::glyph(p, ic, g, icol);
         }
         let ty = rect.center().y - galley.size().y / 2.0;
@@ -4423,27 +4553,29 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
     {
         let mut item = |ui: &mut Ui, g: Glyph, text: &str, key: &str, enabled: bool, a: Action| {
             let key = hotkeys::menu_key(&a, key);
-            let r = menu_item_icon(ui, Some(g), text, &key, enabled, false);
+            let r = menubar::context_item(ui, g, text, &key, enabled, false);
             if r.clicked() {
                 out.actions.push(a);
                 ui.close();
             }
         };
+        menubar::group_heading(ui, tr!("Создание", "Create"));
         item(ui, Glyph::FolderPlus, tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
         item(ui, Glyph::Document, tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
-        let ultimate_action = ultimate::context_items(ui, panel, None, &[]);
         if cfg!(windows) {
             item(ui, Glyph::Plus, tr!("Создать", "New"), "›", folder_actions, Action::CreateWindows);
         }
         item(ui, Glyph::Clipboard, tr!("Вставить", "Paste"), "Ctrl+V", folder_actions, Action::ClipboardPaste);
-        menu_sep(ui);
+        let ultimate_action = ultimate::context_items(ui, panel, None, &[]);
+        context_group(ui, tr!("Размеры папок", "Folder sizes"));
         item(ui, Glyph::Drive, tr!("Размеры всех папок", "Sizes of all folders"), "", folder_actions, Action::CalculateAllSizes);
         item(ui, Glyph::Close, tr!("Отменить расчёт размеров", "Cancel size calculation"), "", !panel.folder_sizes.pending.is_empty(), Action::CancelSizes);
-        menu_sep(ui);
+        context_group(ui, tr!("Выделение", "Selection"));
         item(ui, Glyph::Check, tr!("Выделить всё", "Select all"), "Ctrl+A", true, Action::MarkAll);
         item(ui, Glyph::Minus, tr!("Снять выделение", "Clear selection"), "Esc", !panel.marked.is_empty(), Action::ClearMarks);
-        menu_sep(ui);
-        ui.menu_button(RichText::new(tr!("Сортировка", "Sort")).color(TEXT()), |ui| {
+        context_group(ui, tr!("Вид и поиск", "View & search"));
+        let row = menubar::context_item(ui, Glyph::Columns, tr!("Сортировка", "Sort"), "›", true, false);
+        egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
             menu_style(ui, 210.0);
             for (label, key) in [
                 (tr!("По имени", "By name"), SortKey::Name),
@@ -4458,7 +4590,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
                 let on = panel.sort == key;
                 let arrow = if on { if panel.asc { "  ↑" } else { "  ↓" } } else { "" };
                 let text = format!("{label}{arrow}");
-                if menu_item_icon(ui, on.then_some(Glyph::Check), &text, "", true, false).clicked() {
+                if menubar::context_item(ui, if on { Glyph::Check } else { Glyph::Columns }, &text, "", true, false).clicked() {
                     panel.set_sort(key);
                     ui.close();
                 }
@@ -4470,7 +4602,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
         }
         item(ui, Glyph::Refresh, tr!("Обновить", "Refresh"), "Ctrl+R", true, Action::Refresh);
         item(ui, Glyph::Eye, if panel.show_hidden { tr!("Не показывать скрытые", "Don’t show hidden") } else { tr!("Показывать скрытые", "Show hidden") }, "F11", true, Action::ToggleHidden);
-        menu_sep(ui);
+        context_group(ui, tr!("Навигация", "Navigation"));
         item(ui, Glyph::Star, tr!("Добавить эту папку в избранное…", "Add this folder to favorites…"), "", true, Action::AddCurrentFavorite);
         item(ui, Glyph::Folder, tr!("Открыть в Проводнике", "Open in Explorer"), "", !is_pc, Action::OpenInExplorer);
         item(ui, Glyph::Pencil, tr!("Ввести путь", "Enter path"), "Ctrl+L", true, Action::EditPath);
@@ -4478,7 +4610,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
             item(ui, Glyph::Terminal, tr!("SSH-терминал", "SSH terminal"), "Ctrl+Shift+P", true, Action::OpenTerminal);
         }
         if cfg!(windows) {
-            menu_sep(ui);
+            context_group(ui, "Windows");
             item(ui, Glyph::Windows, tr!("Показать меню Windows", "Show Windows menu"), "", folder_actions, Action::FolderWindowsMenu);
             item(ui, Glyph::Info, tr!("Свойства папки", "Folder properties"), "", folder_actions, Action::FolderProperties);
         }
@@ -4666,13 +4798,13 @@ fn column_sort(id: usize) -> SortKey {
 fn header_menu(resp: Response, idx: usize, widths: &mut [f32; config::COLUMN_COUNT - 1], out: &mut PaneOut) {
     resp.context_menu(|ui| {
         menu_style(ui, 280.0);
-        if menu_item_icon(ui, Some(Glyph::Columns), tr!("Настроить колонки…", "Configure columns…"), "", true, false).clicked() {
+        menubar::group_heading(ui, tr!("Колонки", "Columns"));
+        if menubar::context_item(ui, Glyph::Columns, tr!("Настроить колонки…", "Configure columns…"), "", true, false).clicked() {
             out.actions.push(Action::ConfigureColumns(idx));
             ui.close();
         }
-        ui.separator();
         let changed = *widths != config::DEFAULT_COL_WIDTHS;
-        if menu_item_icon(ui, None, tr!("Сбросить ширину колонок", "Reset column widths"), "", changed, false).clicked() {
+        if menubar::context_item(ui, Glyph::Refresh, tr!("Сбросить ширину колонок", "Reset column widths"), "", changed, false).clicked() {
             *widths = config::DEFAULT_COL_WIDTHS;
             out.cols_changed = true;
             ui.close();
@@ -4689,11 +4821,75 @@ fn sort_arrow(p: &egui::Painter, at: egui::Pos2, asc: bool) {
     p.add(egui::Shape::convex_polygon(vec![a, b, c], TEXT_SOFT(), Stroke::NONE));
 }
 
+fn inset_panel(ui: &mut Ui, width: f32, height: f32, body: impl FnOnce(&mut Ui)) {
+    inset_panel_with_fill(ui, width, height, BG(), body);
+}
+
+fn inset_panel_with_fill(ui: &mut Ui, width: f32, height: f32, fill: Color32, body: impl FnOnce(&mut Ui)) {
+    let size = vec2(width, height);
+    ui.allocate_ui_with_layout(size, Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        paint_inset_with_fill(ui, Rect::from_min_size(ui.max_rect().min, size), fill);
+        egui::Frame::new().inner_margin(6).show(ui, |ui| {
+            ui.set_min_size(size - vec2(12., 12.));
+            body(ui);
+        });
+    });
+}
+
+fn inset_header_color() -> Color32 {
+    mix(HEADER_BG(), Color32::BLACK, 0.06).gamma_multiply(0.75)
+}
+
+fn paint_inset(ui: &Ui, rect: Rect) {
+    paint_inset_with_fill(ui, rect, BG());
+}
+
+fn paint_inset_with_fill(ui: &Ui, rect: Rect, fill: Color32) {
+    // Cache a transparent tile so the grain stays still across scrolling and theme changes.
+    const SIZE: usize = 128;
+    let id = Id::unique("inset-grain");
+    let grain = ui.data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let mut seed = 0x4d43_u32;
+        let pixels = (0..SIZE * SIZE).map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let alpha = (seed >> 29) as u8;
+            if seed & (1 << 28) == 0 {
+                Color32::from_black_alpha(alpha)
+            } else {
+                Color32::from_white_alpha(alpha)
+            }
+        }).collect();
+        let texture = ui.ctx().load_texture("inset-grain", egui::ColorImage::new([SIZE; 2], pixels),
+            egui::TextureOptions::NEAREST_REPEAT);
+        ui.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    let p = ui.painter();
+    let radius = rad(11.0);
+    p.rect_filled(rect, radius, fill);
+    let uv = Rect::from_min_size(egui::Pos2::ZERO, rect.size() * (ui.ctx().pixels_per_point() / SIZE as f32));
+    p.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(grain.id(), uv));
+
+    // A light lower lip and a shadow strongest along the top give the rim depth.
+    let inside = egui::StrokeKind::Inside;
+    p.rect_stroke(rect.translate(vec2(0.0, 1.0)), radius, Stroke::new(1.0, Color32::from_white_alpha(24)), inside);
+    for (depth, alpha) in [(0.0, 48), (1.0, 20), (2.0, 9)] {
+        let edge = rect.shrink(depth).translate(vec2(0.0, depth * 0.5));
+        p.rect_stroke(edge, (radius - depth).max(0.0), Stroke::new(1.0, Color32::from_black_alpha(alpha)), inside);
+    }
+}
+
 fn table(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect: Rect, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, out: &mut PaneOut, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) {
     if panel.thumbnails {
         table_content(ui, panel, active, idx, rect, col_widths, layout, out, file_icons, sessions);
         return;
     }
+    // Keep the rows aligned when focus moves between panes.
+    if active {
+        paint_inset(ui, rect.expand2(vec2(5.0, 0.0)));
+    }
+    let rect = rect.shrink2(vec2(0.0, 5.0));
     let content_width = Cols::content_width(rect.width(), col_widths, layout);
     #[allow(deprecated)]
     ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -4719,7 +4915,8 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
     let p = ui.painter().clone();
     if !grid {
         resize_columns(ui, idx, head, col_widths, layout, out);
-        p.rect_filled(head, rad(8.0), HEADER_BG());
+        let header = if active { inset_header_color() } else { HEADER_BG() };
+        p.rect_filled(head, rad(8.0), header);
 
         let header_cols: Vec<_> = layout.order.into_iter().filter_map(|id| {
             let key = column_sort(id);
@@ -5073,18 +5270,17 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                                 (tr!("Отметить всё\tCtrl+A", "Mark all\tCtrl+A"), Glyph::Check, Action::MarkAll),
                             ];
                             if !e.is_dir && !e.is_parent && !e.is_drive {
-                                items.insert(2, (tr!("Рассчитать хеш SHA-256", "Calculate SHA-256 HASH"), Glyph::Code, Action::CalculateSha256(e.path.clone())));
+                                items.push((tr!("Рассчитать хеш SHA-256", "Calculate SHA-256 HASH"), Glyph::Code, Action::CalculateSha256(e.path.clone())));
                             }
                             // the listing already knows the type: no disk access while the menu is open
                             if cfg!(windows) && !panel.is_pc() {
-                                let index = items.iter().position(|(_, _, a)| *a == Action::NewFile).unwrap() + 1;
-                                items.insert(index, (tr!("Создать\t›", "New\t›"), Glyph::Plus, Action::CreateWindows));
+                                items.push((tr!("Создать\t›", "New\t›"), Glyph::Plus, Action::CreateWindows));
                             }
                             if !e.is_dir && extractable_archive(&e.path) {
-                                items.insert(10, (tr!("Распаковать…\tAlt+F6", "Extract…\tAlt+F6"), Glyph::Unpack, Action::Unzip));
+                                items.push((tr!("Распаковать…\tAlt+F6", "Extract…\tAlt+F6"), Glyph::Unpack, Action::Unzip));
                             }
                             if e.is_dir && !e.is_parent && !e.is_drive {
-                                items.insert(1, (tr!("Рассчитать размер папок\tAlt+Enter", "Calculate folder size\tAlt+Enter"), Glyph::Drive, Action::CalculateSizes));
+                                items.push((tr!("Рассчитать размер папок\tAlt+Enter", "Calculate folder size\tAlt+Enter"), Glyph::Drive, Action::CalculateSizes));
                             }
                             items.push((tr!("Размеры всех папок", "Sizes of all folders"), Glyph::Drive, Action::CalculateAllSizes));
                             if !panel.folder_sizes.pending.is_empty() {
@@ -5100,37 +5296,55 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                                 items.retain(|(_, _, action)| matches!(action, Action::Open | Action::AddFavorite)
                                     || (*action == Action::Properties && !e.is_parent));
                             }
-                            // a long menu in a small window scrolls instead of being cut off
+                            let group = |action: &Action| {
+                                if browsing_shares { return (0, tr!("Общие папки", "Shared folders")); }
+                                match action {
+                                    Action::Open | Action::View | Action::Edit | Action::EditBuiltin =>
+                                        (0, tr!("Открытие и правка", "Open & edit")),
+                                    Action::Rename | Action::MultiRename | Action::ClipboardCopy | Action::ClipboardCut |
+                                    Action::ClipboardPaste | Action::Copy | Action::Move =>
+                                        (1, tr!("Организация", "Organize")),
+                                    Action::Pack(_) | Action::ConvertImages | Action::Unzip =>
+                                        (2, tr!("Архивы и изображения", "Archives & images")),
+                                    Action::AddFavorite | Action::MkDir | Action::NewFile | Action::CreateWindows =>
+                                        (3, tr!("Создание и избранное", "Create & favorites")),
+                                    Action::Mark | Action::MarkAll => (4, tr!("Выделение", "Selection")),
+                                    Action::Delete | Action::DeletePermanent => (6, tr!("Удаление", "Remove")),
+                                    _ => (5, tr!("Сведения", "Details")),
+                                }
+                            };
+                            items.sort_by_key(|(_, _, action)| group(action).0);
+                            let mut previous = None;
                             menu_scroll(ui, |ui| for (label, g, a) in items {
-                                let after_open = a == Action::Open && !browsing_shares;
-                                if matches!(a, Action::Pack(_) | Action::Delete | Action::MkDir | Action::Mark | Action::WindowsMenu)
-                                    || (a == Action::Properties && !cfg!(windows)) {
-                                    menu_sep(ui);
+                                let (section, title) = group(&a);
+                                if previous != Some(section) {
+                                    if previous == Some(0) && !browsing_shares {
+                                        out.actions.extend(ultimate::context_items(ui, panel, Some(&e), sessions));
+                                    }
+                                    if previous.is_some() { menu_sep(ui); }
+                                    menubar::group_heading(ui, title);
+                                    previous = Some(section);
                                 }
                                 if matches!(a, Action::Pack(_)) {
-                                    let row = ui.menu_button(tr!("Создать архив", "Create archive"), |ui| {
+                                    let row = menubar::context_item(ui, g, tr!("Создать архив", "Create archive"), "›", true, false);
+                                    egui::containers::menu::SubMenu::new().show(ui, &row, |ui| {
                                         menu_style(ui, 170.0);
                                         ui.set_width(170.0);
                                         for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZip, ArchiveFormat::TarGz] {
-                                            if menu_item_icon(ui, Some(Glyph::Archive), format.label(), "", true, false).clicked() {
+                                            if menubar::context_item(ui, Glyph::Archive, format.label(), "", true, false).clicked() {
                                                 out.actions.push(Action::Pack(format));
                                                 ui.close_kind(egui::UiKind::Menu);
                                             }
                                         }
-                                    }).response;
-                                    let center = pos2(row.rect.left() + MENU_ICON_X + 8.0, row.rect.center().y);
-                                    icons::glyph(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), Glyph::Archive, ui.style().interact(&row).fg_stroke.color);
+                                    });
                                     continue;
                                 }
                                 let (name, key) = label.split_once('\t').unwrap_or((label, ""));
                                 let key = hotkeys::menu_key(&a, key);
-                                let r = menu_item_icon(ui, Some(g), name, &key, true, matches!(a, Action::Delete | Action::DeletePermanent));
+                                let r = menubar::context_item(ui, g, name, &key, true, matches!(a, Action::Delete | Action::DeletePermanent));
                                 if r.clicked() {
                                     out.actions.push(a);
                                     ui.close();
-                                }
-                                if after_open {
-                                    out.actions.extend(ultimate::context_items(ui, panel, Some(&e), sessions));
                                 }
                             });
                         });
@@ -5196,33 +5410,86 @@ fn footer(ui: &mut Ui, panel: &Panel, rect: Rect) {
 
 // ───────────────────────────── widgets ─────────────────────────────
 
-/// Sidebar entry: a square icon button, or a full-width row with a caption.
-fn side_btn(ui: &mut Ui, look: Look, active: bool, label: Option<&str>, width: f32) -> Response {
-    let size = match label {
-        Some(_) => vec2(width, 38.0),
-        None => vec2(44.0, 44.0),
-    };
-    let (r, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+fn sidebar_toggle(ui: &mut Ui, expanded: bool) -> Response {
+    let tip = if expanded { tr!("Свернуть боковое меню", "Collapse sidebar") }
+        else { tr!("Развернуть боковое меню", "Expand sidebar") };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     let p = ui.painter();
-    if active {
-        p.rect_filled(r, rad(10.0), BLUE_SOFT());
-    } else if resp.hovered() {
-        p.rect_filled(r, rad(10.0), HOVER());
+    let hot = response.hovered() || response.has_focus();
+    if hot {
+        p.rect_filled(rect, rad(6.), NAV_SEL());
     }
-    let color = if active { BLUE() } else { SLATE() };
-    match label {
-        Some(text) => {
-            let ir = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(22.0, 22.0));
-            draw_look(p, ir, look, color);
-            p.with_clip_rect(r.shrink(2.0)).text(
-                pos2(r.left() + 40.0, r.center().y),
-                Align2::LEFT_CENTER,
-                text,
-                if active { semibold(14.0) } else { regular(14.0) },
-                if active { BLUE() } else { TEXT() },
-            );
+    if expanded {
+        p.text(rect.left_center() + vec2(8., 0.), Align2::LEFT_CENTER,
+            tr!("Ярлыки", "Shortcuts"), semibold(14.), TEXT());
+    }
+    let center = if expanded { rect.right_center() - vec2(18., 0.) } else { rect.center() };
+    let dx = if expanded { -4. } else { 4. };
+    for x in [-3., 3.] {
+        let start = center + vec2(x - dx / 2., 0.);
+        p.add(egui::Shape::line(vec![start - vec2(0., 5.), start + vec2(dx, 0.), start + vec2(0., 5.)],
+            Stroke::new(1.8, if hot { BLUE() } else { TEXT_SOFT() })));
+    }
+    response.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn sidebar_heading(ui: &mut Ui, width: f32, label: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(width, if label.is_empty() { 8. } else { 24. }), Sense::hover());
+    let mut left = r.left() + 6.;
+    if !label.is_empty() {
+        left = ui.painter().text(pos2(left, r.center().y), Align2::LEFT_CENTER,
+            label, semibold(11.), TEXT_SOFT()).right() + 8.;
+    }
+    ui.painter().hline(left..=r.right() - 6., r.center().y, Stroke::new(1., BORDER()));
+}
+
+fn side_btn(ui: &mut Ui, look: Look, active: bool, name: &str, expanded: bool, width: f32, detail: Option<&str>) -> Response {
+    let height = if !expanded { 44. } else if detail.is_some() { 56. } else { 36. };
+    let (r, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, name));
+    let p = ui.painter();
+    let hot = resp.hovered() || resp.has_focus();
+    let color = match look.glyph {
+        Glyph::Folder | Glyph::Star | Glyph::Game | Glyph::Wake => if is_dark() { YELLOW } else { mix(ORANGE, TEXT(), 0.35) },
+        Glyph::Download | Glyph::Usb | Glyph::Cloud => if is_dark() { TEAL } else { mix(TEAL, TEXT(), 0.35) },
+        Glyph::Desktop | Glyph::Music => PURPLE,
+        Glyph::Plus => SLATE(),
+        _ => BLUE(),
+    };
+    let face = if expanded {
+        if active || hot {
+            p.rect_filled(r, rad(6.), if active { NAV_SEL() } else { HOVER() });
         }
-        None => draw_look(p, r.shrink(11.0), look, color),
+        r
+    } else {
+        keycap_face(p, r, if active { BLUE() } else { color }, hot, active || resp.is_pointer_button_down_on())
+    };
+    if active {
+        p.rect_filled(Rect::from_center_size(face.left_center() + vec2(2., 0.), vec2(3., 20.)), 2., BLUE());
+    }
+    if expanded {
+        draw_look(p, Rect::from_center_size(r.left_center() + vec2(20., 0.), vec2(22., 22.)), look, color);
+        let x = r.left() + 40.;
+        let y = if detail.is_some() { r.top() + 16. } else { r.center().y };
+        let font = if active { semibold(13.) } else { regular(13.) };
+        let shown = elide_with_suffix(p, name, &font, width - 46., "…");
+        p.text(pos2(x, y), Align2::LEFT_CENTER, &shown, font, if active { BLUE() } else { TEXT() });
+        if let Some(detail) = detail {
+            p.text(pos2(x, r.bottom() - 10.), Align2::LEFT_CENTER, detail, regular(11.), TEXT_SOFT());
+        } else if shown != name {
+            return resp.on_hover_text(name);
+        }
+    } else {
+        let offset = if let Some(root) = detail {
+            let letter = elide_with_suffix(p, root.trim_end_matches(':'), &semibold(11.), 14., "…");
+            p.text(face.right_center() - vec2(6., 2.), Align2::RIGHT_CENTER, letter,
+                semibold(11.), if active { BLUE() } else { TEXT_SOFT() });
+            vec2(-6., -2.)
+        } else {
+            vec2(0., 0.)
+        };
+        draw_look(p, Rect::from_center_size(face.center() + offset, vec2(24., 24.)), look, color);
     }
     resp
 }
@@ -5730,6 +5997,35 @@ fn btn(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) -> Response {
     sized_btn(ui, text, fill, fg, Stroke::NONE)
 }
 
+fn resize_dots(p: &egui::Painter, corner: egui::Pos2) {
+    for row in 0..3 {
+        for column in 0..(3 - row) {
+            let dot = corner - vec2(3.0 + column as f32 * 3.0, 3.0 + row as f32 * 3.0);
+            p.circle_filled(dot, 1.0, MUTED());
+        }
+    }
+}
+
+// Embedded windows already own the drag target. Only replace the corner artwork.
+trait DottedWindow {
+    fn show_with_grip<R>(self, ctx: &egui::Context, body: impl FnOnce(&mut Ui) -> R) -> Option<R>;
+}
+
+impl DottedWindow for egui::Window<'_> {
+    fn show_with_grip<R>(self, ctx: &egui::Context, body: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let window = self.show(ctx, body)?;
+        let inner = window.inner?;
+        let corner = window.response.rect.right_bottom() - vec2(5., 5.);
+        resize_dots(&ctx.layer_painter(window.response.layer_id), corner);
+        Some(inner)
+    }
+}
+
+fn resizable_viewport(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let panel = egui::CentralPanel::default().show(ui, body);
+    window_resize_grip(ui, panel.response.rect.right_bottom());
+}
+
 fn window_resize_grip(ui: &mut Ui, corner: egui::Pos2) {
     if ui.input(|i| {
         let viewport = i.viewport();
@@ -5738,12 +6034,7 @@ fn window_resize_grip(ui: &mut Ui, corner: egui::Pos2) {
         let grip = Rect::from_min_max(corner - vec2(12.0, 12.0), corner);
         let response = ui.interact(grip, ui.make_persistent_id("window-resize-grip"), Sense::drag())
             .on_hover_cursor(egui::CursorIcon::ResizeNwSe);
-        for row in 0..3 {
-            for column in 0..(3 - row) {
-                let dot = corner - vec2(3.0 + column as f32 * 3.0, 3.0 + row as f32 * 3.0);
-                ui.painter().circle_filled(dot, 1.0, MUTED());
-            }
-        }
+        resize_dots(ui.painter(), corner);
         if response.drag_started_by(egui::PointerButton::Primary) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
         }
@@ -5800,8 +6091,8 @@ fn browsable_path(entry: &monkey_commander_domain::Entry) -> Option<PathBuf> {
         } else { entry.path.clone() });
     }
     match entry.ext.as_str() {
-        "d64" if is_remote(&entry.path) => monkey_commander_domain::remote::d64_view(&entry.path),
-        "d64" => Some(entry.path.clone()),
+        "d64" | "d71" | "d81" if is_remote(&entry.path) => monkey_commander_domain::remote::d64_view(&entry.path),
+        "d64" | "d71" | "d81" => Some(entry.path.clone()),
 
         _ if extractable_archive(&entry.path) && entry.path.is_file() => Some(entry.path.clone()),
         _ => None,
@@ -5821,6 +6112,15 @@ fn enter_on_an_ftp_disk_uses_its_image_view_and_preserves_ftp_folders() {
     assert_eq!(crumbs.last().unwrap().1, view);
     assert_eq!(crumbs[1].1, PathBuf::from("ftp://anonymous@ultimate/usb0"));
     assert_eq!(browsable_path(&item(true)), Some(path));
+    for ext in ["D71", "D81"] {
+        let name = format!("demo.{ext}");
+        let path = PathBuf::from(format!("ftp://anonymous@ultimate/SD/{name}"));
+        let disk = Entry::item(name.clone(), &name, path.clone(), Meta::default());
+        let view = browsable_path(&disk).unwrap();
+        assert_eq!(Some(view.clone()), d64_view(&path));
+        assert!(!d64_import_target(&view, true));
+        assert_eq!(remote::site_for(&view.join("GAME.prg")), remote::site_for(&path));
+    }
 }
 
 /// The editable field shows the physical FTP URL. Keep the image view when it is accepted.
@@ -5875,7 +6175,8 @@ fn disk_set_uses_pane_order_and_requires_two_disk_files_on_one_ftp_site() {
 /// Otherwise the ordinary single-file copy would create a .d64 containing only the PRG bytes.
 fn d64_import_target(path: &Path, allow_missing: bool) -> bool {
     if monkey_commander_domain::remote::is_d64_view(path) {
-        return monkey_commander_domain::remote::d64_parts(path).is_some_and(|(_, member)| member.as_os_str().is_empty());
+        return monkey_commander_domain::remote::d64_parts(path).is_some_and(|(image, member)|
+            member.as_os_str().is_empty() && image.extension().is_some_and(|e| e.eq_ignore_ascii_case("d64")));
     }
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("d64")) || is_remote(path) { return false; }
     monkey_commander_infra::archive::is_d64_destination(path) || (allow_missing
@@ -6406,6 +6707,148 @@ mod clipboard_tests {
 mod appearance_tests {
     use super::*;
     use theme::{ColorPreset, ThemeMode};
+
+    #[test]
+    fn pane_divider_drags_clamps_and_resets() {
+        let ctx = egui::Context::default();
+        let mut split = 0.5;
+        let frame = |split: &mut f32, width, events| {
+            let mut panes = [Rect::NOTHING; 2];
+            let mut out = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1500., 600.))),
+                events, ..Default::default()
+            }, |ui| {
+                let area = Rect::from_min_size(pos2(70., 50.), vec2(width, 500.));
+                panes = pane_divider(ui, area, split, true);
+            });
+            out.textures_delta.clear();
+            (panes, out.platform_output.cursor_icon)
+        };
+        let moved = |x| egui::Event::PointerMoved(pos2(x, 300.));
+        let button = |x, pressed| egui::Event::PointerButton {
+            pos: pos2(x, 300.), button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+        };
+        let (panes, _) = frame(&mut split, 1010., vec![]);
+        assert_eq!(panes.map(|p| p.width()), [500., 500.]);
+        // Grab four points off center and keep that offset through release.
+        let (_, cursor) = frame(&mut split, 1010., vec![moved(579.)]);
+        assert_eq!(cursor, egui::CursorIcon::ResizeHorizontal);
+        frame(&mut split, 1010., vec![button(579., true)]);
+        let (panes, _) = frame(&mut split, 1010., vec![moved(679.)]);
+        assert_eq!(panes.map(|p| p.width()), [600., 400.]);
+        assert_eq!(split, 0.5);
+        let (panes, _) = frame(&mut split, 1010., vec![moved(1040.)]);
+        assert_eq!(panes[1].width(), 350.);
+        let (panes, _) = frame(&mut split, 1010., vec![moved(679.), button(679., false)]);
+        assert_eq!(panes[0].width(), 600.);
+        assert_eq!(split, 0.6);
+        let (small, _) = frame(&mut split, 610., vec![]);
+        assert_eq!(small.map(|p| p.width()), [300., 300.]);
+        assert_eq!(split, 0.6);
+        frame(&mut split, 1010., vec![moved(675.)]);
+        for _ in 0..2 {
+            frame(&mut split, 1010., vec![button(675., true)]);
+            frame(&mut split, 1010., vec![button(675., false)]);
+        }
+        assert_eq!(split, 0.5);
+    }
+
+    #[test]
+    fn sidebar_toggle_switches_between_keycaps_and_labeled_rows() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &Default::default());
+        let mut expanded = false;
+        let mut frame = |events| {
+            let mut toggle = Rect::NOTHING;
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 600.))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                egui::Panel::left("sidebar").exact_size(if expanded { 220. } else { 70. })
+                    .resizable(false).show(ui, |ui| {
+                        let response = sidebar_toggle(ui, expanded);
+                        toggle = response.rect;
+                        let width = ui.available_width();
+                        side_btn(ui, Look::glyph(Glyph::Drive), true, "System (C:)", expanded,
+                            width, expanded.then_some("92 GB free"));
+                        if response.clicked() {
+                            expanded = !expanded;
+                        }
+                    });
+            });
+            output.textures_delta.clear();
+            let labels = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                _ => None,
+            }).collect::<Vec<_>>();
+            (toggle, labels)
+        };
+        let (mut toggle, _) = frame(vec![]);
+        for show in [true, false] {
+            let pos = toggle.right_center() - vec2(18., 0.);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+                }]);
+            }
+            let (next, labels) = frame(vec![]);
+            assert_eq!(next.width() > 100., show);
+            assert_eq!(labels.iter().any(|s| s == "System (C:)"), show);
+            assert_eq!(labels.iter().any(|s| s == "92 GB free"), show);
+            toggle = next;
+        }
+    }
+
+    #[test]
+    fn keycap_legends_fit_the_minimum_window() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &Default::default());
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let width = (960. - 30. - 11. * 5.) / 12.;
+            for (i, (key, label, action)) in fkeys().into_iter().enumerate() {
+                let rect = Rect::from_min_size(pos2(13. + i as f32 * (width + 5.), 0.), vec2(width, 51.));
+                function_keycap(ui, rect, i, key, label, &action, None);
+            }
+        });
+        output.textures_delta.clear();
+        let texts: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t),
+            _ => None,
+        }).collect();
+        assert_eq!(texts.len(), 24);
+        for (i, (_, label, _)) in fkeys().into_iter().enumerate() {
+            let top = texts[2 * i];
+            let bottom = texts[2 * i + 1];
+            assert_eq!(top.galley.job.text, format!("F{}", i + 1));
+            assert_eq!(bottom.galley.job.text, label);
+            assert!(top.pos.y + top.galley.size().y <= bottom.pos.y);
+        }
+    }
+
+    #[test]
+    fn native_panel_grip_starts_a_corner_resize() {
+        let ctx = egui::Context::default();
+        let frame = |events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.))),
+                events,
+                ..Default::default()
+            }, |ui| resizable_viewport(ui, |_| {}));
+            output.textures_delta.clear();
+            output
+        };
+        let first = frame(vec![]);
+        assert_eq!(first.shapes.iter().filter(|s| matches!(&s.shape,
+            egui::Shape::Circle(c) if s.clip_rect.contains(c.center) && c.radius == 1.)).count(), 6);
+        let pos = pos2(635., 475.);
+        let press = frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE,
+        }]);
+        let drag = frame(vec![egui::Event::PointerMoved(pos - vec2(10., 10.))]);
+        assert!([press, drag].iter().any(|out| out.viewport_output[&egui::ViewportId::ROOT].commands.iter()
+            .any(|cmd| matches!(cmd, egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)))));
+    }
 
     #[test]
     fn selecting_a_theme_swatch_changes_mode_and_keeps_the_other_preset() {

@@ -8,6 +8,8 @@ use monkey_commander_infra::duplicates::{ARCHIVE_DIR, validate_archive_name};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const DEFAULT_SERVER_SPLIT: f32 = 0.34;
+
 mod storage;
 pub use monkey_commander_infra::ultimate::audio::Playback;
 
@@ -109,14 +111,19 @@ pub struct LiveCapture {
 }
 
 pub mod palette;
+pub mod monitors;
 use palette::ColourPalette;
+use monkey_commander_infra::ultimate::recording::{Crt, Mask};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LivePicture {
     pub monitor_frame: bool,
+    pub vintage: monitors::Vintage,
     pub hide_border: bool,
     pub sharp_bilinear: bool,
     pub crt: bool,
+    pub effects: Crt,
+    pub saved_monitor: Option<monitors::Look>,
     pub scanlines: i32,
     pub palette: ColourPalette,
     pub custom_palette: Option<monkey_commander_infra::ultimate::video::Palette>,
@@ -127,7 +134,7 @@ pub struct LivePicture {
 
 impl Default for LivePicture {
     fn default() -> Self {
-        Self { monitor_frame: true, hide_border: false, sharp_bilinear: false, crt: false, scanlines: 0, palette: ColourPalette::Default, custom_palette: None, brightness: 0, contrast: 100, saturation: 100 }
+        Self { monitor_frame: true, vintage: Default::default(), hide_border: false, sharp_bilinear: false, crt: false, effects: Crt::default(), saved_monitor: None, scanlines: 0, palette: ColourPalette::Default, custom_palette: None, brightness: 0, contrast: 100, saturation: 100 }
     }
 }
 
@@ -142,6 +149,9 @@ pub struct Settings {
     pub show_hidden: bool,
     pub associated_icons: bool,
     pub dual: bool,
+    /// Left pane's share of the available width, excluding the divider.
+    pub pane_split: f32,
+    pub server_split: f32,
     pub regex: bool,
     pub case_sensitive: bool,
     pub show_drives: bool,
@@ -322,6 +332,8 @@ impl Default for Settings {
             show_hidden: false,
             associated_icons: false,
             dual: true,
+            pane_split: 0.5,
+            server_split: DEFAULT_SERVER_SPLIT,
             regex: false,
             case_sensitive: false,
             show_drives: true,
@@ -425,6 +437,16 @@ impl Settings {
                 ["show_hidden", v] => s.show_hidden = flag(v),
                 ["associated_icons", v] => s.associated_icons = flag(v),
                 ["dual", v] => s.dual = flag(v),
+                ["pane_split", v] => {
+                    if let Ok(ratio) = v.parse::<f32>() && ratio > 0.0 && ratio < 1.0 {
+                        s.pane_split = ratio;
+                    }
+                }
+                ["server_split", v] => {
+                    if let Ok(ratio) = v.parse::<f32>() && ratio > 0.0 && ratio < 1.0 {
+                        s.server_split = ratio;
+                    }
+                }
                 ["regex", v] => s.regex = flag(v),
                 ["case_sensitive", v] => s.case_sensitive = flag(v),
                 ["show_drives", v] => s.show_drives = flag(v),
@@ -463,12 +485,38 @@ impl Settings {
                 }
                 ["live_lossless_audio", v] => s.live_capture.lossless_audio = flag(v),
                 ["live_hide_border", v] => s.live_picture.hide_border = flag(v),
-                ["live_monitor_frame", "1" | "cyberpunk"] => s.live_picture.monitor_frame = true,
+                ["live_monitor_frame", "1" | "cyberpunk" | "vintage"] => s.live_picture.monitor_frame = true,
                 ["live_palette", key, hex] => {
                     s.live_picture.custom_palette = palette::decode(hex);
                     s.live_picture.palette = ColourPalette::ALL.into_iter()
                         .find(|p| p.key() == *key && (*p != ColourPalette::Custom || s.live_picture.custom_palette.is_some()))
                         .unwrap_or_default();
+                }
+                ["live_vintage", value] => {
+                    s.live_picture.vintage = serde_json::from_str(value).unwrap_or_default();
+                }
+                ["live_signal", value] => {
+                    s.live_picture.effects.signal = serde_json::from_str::<monkey_commander_infra::ultimate::recording::Signal>(value)
+                        .ok().filter(|s| s.valid()).unwrap_or_default();
+                }
+                ["live_custom_monitor", value] => {
+                    s.live_picture.saved_monitor = serde_json::from_str::<monitors::Look>(value)
+                        .ok().filter(|m| m.valid());
+                }
+                ["live_crt", curve, glow, shade, mask, pattern, beam, extra @ ..] => {
+                    let percent = |v: &str, default| v.parse::<i32>().unwrap_or(default).clamp(0, 100);
+                    s.live_picture.effects = Crt {
+                        curvature: percent(curve, 0), bloom: percent(glow, 0),
+                        vignette: percent(shade, 0), mask: percent(mask, 8),
+                        pattern: match *pattern {
+                            "1" => Mask::Shadow,
+                            "2" => Mask::Slot,
+                            _ => Mask::Grille,
+                        },
+                        size: extra.first().and_then(|v| v.parse::<i32>().ok()).unwrap_or(1).clamp(1, 4),
+                        beam: percent(beam, 0),
+                        signal: s.live_picture.effects.signal,
+                    };
                 }
                 ["live_picture", sharp, crt, brightness, contrast, saturation, extra @ ..] => {
                     s.live_picture = LivePicture {
@@ -599,9 +647,18 @@ impl Settings {
         let [first, second] = self.live_joysticks;
         out.push_str(&format!("live_joysticks\t{}\t{}\n", first.name(), second.name()));
         let picture = self.live_picture;
+        let fx = picture.effects;
+        out.push_str(&format!("live_signal\t{}\n", serde_json::to_string(&fx.signal).unwrap()));
+        out.push_str(&format!("live_custom_monitor\t{}\n", serde_json::to_string(&picture.saved_monitor).unwrap()));
+        // Keep the six-field form at 1× so older profile backups round-trip.
+        out.push_str(&format!("live_crt\t{}\t{}\t{}\t{}\t{}\t{}",
+            fx.curvature, fx.bloom, fx.vignette, fx.mask, fx.pattern as u8, fx.beam));
+        if fx.size != 1 { out.push_str(&format!("\t{}", fx.size)); }
+        out.push('\n');
         let hex: String = picture.custom_palette.iter().flatten().flatten().map(|b| format!("{b:02x}")).collect();
         out.push_str(&format!("live_palette\t{}\t{}\n", picture.palette.key(), if hex.is_empty() { "-" } else { &hex }));
-        let frame = if picture.monitor_frame { "cyberpunk" } else { "0" };
+        out.push_str(&format!("live_vintage\t{}\n", serde_json::to_string(&picture.vintage).unwrap()));
+        let frame = if !picture.monitor_frame { "0" } else if picture.vintage.cabinet.is_some() { "vintage" } else { "cyberpunk" };
         out.push_str(&format!("live_monitor_frame\t{frame}\n"));
         out.push_str(&format!("live_hide_border\t{}\n", b(picture.hide_border)));
         out.push_str(&format!("live_picture\t{}\t{}\t{}\t{}\t{}\t{}\n", b(picture.sharp_bilinear),
@@ -612,8 +669,8 @@ impl Settings {
     pub(crate) fn live_profile(&self) -> monkey_commander_infra::ultimate::configuration::Local {
         let mut map: monkey_commander_infra::ultimate::configuration::Local = self.live_preferences_text().lines()
             .filter_map(|line| line.split_once('\t'))
-            .filter(|(key, _)| matches!(*key, "live_audio" | "live_picture" | "live_palette"
-                | "live_monitor_frame" | "live_hide_border" | "live_recording" | "live_joysticks"))
+            .filter(|(key, _)| matches!(*key, "live_audio" | "live_signal" | "live_custom_monitor" | "live_crt" | "live_picture" | "live_palette"
+                | "live_vintage" | "live_monitor_frame" | "live_hide_border" | "live_recording" | "live_joysticks"))
             .map(|(k,v)| (k.to_owned(),v.to_owned())).collect();
         map.insert("live_lossless_audio".into(),(self.live_capture.lossless_audio as u8).to_string());
         map
@@ -621,6 +678,12 @@ impl Settings {
 
     pub(crate) fn apply_live_profile(&mut self, values: &monkey_commander_infra::ultimate::configuration::Local) -> Result<(),String> {
         let mut full = self.live_profile();
+        if values.contains_key("live_monitor_frame") && !values.contains_key("live_vintage") {
+            full.insert("live_vintage".into(), serde_json::to_string(&monitors::Vintage::default()).unwrap());
+        }
+        if values.contains_key("live_crt") && !values.contains_key("live_signal") {
+            full.insert("live_signal".into(), serde_json::to_string(&monkey_commander_infra::ultimate::recording::Signal::default()).unwrap());
+        }
         for (key,value) in values {
             if !full.contains_key(key) || value.contains(['\r','\n']) {
                 return Err("Unsupported Live View preference.".into());
@@ -651,6 +714,8 @@ impl Settings {
             b(self.sidebar_labels),
             esc(&self.editor)
         );
+        out.push_str(&format!("pane_split\t{}\n", self.pane_split));
+        out.push_str(&format!("server_split\t{}\n", self.server_split));
         out.push_str(&format!("duplicate_folder_name\t{}\n", self.duplicate_folder_name));
         for (key, w) in ["col_widths_left", "col_widths_right"].iter().zip(self.col_widths) {
             out.push_str(&format!("{key}\t{}\n", w.map(|v| format!("{v:.0}")).join("\t")));
@@ -753,6 +818,18 @@ language	{}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pane_split_round_trips_and_defaults_to_equal_widths() {
+        let settings = Settings { server_split: 0.39, pane_split: 0.617, ..Settings::default() };
+        assert_eq!(Settings::from_text(&settings.to_text()).server_split, 0.39);
+        assert_eq!(Settings::from_text("server_split\tNaN\n").server_split, DEFAULT_SERVER_SPLIT);
+        assert_eq!(Settings::from_text(&settings.to_text()).pane_split, settings.pane_split);
+        assert_eq!(Settings::from_text("dual\t1\n").pane_split, 0.5);
+        for value in ["0", "1", "-1", "NaN", "inf", "bad"] {
+            assert_eq!(Settings::from_text(&format!("pane_split\t{value}\n")).pane_split, 0.5);
+        }
+    }
 
     #[test]
     fn duplicate_folder_setting_round_trips_and_defaults_for_old_or_invalid_settings() {
@@ -916,6 +993,12 @@ mod tests {
 
     #[test]
     fn legacy_crt_and_independent_scanlines() {
+        let mut settings = Settings::default();
+        let mut profile = settings.live_profile();
+        profile.insert("live_crt".into(), "10\t20\t30\t40\t1\t50".into());
+        settings.apply_live_profile(&profile).unwrap();
+        assert_eq!(settings.live_picture.effects.pattern, Mask::Shadow);
+        assert_eq!(settings.live_picture.effects.size, 1);
         let old = Settings::from_text("live_picture\t0\t1\t0\t100\t100").live_picture;
         assert_eq!(old.scanlines, 23);
         let only = Settings::from_text("live_picture\t0\t0\t0\t100\t100\t150").live_picture;
@@ -935,7 +1018,7 @@ mod tests {
         };
         s.live_audio = Playback { volume: 42, balance: -50, mono: true, swap: false, muted: true };
         s.live_capture.folder = Some(PathBuf::from(r"C:\Screenshots"));
-        s.live_picture = LivePicture { monitor_frame: true, hide_border: true, sharp_bilinear: true, crt: true, scanlines: 37, palette: ColourPalette::Custom, custom_palette: Some([[1, 2, 255]; 16]), brightness: -20, contrast: 145, saturation: 0 };
+        s.live_picture = LivePicture { monitor_frame: true, vintage: Default::default(), hide_border: true, sharp_bilinear: true, crt: true, effects: Crt { curvature: 31, bloom: 42, vignette: 50, mask: 22, pattern: Mask::Slot, size: 3, beam: 65, signal: Default::default() }, saved_monitor: None, scanlines: 37, palette: ColourPalette::Custom, custom_palette: Some([[1, 2, 255]; 16]), brightness: -20, contrast: 145, saturation: 0 };
         assert!(!Settings::from_text("live_monitor_frame\t0\n").live_picture.monitor_frame);
         assert!(Settings::from_text("live_monitor_frame\t1\n").live_picture.monitor_frame);
         s.multi_instance = true;

@@ -39,6 +39,27 @@ impl DiskFormat {
         }
     }
 
+    pub fn extract_file(self, bytes: &[u8], slot: usize) -> Result<Vec<u8>, String> {
+        super::extract_slot(self, bytes, slot)
+    }
+
+    pub(super) fn index(self, tracks: u8, t: u8, s: u8) -> Result<usize, String> {
+        match self {
+            Self::D64 => return sector_index(tracks, t, s),
+            Self::D71 if (1..=70).contains(&t) => {
+                let side = (t - 1) / 35;
+                if let Ok(i) = sector_index(35, (t - 1) % 35 + 1, s) {
+                    return Ok(i + usize::from(side) * 683);
+                }
+            }
+            Self::D81 if (1..=80).contains(&t) && s < 40 => {
+                return Ok(usize::from(t - 1) * 40 + usize::from(s));
+            }
+            _ => {}
+        }
+        Err(format!("Invalid {self} track {t}, sector {s}."))
+    }
+
     pub fn directory(self, bytes: &[u8]) -> Result<Directory, String> {
         let (sectors, tracks, dir_track, first, label) = match self {
             Self::D64 => return parse_directory(bytes),
@@ -52,20 +73,7 @@ impl DiskFormat {
             ));
         }
         let (data, errors) = bytes.split_at(sectors * SECTOR_BYTES);
-        let index_of = |t: u8, s: u8| {
-            if (1..=tracks).contains(&t) {
-                if self == Self::D81 && s < 40 {
-                    return Ok(usize::from(t - 1) * 40 + usize::from(s));
-                }
-                if self == Self::D71 {
-                    let side = (t - 1) / 35;
-                    if let Ok(i) = sector_index(35, (t - 1) % 35 + 1, s) {
-                        return Ok(i + usize::from(side) * 683);
-                    }
-                }
-            }
-            Err(format!("Invalid {self} track {t}, sector {s}."))
-        };
+        let index_of = |t, s| self.index(tracks, t, s);
         let header_index = index_of(dir_track, 0)?;
         let sector = |i: usize| &data[i * 256..(i + 1) * 256];
         let read_error = |i: usize| matches!(errors.get(i), Some(2..=5 | 9 | 11 | 15));

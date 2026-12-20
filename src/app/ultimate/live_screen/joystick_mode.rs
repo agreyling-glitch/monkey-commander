@@ -94,6 +94,30 @@ impl ModeStatus {
         RichText::new(ports).font(semibold(12.)).color(color)
     }
 
+    pub(super) fn quick_swap(&self, ui: &mut Ui, ready: bool, chosen: &mut Option<PaneCommand>) {
+        let target = self.target();
+        let swapped = self.mode() == Some("Swapped");
+        let color = if swapped { Self::warning() } else { TEXT() };
+        let tip = if swapped {
+            tr!("Вернуть порты джойстиков Ultimate", "Restore joystick ports · Ultimate ports swapped")
+        } else {
+            tr!("Поменять порты джойстиков Ultimate", "Swap joystick ports · Ultimate ports normal")
+        };
+        let disabled = match &self.current {
+            None => tr!("Проверка портов…", "Checking joystick ports…"),
+            Some(Err(e)) => e.as_str(),
+            _ if target.is_none() => tr!("Переключение недоступно", "Swap unavailable in this joystick mode"),
+            _ => tr!("Ultimate занят", "Ultimate busy"),
+        };
+        ui.add_enabled_ui(ready && target.is_some(), |ui| {
+            if icon_btn(ui, Glyph::Joystick, color, tip).on_disabled_hover_text(disabled).clicked()
+                && let Some(mode) = target
+            {
+                *chosen = Some(PaneCommand::Joystick(mode));
+            }
+        });
+    }
+
     pub(super) fn controls(&self, ui: &mut Ui, ready: bool, chosen: &mut Option<PaneCommand>) {
         let mode = self.mode();
         let warning = Self::warning();

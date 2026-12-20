@@ -644,7 +644,7 @@ impl Editor {
 
 impl Configuration {
     pub(super) fn busy(&self) -> bool {
-        self.pending.is_some() || self.reu.as_ref().is_some_and(|e| e.transfer.is_some())
+        self.pending.is_some() || self.updates.copying() || self.reu.as_ref().is_some_and(|e| e.transfer.is_some())
     }
 
     pub(super) fn poll_transfer(&mut self, ctx: &egui::Context) {

@@ -46,6 +46,7 @@ fn toggle(
 fn controls(ui: &mut Ui, settings: &Performance) -> Option<PerformanceChange> {
     let mut change = None;
     let current = settings.control.current.as_str();
+    menubar::group_heading(ui, tr!("Скорость ЦП", "CPU speed"));
     ui.label(
         RichText::new(summary(settings))
             .font(semibold(15.))
@@ -83,8 +84,7 @@ fn controls(ui: &mut Ui, settings: &Performance) -> Option<PerformanceChange> {
             }
         });
     }
-    ui.separator();
-    ui.strong(tr!("Управление турбо", "Turbo control"));
+    context_group(ui, tr!("Управление турбо", "Turbo control"));
     for row in settings.control.values.chunks(2) {
         ui.horizontal(|ui| {
             for mode in row {
@@ -98,7 +98,7 @@ fn controls(ui: &mut Ui, settings: &Performance) -> Option<PerformanceChange> {
         "В режимах регистров программа может менять скорость.",
         "Register modes let software control turbo."
     ));
-    ui.separator();
+    context_group(ui, tr!("Совместимость", "Compatibility"));
     if let Some(on) = toggle(
         ui,
         tr!("Тайминги Badline", "Badline timing"),

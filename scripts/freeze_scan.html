@@ -1,0 +1,72 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Monkey Freeze | PRG compatibility</title>
+<style>
+body{background:#10171a;color:#edf3ef;font:16px/1.5 system-ui;margin:4% auto;padding:0 4%;max-width:1260px}
+h1{font-size:clamp(26px,4vw,45px);margin:6px 0}b,a,.good{color:#75e1c4}p{max-width:90ch;color:#bccfcb}small,.warn{color:#ffbf81}
+section,header,footer{display:flex;gap:10px;flex-wrap:wrap;margin:20px 0}article{flex:1 1 210px;background:#202b2e;border-radius:10px;padding:16px}
+input,select,button{background:#202b2e;color:white;border:1px solid #476064;border-radius:7px;padding:9px;font:inherit}
+input{flex:1;min-width:160px}button{cursor:pointer}button:disabled{opacity:.4}table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
+th,td{padding:10px;border-bottom:1px solid #344346}th{color:#96bfba}td:last-child{min-width:200px;max-width:320px;color:#afc4c3}
+div{overflow:auto}footer{align-items:center}span{margin-right:auto}
+</style>
+<small>MONKEY FREEZE &nbsp; / &nbsp; LEVEL 1</small>
+<h1>PRG compatibility</h1>
+<p>Launch checks cover the file format. Hardware results come from recorded play tests for the exact PRG. Identical copies share evidence across releases. Each row counts one file.</p>
+<section></section>
+<a href="monkey-freeze-level1.csv">All PRGs</a> &nbsp; · &nbsp;
+<a href="monkey-freeze-snapshots.csv">Snapshot checks</a>
+<header><input placeholder="Game or SHA-256" aria-label="Search" type=search>
+<select aria-label="Release"><option value="">All releases</option></select>
+<select aria-label="Format"><option value="">Both formats</option></select>
+<select aria-label="Launch"><option value="">All launch checks</option></select>
+<select aria-label="Hardware"><option value="">All hardware results</option></select></header>
+<footer><span></span><button>Previous</button><button>Next</button></footer>
+<div><table><thead><tr><th>File</th><th>Set</th><th>Format</th><th>Launch check</th><th>Hardware</th><th>Saves + recovery</th><th>Details</th></tr></thead><tbody></tbody></table></div>
+<script>
+const data=/*DATA*/;
+const q=document.querySelector('input'),filters=[...document.querySelectorAll('select')];
+const keys=['release','format','launch','hardware'];
+const [prev,next]=document.querySelectorAll('button'),body=document.querySelector('tbody');
+const count=test=>data.filter(test).length.toLocaleString();
+for(const [title,value] of [
+  ['Launch compatible',count(g=>g.launch==='Launch compatible')],
+  ['Alternative loader',count(g=>g.launch==='Alternative loader required')],
+  ['Launch check failed',count(g=>g.launch==='Launch check failed')],
+  ['Distinct PRGs with saves',new Set(data.filter(g=>g.saves+g.recovery).map(g=>g.sha256)).size]
+]){
+  const card=document.createElement('article');
+  const number=document.createElement('b');
+  number.textContent=value;
+  card.append(number,document.createElement('br'),title);
+  document.querySelector('section').append(card);
+}
+filters.forEach((f,i)=>{
+  for(const value of [...new Set(data.map(g=>g[keys[i]]))].sort())f.add(new Option(value,value));
+});
+function rank(g){
+  if(g.hardware==='Retest needed'||g.launch==='Launch check failed')return 0;
+  return g.saves+g.recovery?1:2;
+}
+data.sort((a,b)=>rank(a)-rank(b)||a.file.localeCompare(b.file));
+let start=0;
+function draw(){
+  const needle=q.value.trim().toLowerCase();
+  const hits=data.filter(g=>(g.file.toLowerCase().includes(needle)||g.sha256.includes(needle))&&
+    filters.every((f,i)=>!f.value||f.value===g[keys[i]]));
+  body.replaceChildren();
+  for(const g of hits.slice(start,start+50)){
+    const tr=body.insertRow();
+    tr.title=g.path;
+    for(const x of [g.file,g.release,g.format,g.launch,g.hardware,g.saves+' + '+g.recovery,g.observation||g.detail]){
+      const cell=tr.insertCell();
+      cell.textContent=x;
+      if(x==='Verified compatible')cell.className='good';
+      if(x==='Retest needed'||x==='Launch check failed')cell.className='warn';
+    }
+  }
+  document.querySelector('span').textContent=hits.length?(start+1)+'–'+Math.min(start+50,hits.length)+' of '+hits.length+' files':'No matches';
+  prev.disabled=!start;next.disabled=start+50>=hits.length;
+}
+for(const el of [q,...filters])el.oninput=()=>{start=0;draw()};
+prev.onclick=()=>{start-=50;draw()};next.onclick=()=>{start+=50;draw()};draw();
+</script></html>

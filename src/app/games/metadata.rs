@@ -218,13 +218,11 @@ impl Metadata {
         if self.matched.is_empty() {
             return;
         }
+        let genre = if self.genre.is_empty() { "All genres" } else { &self.genre };
+        let label = elide_with_suffix(ui.painter(), genre, &regular(14.), 80., "…");
         egui::ComboBox::from_id_salt("genre")
             .width(115.)
-            .selected_text(if self.genre.is_empty() {
-                "All genres"
-            } else {
-                self.genre.as_str()
-            })
+            .selected_text(label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.genre, String::new(), "All genres");
                 let genres: std::collections::BTreeSet<_> = self
@@ -267,9 +265,9 @@ impl Metadata {
             .join(format!("{kind}-{:x}.png", Sha256::digest(stem.as_bytes())));
         Some((path, stem.clone(), shot))
     }
-    pub fn toolbar(
+    pub fn poll(
         &mut self,
-        ui: &mut Ui,
+        ctx: &egui::Context,
         db: &mut Collection,
         index: &Index,
     ) -> bool {
@@ -297,15 +295,17 @@ impl Metadata {
                 self.message = "Catalogue worker stopped".into();
             }
         }
-        let busy = self.worker.is_some();
-        if busy || self.reading.is_some() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(200));
-        }
-        if ui.button(if busy { "Artwork · loading…" } else { "Artwork & data" }).clicked() {
-            self.sources.open(&self.dir);
+        if self.worker.is_some() || self.reading.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
         retry
+    }
+
+    pub fn artwork_button(&mut self, ui: &mut Ui) {
+        if ui.button(if self.worker.is_some() { "Artwork · loading…" } else { "Artwork & data…" }).clicked() {
+            self.sources.open(&self.dir);
+            ui.close();
+        }
     }
 }
 // Keep the original provider PNG alongside the shelf thumbnail so zooming
@@ -444,15 +444,15 @@ impl Library {
             if ui.button("Enlarge · F3").clicked() {
                 self.viewer.open(id, self.metadata.viewing(id));
             }
-            if !self.db.games[self.selected].music() && ui.button("Match sources…").clicked() {
+            if self.db.inspector && !self.db.games[self.selected].music() && ui.button("Match sources…").clicked() {
                 self.metadata.sources.select(id, &t.name);
             }
         };
-        if self.db.inspector {
-            actions(ui)
-        } else {
-            ui.horizontal_wrapped(actions);
-        }
+        actions(ui);
+    }
+    pub(super) fn match_sources(&mut self) {
+        let title = self.index.title(self.selected);
+        self.metadata.sources.select(&title.key, &title.name);
     }
     pub(super) fn inspector_credits(&mut self, ui: &mut Ui) {
         let t = self.index.title(self.selected);
@@ -716,6 +716,49 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn toolbar_fits_one_row_with_genres_and_optional_device() {
+        let device = UltimateTarget {
+            live: Default::default(),
+            wake: None,
+            site: url::Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),
+            name: "Living room Ultimate".into(),
+            http_port: 80,
+            client: Arc::new(monkey_commander_infra::ultimate::UltimateClient::new("127.0.0.1", 80, "").unwrap()),
+        };
+        for targets in [&[][..], std::slice::from_ref(&device)] {
+            for width in [720., 800., 840., 1000., 1200.] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx, &Default::default());
+                let mut lib = Library::default();
+                lib.metadata.matched.insert("example".into(), Correction::default());
+                lib.query = "Example".into();
+                lib.sort = 2;
+                let mut output = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 540.))),
+                    ..Default::default()
+                }, |ui| { lib.show(ui, targets, Path::new("")); });
+                output.textures_delta.clear();
+                let text = |label: &str| output.shapes.iter().find_map(|s| {
+                    let egui::Shape::Text(t) = &s.shape else { return None };
+                    (t.galley.job.text == label).then(|| Rect::from_min_size(t.pos, t.galley.size()))
+                }).unwrap_or_else(|| panic!("Missing {label} at {width}"));
+                let rect = |id| ctx.read_response(id).unwrap().rect;
+                let controls = [
+                    rect(Id::unique(("library-view", true))),
+                    rect(Id::unique("game-search")),
+                    text("All genres"),
+                    text("Most played"),
+                    rect(Id::unique(("library-menu", "Add games"))),
+                    rect(Id::unique(("library-menu", "Manage"))),
+                ];
+                assert!(controls[1].width() >= 90., "{width}: {controls:?}");
+                assert!(controls.windows(2).all(|pair| pair[0].right() <= pair[1].left()
+                    && (pair[0].center().y - pair[1].center().y).abs() < 5.), "{width}: {controls:?}");
+            }
+        }
+    }
+
     #[test]
     fn restore_returns_to_same_match_across_versions_and_rescans() {
         let mut lib = Library::default();
