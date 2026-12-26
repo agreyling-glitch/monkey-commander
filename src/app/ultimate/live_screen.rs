@@ -34,6 +34,7 @@ fn latency_label(profile: LatencyProfile) -> &'static str {
 }
 
 pub(super) struct LiveScreen {
+    pub(super) profile_open: bool,
     pub(super) target: UltimateTarget,
     pub(super) control_target: UltimateTarget,
     pub(super) freeze_diagnostics: bool,
@@ -78,11 +79,13 @@ impl LiveScreen {
         picture: LivePicture,
         playback: config::Playback,
     ) -> Self {
+        let viewport = live_viewport_id(&target);
         let session = LiveVideo::start(target.client.clone(), target.site.host.clone(), waker(ctx));
         if let Ok(session) = &session {
             session.set_playback(playback);
         }
         Self {
+            profile_open: false,
             control_target: target.clone(),
             target,
             session,
@@ -116,7 +119,7 @@ impl LiveScreen {
             sound: Default::default(),
             music: Default::default(),
             picture,
-            keyboard: KeyboardCapture::for_viewer(ctx),
+            keyboard: KeyboardCapture::for_viewer(ctx, viewport),
             joystick_mode: Default::default(),
         }
     }
@@ -139,10 +142,11 @@ impl LiveScreen {
         if !linked { keys.checkpoint_keys = false; }
     }
 
-    pub(super) fn apply_profile(&mut self, ctx: &egui::Context, prefs: &config::Settings) {
+    pub(super) fn apply_profile(&mut self, ctx: &egui::Context, prefs: config::live_profiles::Preferences) {
         self.monitor_off = false;
-        self.playback = prefs.live_audio;
-        self.picture = prefs.live_picture;
+        self.playback = prefs.audio;
+        self.picture = prefs.picture;
+        self.keyboard().restore_ports(prefs.ports);
         if let Ok(session) = &self.session { session.set_playback(self.playback); }
         self.history = Default::default();
         self.upload_picture(ctx);
@@ -231,7 +235,7 @@ impl LiveScreen {
         self.fullscreen = !self.fullscreen;
         egui::Popup::close_all(ctx);
         if !ctx.embed_viewports() {
-            ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Fullscreen(self.fullscreen));
+            ctx.send_viewport_cmd_to(live_viewport_id(&self.target), egui::ViewportCommand::Fullscreen(self.fullscreen));
         }
         ctx.request_repaint();
     }
@@ -292,9 +296,12 @@ impl LiveScreen {
         machine_ready: bool,
         machine_failed: bool,
         prefs: &mut config::LiveCapture,
+        sets: &[DiskSet],
+        mut quick_drawer: Option<(&mut quick::Drawer<'_>, bool)>,
         chosen: &mut Option<PaneCommand>,
         feedback: impl FnOnce(&mut Ui),
     ) -> bool {
+        let mut drawer_bounds = ui.available_rect_before_wrap();
         let status = match &self.session {
             Ok(session) => session.status(),
             Err(error) => VideoStatus::Failed(error.clone()),
@@ -311,7 +318,8 @@ impl LiveScreen {
         if self.keyboard().poll() {
             self.closing = false;
         }
-        let menu = self.game_menu_open() || self.frozen_game();
+        let game_menu = self.game_menu_open() || self.frozen_game();
+        let menu = game_menu || self.keyboard().quick_busy;
         if menu && !close && !self.closing && !powering_off {
             self.keyboard().suspend_for_menu();
         } else if !self.replay.reviewing() && self.folder_picker.is_none() && !self.sound_open() && matches!(status, VideoStatus::Waiting) && !self.closing && !close && !powering_off && !crate::tray::window_hidden() {
@@ -355,8 +363,8 @@ impl LiveScreen {
         let prior_latency = self.latency;
         let prior_audio = self.playback;
         let was_off = self.monitor_off;
-        let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, machine_ready, chosen);
-        if menu && !close && !self.closing && !powering_off {
+        let restart = !self.fullscreen && self.menus(ui, &status, close, powering_off, native, prefs, machine_ready, sets, chosen);
+        if game_menu && !close && !self.closing && !powering_off {
             self.game_menu(ui, prefs, machine_ready, matches!(status, VideoStatus::Waiting));
         }
         let signal = self.picture.effects.signal;
@@ -371,30 +379,67 @@ impl LiveScreen {
         }
         if !self.fullscreen {
             let bar = egui::Panel::bottom("ultimate-live-status")
+                .exact_size(36.)
                 .resizable(false)
-                .min_size(26.0)
-                .frame(egui::Frame::NONE.fill(CARD()).inner_margin(Margin { right: 16, ..Margin::symmetric(8, 3) }))
+                .frame(egui::Frame::NONE.fill(CARD()).inner_margin(Margin { right: 16, ..Margin::symmetric(8, 4) }))
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if matches!(status, VideoStatus::Waiting) {
-                            let ports = self.keyboard().joystick_summary();
-                            let summary = egui::Label::new(self.joystick_mode.summary(ports))
-                                .sense(Sense::click()).wrap();
-                            let response = ui.add_enabled(!close && !self.closing && !powering_off, summary)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(tr!("Настроить джойстики", "Open joystick settings"));
-                            egui::Popup::menu(&response)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                .show(|ui| {
-                                    menu_style(ui, 310.);
-                                    menu_scroll(ui, |ui| self.joystick_controls(ui, machine_ready, chosen));
-                                });
+                    ui.horizontal(|ui| {
+                        let open = quick_drawer.is_some();
+                        let enabled = !close && !self.closing && !powering_off && (open || !self.frozen_game());
+                        let toggle = egui::Button::new("").min_size(vec2(34., 26.))
+                            .fill(if open { BLUE_SOFT() } else { INPUT_BG() })
+                            .stroke(Stroke::new(1., if open { BLUE() } else { BORDER() }));
+                        let response = ui.add_enabled(enabled, toggle)
+                            .on_hover_text(if open { "Hide Quick Commands (Esc)" } else { "Quick Commands" });
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, "Quick Commands"));
+                        let glyph = Rect::from_center_size(response.rect.center(), vec2(20., 20.));
+                        icons::glyph(ui.painter(), glyph, Glyph::Keyboard, if open || response.hovered() { BLUE() } else { TEXT() });
+                        if response.clicked() {
+                            if let Some((d, _)) = &mut quick_drawer {
+                                d.panel.toggle();
+                                ui.ctx().request_repaint();
+                            } else {
+                                *chosen = Some(PaneCommand::QuickCommands);
+                            }
                         }
-                        feedback(ui);
-                        self.show_status(ui, &status);
+                        egui::ScrollArea::horizontal()
+                            .id_salt("live-status-scroll")
+                            .max_height(28.)
+                            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                            .show(ui, |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                ui.horizontal(|ui| {
+                                    if !self.frozen_game() {
+                                        for drive in [Drive::A, Drive::B] {
+                                            if let Some(set) = DiskSet::find(sets, &self.control_target.client, drive)
+                                                && let Some(mount) = ui.add_enabled_ui(machine_ready && enabled,
+                                                    |ui| set.live_controls(ui)).inner
+                                                && let Some(expected) = mount.expected {
+                                                *chosen = Some(PaneCommand::SelectDisk(drive, expected, mount.image));
+                                            }
+                                        }
+                                    }
+                                    if matches!(status, VideoStatus::Waiting) {
+                                        let ports = self.keyboard().joystick_summary();
+                                        let summary = egui::Label::new(self.joystick_mode.summary(ports))
+                                            .sense(Sense::click()).wrap_mode(egui::TextWrapMode::Extend);
+                                        let response = ui.add_enabled(!close && !self.closing && !powering_off, summary)
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(tr!("Настроить джойстики", "Open joystick settings"));
+                                        egui::Popup::menu(&response)
+                                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                            .show(|ui| {
+                                                menu_style(ui, 310.);
+                                                menu_scroll(ui, |ui| self.joystick_controls(ui, machine_ready, chosen));
+                                            });
+                                    }
+                                    feedback(ui);
+                                    self.show_status(ui, &status);
+                                });
+                            });
                     });
                 });
-            // Embedded egui windows already have their own resize handle.
+            drawer_bounds.max.y = bar.response.rect.top();
             if !ui.ctx().embed_viewports() {
                 window_resize_grip(ui, bar.response.rect.right_bottom());
             }
@@ -535,6 +580,9 @@ impl LiveScreen {
 
         self.game_hud(ui, if studio { ui.max_rect() } else { canvas }, fresh, &status);
 
+        if !close && let Some((drawer, escape)) = quick_drawer {
+            drawer.show(ui, drawer_bounds, escape);
+        }
         if close && self.request_close() {
             return false;
         }
@@ -605,6 +653,7 @@ mod tests {
             client: Arc::new(UltimateClient::new("ultimate", 80, "").unwrap()),
         };
         let mut screen = LiveScreen {
+            profile_open: false,
             control_target: target.clone(),
             target,
             session: Err("Stopped test source".into()),
@@ -638,7 +687,7 @@ mod tests {
             sound: Default::default(),
             music: Default::default(),
             picture: LivePicture::default(),
-            keyboard: KeyboardCapture::for_viewer(&ctx),
+            keyboard: KeyboardCapture::for_viewer(&ctx, egui::ViewportId::ROOT),
             joystick_mode: Default::default(),
         };
         let mut time = 0.0;
@@ -651,7 +700,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert!(screen.show(ui, false, false, true, false, &mut Default::default(), &mut None, |_| {}));
+                    assert!(screen.show(ui, false, false, true, false, &mut Default::default(), &[], None, &mut None, |_| {}));
                 },
             )
         };

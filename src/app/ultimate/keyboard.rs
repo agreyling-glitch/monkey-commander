@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // plugin sees each viewport before shortcuts run, including native key repeats.
 #[derive(Default)]
 struct LiveKeyboardInput {
-    capture: Weak<Mutex<KeyboardCapture>>,
+    captures: std::collections::HashMap<egui::ViewportId, Weak<Mutex<KeyboardCapture>>>,
 }
 
 impl egui::Plugin for LiveKeyboardInput {
@@ -22,8 +22,7 @@ impl egui::Plugin for LiveKeyboardInput {
     }
 
     fn input_hook(&mut self, _ctx: &egui::Context, input: &mut RawInput) {
-        if input.viewport_id == live_viewport_id()
-            && let Some(capture) = self.capture.upgrade()
+        if let Some(capture) = self.captures.get(&input.viewport_id).and_then(Weak::upgrade)
         {
             capture.lock().unwrap().capture_keys(input);
         }
@@ -32,6 +31,9 @@ impl egui::Plugin for LiveKeyboardInput {
 
 #[derive(Default)]
 pub(super) struct KeyboardCapture {
+    pub(super) quick_mask: u16,
+    pub(super) quick_slot: Option<u8>,
+    pub(super) quick_busy: bool,
     worker: Option<Keyboard>,
     #[cfg(windows)]
     priority: monkey_commander_infra::ultimate::live::LatencyProfile,
@@ -59,14 +61,20 @@ pub(super) struct KeyboardCapture {
     pub(super) checkpoint_load: Option<bool>,
     checkpoint_down: [bool; 2],
     pub(super) toggle_fullscreen: bool,
+    pub(super) disk_shortcuts: bool,
+    pub(super) disk_step: Option<bool>,
+    disk_down:[bool;2],
     pub(super) toggle_gaming: bool,
     pub(super) error: Option<String>,
 }
 
 impl KeyboardCapture {
-    pub(super) fn for_viewer(ctx: &egui::Context) -> Arc<Mutex<Self>> {
+    pub(super) fn for_viewer(ctx: &egui::Context, viewport: egui::ViewportId) -> Arc<Mutex<Self>> {
         let capture = Arc::new(Mutex::new(Self::default()));
-        ctx.plugin_or_default::<LiveKeyboardInput>().lock().capture = Arc::downgrade(&capture);
+        let plugin = ctx.plugin_or_default::<LiveKeyboardInput>();
+        let mut input = plugin.lock();
+        input.captures.retain(|_, weak| weak.strong_count() > 0);
+        input.captures.insert(viewport, Arc::downgrade(&capture));
         capture
     }
 
@@ -184,8 +192,21 @@ impl KeyboardCapture {
         let focused = ui.input(|i| i.focused);
         let enabled = active && self.capture_host;
         let interactive = focused && (self.idle() || active);
-        let response = live_option(ui, Glyph::Keyboard, tr!("Клавиатура C64", "C64 keyboard"),
-            enabled, interactive, if enabled { "Esc" } else { "" })
+        let title = tr!("Клавиатура C64", "C64 keyboard");
+        let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.),
+            if interactive { Sense::click() } else { Sense::hover() });
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, interactive, enabled, title));
+        let p = ui.painter();
+        let ink = if interactive { TEXT() } else { TEXT_SOFT() };
+        p.text(r.left_center() + vec2(3., 0.), Align2::LEFT_CENTER, title, semibold(13.5), ink);
+        let track = Rect::from_center_size(r.right_center() - vec2(22., 0.), vec2(38., 21.));
+        let state = if enabled { tr!("Захвачено · Esc", "Captured · Esc") } else { tr!("Свободно", "Released") };
+        p.text(track.left_center() - vec2(10., 0.), Align2::RIGHT_CENTER, state, regular(12.), TEXT_SOFT());
+        p.rect(track, 11., if enabled { BLUE() } else { INPUT_BG() },
+            Stroke::new(1., if response.hovered() || enabled { BLUE() } else { FIELD_BORDER() }), egui::StrokeKind::Inside);
+        let knob = track.center() + vec2(if enabled { 8.5 } else { -8.5 }, 0.);
+        p.circle_filled(knob, 7.5, if enabled { theme::on_accent(BLUE()) } else { TEXT_SOFT() });
+        let response = response.on_hover_cursor(if interactive { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
             .on_hover_text(tr!("Esc — отпустить клавиатуру. Ctrl — CTRL, Alt — Commodore, F9 — RUN/STOP, F12 — RESTORE.",
                 "Esc releases the keyboard. Ctrl = CTRL, Alt = Commodore, F9 = RUN/STOP, F12 = RESTORE."));
         if response.clicked() {
@@ -203,7 +224,7 @@ impl KeyboardCapture {
                 self.uncapture();
             }
         }
-        menu_sep(ui);
+        ui.separator();
         // A held host key could alter an otherwise exact graphic chord on the C64.
         let symbol = ui
             .add_enabled_ui(interactive && !self.mapping.shift_lock && self.mapping.held.is_empty(), petscii::picker)
@@ -387,8 +408,16 @@ impl KeyboardCapture {
         if key == "restore" {
             chord.clear();
         }
-        // Even function keys are shifted positions in the C64 keyboard matrix.
+        // Dedicated direction keys use the same two matrix positions as the
+        // original cursor keys. Left and up are the shifted directions.
+        let key = match key {
+            "cursor_right" => "cursor_left_right",
+            "cursor_down" => "cursor_up_down",
+            other => other,
+        };
         let shifted = match key {
+            "cursor_left" => Some("cursor_left_right"),
+            "cursor_up" => Some("cursor_up_down"),
             "f2" => Some("f1"), "f4" => Some("f3"), "f6" => Some("f5"), "f8" => Some("f7"),
             _ => None,
         };
@@ -421,9 +450,45 @@ impl KeyboardCapture {
 
     pub(super) fn capture_keys(&mut self, raw: &mut RawInput) -> bool {
         let focused = viewer_focused(raw);
+        if self.quick_busy {
+            self.suspend_for_menu();
+            self.disk_down = [false; 2];
+            self.checkpoint_down = [false; 2];
+            self.f11_down = false;
+            self.screenshot_down = false;
+            self.replay_down = false;
+            return false;
+        }
+        if focused && self.quick_mask != 0 {
+            let mut consume_text = false;
+            raw.events.retain(|event| {
+                // Some layouts also deliver the shortcut digit as printable text.
+                if std::mem::take(&mut consume_text) && matches!(event, Event::Text(_)) {
+                    return false;
+                }
+                if let Event::Key { key, pressed, repeat, modifiers, .. } = event
+                    && *modifiers == Modifiers::ALT
+                    && let Some(slot) = quick::slot(*key)
+                    && self.quick_mask & (1 << slot) != 0 {
+                    consume_text = *pressed;
+                    if *pressed && !repeat { self.quick_slot = Some(slot); }
+                    return false;
+                }
+                true
+            });
+        }
         // Reserve F11 for the viewer before either the C64 or the file manager
         // sees it. Native repeats can arrive without their repeat flag set.
         raw.events.retain(|event| {
+            if let Event::Key {key:key @ (Key::ArrowLeft|Key::ArrowRight),pressed,repeat,modifiers,..}=event {
+                let next=*key==Key::ArrowRight;
+                let down=&mut self.disk_down[usize::from(next)];
+                if *down || (self.disk_shortcuts && focused && *pressed && *modifiers==Modifiers::ALT){
+                    if *pressed && !*down && !repeat && focused { self.disk_step=Some(next); }
+                    *down=*pressed && focused;
+                    return false;
+                }
+            }
             if let Event::Key { key: key @ (Key::F6 | Key::F8), pressed, repeat, modifiers, .. } = event {
                 let load = *key == Key::F8;
                 let down = &mut self.checkpoint_down[usize::from(load)];
@@ -464,6 +529,7 @@ impl KeyboardCapture {
         });
         if !focused {
             self.checkpoint_down = [false; 2];
+            self.disk_down=[false;2]; self.disk_step=None;
             self.f11_down = false;
             self.replay_down = false;
             self.screenshot_down = false;
@@ -734,7 +800,7 @@ fn matrix(key: &'static str, shifted: bool) -> Chord {
     if shifted { vec![SHIFT, key] } else { vec![key] }
 }
 
-fn char_chord(ch: char, shift_letter: bool) -> Option<Chord> {
+pub(super) fn char_chord(ch: char, shift_letter: bool) -> Option<Chord> {
     const LETTERS: [&str; 26] = [
         "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
         "s", "t", "u", "v", "w", "x", "y", "z",
@@ -827,6 +893,22 @@ mod tests {
     }
 
     #[test]
+    fn virtual_cursor_keys_match_host_arrows() {
+        let mut keyboard = KeyboardCapture::default();
+        for (key, arrow) in [
+            ("cursor_left", Key::ArrowLeft),
+            ("cursor_up", Key::ArrowUp),
+            ("cursor_down", Key::ArrowDown),
+            ("cursor_right", Key::ArrowRight),
+        ] {
+            assert_eq!(Some(keyboard.click_chord(key)), host_chord(arrow, None, Modifiers::NONE));
+        }
+        keyboard.mouse_modifiers.push("right_shift");
+        assert_eq!(keyboard.click_chord("cursor_up"), ["right_shift", "cursor_up_down"]);
+        assert_eq!(keyboard.click_chord("cursor_down"), ["cursor_up_down"]);
+    }
+
+    #[test]
     fn visual_function_keys_send_the_c64_matrix_chords() {
         let mut keyboard = KeyboardCapture::default();
         for (odd, even) in [("f1", "f2"), ("f3", "f4"), ("f5", "f6"), ("f7", "f8")] {
@@ -890,6 +972,23 @@ mod tests {
     }
 
     #[test]
+    fn disk_shortcuts_are_scoped_and_ignore_repeats() {
+        let mut capture=KeyboardCapture::default();
+        let mut raw=RawInput{focused:true,..Default::default()};
+        for enabled in [false,true]{
+            capture.disk_shortcuts=enabled;
+            for (k,next) in [(Key::ArrowLeft,false),(Key::ArrowRight,true)]{
+                for (pressed,trigger) in [(true,true),(true,false),(false,false)]{
+                    raw.events=vec![key(k,pressed,if pressed{Modifiers::ALT}else{Modifiers::NONE})];
+                    capture.capture_keys(&mut raw);
+                    assert_eq!(raw.events.is_empty(),enabled);
+                    assert_eq!(capture.disk_step.take(),(trigger && enabled).then_some(next));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn alt_f2_is_consumed_once_and_plain_f2_is_preserved() {
         let mut capture = KeyboardCapture::default();
         let mut raw = RawInput { focused: true, ..Default::default() };
@@ -909,9 +1008,28 @@ mod tests {
     }
 
     #[test]
+    fn quick_macro_shortcuts_consume_only_assigned_focused_keys() {
+        let mut capture = KeyboardCapture { quick_mask: 1 << 2, ..Default::default() };
+        let mut input = RawInput {
+            focused: true, events: vec![key(Key::Num2, true, Modifiers::ALT),
+                Event::Text("2".into()), key(Key::Num3, true, Modifiers::ALT)], ..Default::default()
+        };
+        capture.capture_keys(&mut input);
+        assert_eq!(capture.quick_slot.take(), Some(2));
+        assert!(matches!(&input.events[..], [Event::Key { key: Key::Num3, .. }]));
+        input.focused = false;
+        input.events = vec![key(Key::Num2, true, Modifiers::ALT)];
+        capture.capture_keys(&mut input);
+        assert!(capture.quick_slot.is_none());
+    }
+
+    #[test]
     fn native_viewer_captures_its_own_input_before_widgets_and_ignores_root_focus_loss() {
         let ctx = egui::Context::default();
-        let capture = KeyboardCapture::for_viewer(&ctx);
+        let viewer = egui::ViewportId::from_hash_of("viewer");
+        let capture = KeyboardCapture::for_viewer(&ctx, viewer);
+        let second = egui::ViewportId::from_hash_of("second");
+        let other = KeyboardCapture::for_viewer(&ctx, second);
         let client = UltimateClient::new("127.0.0.1", 80, "").unwrap();
         capture.lock().unwrap().worker =
             Some(Keyboard::start(Arc::new(client), waker(&ctx)).unwrap());
@@ -938,13 +1056,16 @@ mod tests {
             KeyboardStatus::Active
         );
         // A worker started for mouse clicks alone leaves host keys available to the viewer.
-        assert!(escape_reaches_widgets(live_viewport_id(), true));
+        assert!(escape_reaches_widgets(viewer, true));
         capture.lock().unwrap().capture_host = true;
-        assert!(!escape_reaches_widgets(live_viewport_id(), true));
+        assert!(escape_reaches_widgets(second, true));
+        assert!(!capture.lock().unwrap().escape_down);
+        assert!(!escape_reaches_widgets(viewer, true));
+        assert!(!other.lock().unwrap().escape_down);
         assert!(capture.lock().unwrap().escape_down);
         capture.lock().unwrap().shutdown();
         drop(capture);
-        assert!(escape_reaches_widgets(live_viewport_id(), true));
+        assert!(escape_reaches_widgets(viewer, true));
     }
 
     #[test]

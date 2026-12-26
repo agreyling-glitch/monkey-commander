@@ -56,8 +56,12 @@ fn drive_controls(ui: &mut Ui, disk: &DriveStatus, ready: bool) -> Option<DriveC
     let empty = disk.image_file.is_empty() && disk.image_path.is_empty();
     ui.add_enabled_ui(ready, |ui| {
         ui.horizontal(|ui| {
-            if ui.button(tr!("Сброс дисковода", "Reset drive"))
-                .on_hover_text(tr!("Дождитесь окончания записи.", "Wait for disk activity to stop. Only this drive will reset."))
+            if ui
+                .button(tr!("Сброс дисковода", "Reset drive"))
+                .on_hover_text(tr!(
+                    "Дождитесь окончания записи.",
+                    "Wait for disk activity to stop. Only this drive will reset."
+                ))
                 .clicked()
             {
                 change = Some(DriveControl::Reset);
@@ -79,8 +83,11 @@ fn drive_controls(ui: &mut Ui, disk: &DriveStatus, ready: bool) -> Option<DriveC
                         }
                     }
                 });
-            }).response.on_disabled_hover_text(tr!(
-                "Сначала извлеките диск.", "Eject the disk before changing drive type."
+            })
+            .response
+            .on_disabled_hover_text(tr!(
+                "Сначала извлеките диск.",
+                "Eject the disk before changing drive type."
             ));
         });
     });
@@ -95,8 +102,14 @@ fn image_label(ui: &mut Ui, target: &UltimateTarget, disk: &DriveStatus, compact
         &disk.image_file
     };
     let name = original.as_deref().unwrap_or(fallback);
-    let path = disk.device_image().unwrap_or_else(|| disk.image_file.clone());
-    let tip = if original.is_some() { format!("{name}\nUltimate: {path}") } else { path };
+    let path = disk
+        .device_image()
+        .unwrap_or_else(|| disk.image_file.clone());
+    let tip = if original.is_some() {
+        format!("{name}\nUltimate: {path}")
+    } else {
+        path
+    };
     ui.add(egui::Label::new(name).truncate()).on_hover_text(tip);
 }
 
@@ -255,7 +268,10 @@ impl Options {
                         request = Some(Request::Eject(drive));
                     }
                 } else if ui.button(power_label(disk.enabled)).clicked() {
-                    request = Some(Request::DriveCommand(drive, DriveControl::Power(!disk.enabled)));
+                    request = Some(Request::DriveCommand(
+                        drive,
+                        DriveControl::Power(!disk.enabled),
+                    ));
                 }
             });
         });
@@ -412,13 +428,216 @@ pub(super) fn badge(ui: &mut Ui, mode: Option<MountMode>) {
     ));
 }
 
+fn set_controls(ui: &mut Ui, set: &DiskSet, current: usize) -> Option<PaneCommand> {
+    let mut command = None;
+    let count = set.images.len();
+    let position = trf!("Диск {} из {}", "Disk {} of {}", current + 1, count);
+    let width = ui.available_width();
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [width - 120., 24.],
+            egui::Label::new(RichText::new(&set.name).font(semibold(13.)).color(BLUE()))
+                .truncate()
+                .halign(egui::Align::LEFT),
+        )
+        .on_hover_text(&set.name);
+        ui.menu_button(position, |ui| {
+            ui.set_width(242.);
+            menu_scroll(ui, |ui| {
+                for (i, (name, action)) in set.menu_items().enumerate() {
+                    if ui
+                        .add(egui::Button::selectable(action.is_none(), name).truncate())
+                        .on_hover_text(&set.images[i])
+                        .clicked()
+                        && action.is_some()
+                    {
+                        command = action;
+                        ui.close();
+                    }
+                }
+            });
+        });
+    });
+    ui.horizontal(|ui| {
+        let w = (width - ui.spacing().item_spacing.x) * 0.5;
+        for (next, title) in [
+            (false, tr!("Предыдущий диск", "Previous disk")),
+            (true, tr!("Следующий диск", "Next disk")),
+        ] {
+            let action = set.step(next);
+            let highlighted = next && action.is_some();
+            let mut text = RichText::new(title).font(semibold(13.));
+            if highlighted {
+                text = text.color(crate::theme::on_accent(BLUE()));
+            }
+            let button = egui::Button::new(text)
+                .min_size(vec2(w, 30.))
+                .fill(if highlighted { BLUE() } else { INPUT_BG() })
+                .stroke(Stroke::new(
+                    1.,
+                    if highlighted {
+                        BLUE()
+                    } else {
+                        crate::theme::FIELD_BORDER()
+                    },
+                ));
+            if ui.add_enabled(action.is_some(), button).clicked()
+                && let Some(mount) = action
+            {
+                command = Some(PaneCommand::SelectDisk(
+                    set.drive,
+                    set.images[current].clone(),
+                    mount.image,
+                ));
+            }
+        }
+    });
+    command
+}
+
+fn drive_card(
+    ui: &mut Ui,
+    target: &UltimateTarget,
+    disk: &DriveStatus,
+    ready: bool,
+    sets: &[DiskSet],
+) -> Option<PaneCommand> {
+    let mut command = None;
+    let mounted = disk.enabled && !disk.image_file.is_empty();
+    let mut title = drive_name(disk.drive).to_string();
+    if let Some(bus) = disk.bus_id {
+        title.push_str(&format!(" ({bus})"));
+    }
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(vec2(9., 12.), egui::Sense::hover());
+        ui.painter().circle_filled(
+            dot.center(),
+            3.5,
+            if disk.enabled { GREEN } else { TEXT_SOFT() },
+        );
+        ui.label(RichText::new(title).font(semibold(14.)));
+        if !mounted {
+            ui.weak(if disk.enabled {
+                tr!("Пусто", "Empty")
+            } else {
+                tr!("Отключён", "Disabled")
+            });
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if mounted {
+                let eject = egui::Button::new(tr!("Извлечь", "Eject"))
+                    .min_size(vec2(66., 26.))
+                    .stroke(Stroke::new(1., crate::theme::FIELD_BORDER()));
+                if ui
+                    .add_enabled(ready, eject)
+                    .on_hover_text(tr!(
+                        "Дождитесь завершения записи. Временные изменения будут потеряны.",
+                        "Wait for disk activity to stop. Ejecting discards temporary writes."
+                    ))
+                    .clicked()
+                {
+                    command = Some(PaneCommand::Eject(disk.drive));
+                }
+            } else if ui
+                .add_enabled(ready, egui::Button::new(power_label(disk.enabled)))
+                .clicked()
+            {
+                command = Some(PaneCommand::DriveCommand(
+                    disk.drive,
+                    DriveControl::Power(!disk.enabled),
+                ));
+            }
+        });
+    });
+    if mounted {
+        image_label(ui, target, disk, true);
+        let mode = target.client.last_mount_mode(disk);
+        badge(ui, mode);
+        if let Some(set) = DiskSet::find(sets, &target.client, disk.drive)
+            && let Some(current) = set.position(disk)
+        {
+            ui.separator();
+            if let Some(action) = ui
+                .add_enabled_ui(ready, |ui| set_controls(ui, set, current))
+                .inner
+            {
+                command = Some(action);
+            }
+        }
+        ui.separator();
+        if let Some(image) = disk.device_image() {
+            let width = ui.available_width();
+            let half = (width - ui.spacing().item_spacing.x) / 2.;
+            let mut remount = |ui: &mut Ui, next, title: &str, w| {
+                let active = mode == Some(next);
+                let button = egui::Button::new(RichText::new(title).font(semibold(12.)))
+                    .min_size(vec2(w, 26.))
+                    .fill(if active { BLUE_SOFT() } else { INPUT_BG() })
+                    .stroke(Stroke::new(
+                        1.,
+                        if active {
+                            BLUE()
+                        } else {
+                            crate::theme::FIELD_BORDER()
+                        },
+                    ));
+                if ui.add_enabled(ready, button).clicked() {
+                    command = Some(PaneCommand::Remount(disk.drive, image.clone(), next));
+                }
+            };
+            ui.horizontal(|ui| {
+                remount(
+                    ui,
+                    MountMode::ReadOnly,
+                    tr!("Только чтение", "Remount read-only"),
+                    half,
+                );
+                remount(
+                    ui,
+                    MountMode::ReadWrite,
+                    tr!("Чтение и запись", "Remount read/write"),
+                    half,
+                );
+            });
+            remount(
+                ui,
+                MountMode::Temporary,
+                tr!("Временно до извлечения", "Remount with temporary writes"),
+                width,
+            );
+        } else {
+            ui.small(tr!(
+                "Нужен полный путь на Ultimate.",
+                "Remount requires a full Ultimate image path."
+            ));
+        }
+    }
+    if let Some(control) = drive_controls(ui, disk, ready) {
+        command = Some(PaneCommand::DriveCommand(disk.drive, control));
+    }
+    command
+}
+
 type Snapshot = MenuSnapshot<Vec<DriveStatus>>;
 
-pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<PaneCommand> {
-    ui.set_width(318.);
+pub(super) const WIDTH: f32 = 318.;
+
+pub(super) fn menu(
+    ui: &mut Ui,
+    target: &UltimateTarget,
+    ready: bool,
+    sets: &[DiskSet],
+) -> Option<PaneCommand> {
+    ui.set_width(WIDTH);
+    menu_style(ui, WIDTH);
     ui.spacing_mut().button_padding = vec2(5., 4.);
     ui.spacing_mut().item_spacing = vec2(6., 5.);
-    let id = ui.make_persistent_id(("mounted-images", &target.site, target.http_port));
+    let id = ui.make_persistent_id((
+        "mounted-images",
+        &target.site,
+        target.http_port,
+        Arc::as_ptr(&target.client),
+    ));
     let snapshot = menu_snapshot(ui, target, id, UltimateClient::drives);
     let mut command = None;
     match snapshot.get() {
@@ -434,109 +653,17 @@ pub(super) fn menu(ui: &mut Ui, target: &UltimateTarget, ready: bool) -> Option<
             }
             for disk in drives {
                 ui.push_id(disk.drive as u8, |ui| {
-                    let mut title = drive_name(disk.drive).to_string();
-                    if let Some(bus) = disk.bus_id {
-                        title.push_str(&format!(" ({bus})"));
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(title.to_uppercase()).font(semibold(10.5)).color(TEXT_SOFT()));
-                        if !disk.enabled {
-                            ui.weak(tr!("Отключён", "Disabled"));
-                        } else if disk.image_file.is_empty() {
-                            ui.weak(tr!("Пусто", "Empty"));
-                        } else {
-                            let eject = eject_button();
-                            if ui.add_enabled(ready, eject).on_hover_text(tr!(
-                                "Дождитесь завершения записи. Временные изменения будут потеряны.",
-                                "Wait for disk activity to stop. Ejecting discards temporary writes."
-                            )).clicked() {
-                                command = Some(PaneCommand::Eject(disk.drive));
-                            }
-                        }
-                    });
-                    if let Some(control) = drive_controls(ui, disk, ready) {
-                        command = Some(PaneCommand::DriveCommand(disk.drive, control));
-                    }
-                    if !disk.enabled || disk.image_file.is_empty() {
-                        if ui
-                            .add_enabled(ready, egui::Button::new(power_label(disk.enabled)))
-                            .clicked()
-                        {
-                            command = Some(PaneCommand::DriveCommand(disk.drive, DriveControl::Power(!disk.enabled)));
-                        }
-                        return;
-                    }
-                    let path = disk.device_image();
-                    let mode = target.client.last_mount_mode(disk);
-                    image_label(ui, target, disk, true);
-                    badge(ui, mode);
-                    if let Some(image) = path {
-                        ui.horizontal(|ui| {
-                            for (next, title) in [
-                                (
-                                    MountMode::ReadOnly,
-                                    tr!("Только чтение", "Remount read-only"),
-                                ),
-                                (
-                                    MountMode::ReadWrite,
-                                    tr!("Чтение и запись", "Remount read/write"),
-                                ),
-                            ] {
-                                let button =
-                                    egui::Button::new(RichText::new(title).font(semibold(12.)))
-                                        .min_size(vec2(154., 30.))
-                                        .fill(if mode == Some(next) {
-                                            BLUE_SOFT()
-                                        } else {
-                                            INPUT_BG()
-                                        })
-                                        .stroke(Stroke::new(
-                                            1.,
-                                            if mode == Some(next) { BLUE() } else { BORDER() },
-                                        ));
-                                if ui.add_enabled(ready, button).clicked() {
-                                    command =
-                                        Some(PaneCommand::Remount(disk.drive, image.clone(), next));
-                                }
+                    egui::Frame::new()
+                        .corner_radius(8)
+                        .inner_margin(9)
+                        .stroke(Stroke::new(1., crate::theme::FIELD_BORDER()))
+                        .fill(INPUT_BG().gamma_multiply(0.45))
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            if let Some(action) = drive_card(ui, target, disk, ready, sets) {
+                                command = Some(action);
                             }
                         });
-                        if ui
-                            .add_enabled(
-                                ready,
-                                egui::Button::new(tr!(
-                                    "Временно до извлечения",
-                                    "Remount with temporary writes"
-                                ))
-                                .min_size(vec2(314., 28.))
-                                .fill(if mode == Some(MountMode::Temporary) {
-                                    BLUE_SOFT()
-                                } else {
-                                    INPUT_BG()
-                                })
-                                .stroke(Stroke::new(
-                                    1.,
-                                    if mode == Some(MountMode::Temporary) {
-                                        BLUE()
-                                    } else {
-                                        BORDER()
-                                    },
-                                )),
-                            )
-                            .clicked()
-                        {
-                            command = Some(PaneCommand::Remount(
-                                disk.drive,
-                                image,
-                                MountMode::Temporary,
-                            ));
-                        }
-                    } else {
-                        ui.small(tr!(
-                            "Нужен полный путь на Ultimate.",
-                            "Remount requires a full Ultimate image path."
-                        ));
-                    }
-                    ui.separator();
                 });
             }
             if drives.iter().any(|d| d.device_image().is_some()) {
@@ -620,7 +747,10 @@ mod tests {
             }
             result
         };
-        assert!(matches!(click(tr!("Сброс дисковода", "Reset drive")), Some(Request::DriveCommand(Drive::A, DriveControl::Reset))));
+        assert!(matches!(
+            click(tr!("Сброс дисковода", "Reset drive")),
+            Some(Request::DriveCommand(Drive::A, DriveControl::Reset))
+        ));
         assert!(click(label(MountMode::ReadWrite)).is_none());
         assert!(
             matches!(click(tr!("Копировать и подключить","Copy and mount")),

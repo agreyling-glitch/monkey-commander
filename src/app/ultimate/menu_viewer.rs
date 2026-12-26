@@ -7,6 +7,8 @@ use monkey_commander_infra::ultimate::{
 mod classic;
 mod navigation;
 mod session;
+#[cfg(windows)]
+pub(super) mod native;
 use navigation::{Navigation, Target};
 use session::{Command, Session};
 

@@ -4,8 +4,10 @@ use super::*;
 // Main legend and secondary legend printed on the front of a stepped keycap.
 pub(super) fn legends(key: &str) -> (&str, &str) {
     match key {
-        "arrow_left" => ("←", ""),
-        "arrow_up" => ("↑", ""),
+        "arrow_left" | "cursor_left" => ("←", ""),
+        "arrow_up" | "cursor_up" => ("↑", ""),
+        "cursor_down" => ("↓", ""),
+        "cursor_right" => ("→", ""),
         "pound" => ("£", ""),
         "1" => ("1", "!"),
         "2" => ("2", "\""),
@@ -32,8 +34,6 @@ pub(super) fn legends(key: &str) -> (&str, &str) {
         "shift_lock" => ("SHIFT", "LOCK"),
         "left_shift" | "right_shift" => ("SHIFT", ""),
         "commodore" => ("C=", ""),
-        "cursor_up_down" => ("↓", "↑"),
-        "cursor_left_right" => ("→", "←"),
         "space" => ("", ""),
         other => (other, ""),
     }

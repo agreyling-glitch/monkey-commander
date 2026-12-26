@@ -6,3 +6,6 @@
 /.wix/
 .wrangler/
 /demo/
+/manual/.obsidian/
+/crates/infra/src/ultimate/freeze/target/*.sym
+/reports/monkey-freeze*

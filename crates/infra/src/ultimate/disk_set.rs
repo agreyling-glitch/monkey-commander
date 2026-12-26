@@ -1,4 +1,7 @@
-use super::{DriveControl, Drive, DriveList, DriveStatus, MediaAction, MediaSource, MountMode, UltimateClient};
+use super::{
+    Drive, DriveControl, DriveList, DriveStatus, MediaAction, MediaSource, MountMode,
+    UltimateClient,
+};
 use std::path::Path;
 
 /// Device disk sets accept existing, literal paths from the Ultimate FTP pane.
@@ -241,10 +244,46 @@ impl UltimateClient {
         image: &str,
         mode: MountMode,
     ) -> Result<(), String> {
+        let _guard = self.lock_mount_changes()?;
+        self.checked_mount_locked(drive, expected, image, mode)
+    }
+
+    // Keep the real device path mounted for later swaps. Uploading the entire
+    // image as a temporary disk would lose the identity checked by checked_mount.
+    pub fn mount_and_run_set_disk(
+        &self,
+        site: &monkey_commander_domain::remote::Site,
+        drive: Drive,
+        expected: Option<&str>,
+        image: &str,
+    ) -> Result<String, String> {
+        if !is_disk_set_image(image) {
+            return Err("Choose an image on this Ultimate.".into());
+        }
+        let path = site.path(image);
+        let format = crate::d64::DiskFormat::for_path(&path)
+            .ok_or("Mount & Run requires D64, D71 or D81.")?;
+        let (bytes, size) =
+            crate::xfer::read_limited(&path, format.max_bytes() + 1).map_err(|e| e.to_string())?;
+        if bytes.len() > format.max_bytes() || (size != 0 && size != bytes.len() as u64) {
+            return Err("Incomplete or oversized disk image.".into());
+        }
+        let (name, program) = Self::disk_start_program(&path, &bytes, None)?;
+        let _guard = self.lock_mount_changes()?;
+        self.checked_mount_locked(drive, expected, image, MountMode::ReadOnly)?;
+        self.run_disk_program(name, program)
+    }
+
+    fn checked_mount_locked(
+        &self,
+        drive: Drive,
+        expected: Option<&str>,
+        image: &str,
+        mode: MountMode,
+    ) -> Result<(), String> {
         if !is_disk_set_image(image) {
             return Err("Select a disk image by its absolute path on the Ultimate.".into());
         }
-        let _guard = self.lock_mount_changes()?;
         let current = self.disk_set_drive(drive)?;
         let ready = match expected {
             Some(path) => current.matches_image(path),

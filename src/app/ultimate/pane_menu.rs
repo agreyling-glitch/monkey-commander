@@ -13,13 +13,17 @@ pub enum PaneCommand {
     Wake,
     Live,
     InteractiveMenu,
+    QuickCommands,
     Configure,
+    Lighting,
     Reu,
     Joystick(&'static str),
     VideoStandard(&'static str),
     Machine(MachineAction),
     Sid(SidControl),
     Information,
+    DiskSets,
+    SelectDisk(Drive,String,String),
 }
 
 pub(in crate::app) fn pane_menu(
@@ -28,6 +32,7 @@ pub(in crate::app) fn pane_menu(
     rect: Rect,
     target: &UltimateTarget,
     panel: &Panel,
+    sets:&[DiskSet],
 ) -> Option<Action> {
     let site = &target.site;
     let response = ui
@@ -76,32 +81,50 @@ pub(in crate::app) fn pane_menu(
     let mut selected = None;
     egui::Popup::menu(&response).show(|ui| {
         menu_style(ui, 248.0);
-        menu_scroll(ui, |ui| {
-            // The button belongs to this pane even when the other pane has focus.
-            menubar::group_heading(ui, tr!("Игры и носители", "Games & media"));
-            let key = hotkeys::menu_key(&Action::GameLibrary, "");
-            if pane_row(ui, Glyph::Game, "Game Library…", &key, true, false).clicked() {
-                selected = Some(Action::GameLibrary);
-                ui.close();
-            }
-            let images = selected_disk_set(&panel.path, &panel.all, &panel.marked);
-            let label = tr!("Создать набор дисков…", "Create disk set…");
-            let row = pane_row(ui, Glyph::Drive, label, "", images.is_some(), false);
-            if let Some(images) = images {
-                if row.clicked() {
-                    selected = Some(Action::UltimateDiskSet(images));
+        selected = menu_scroll(ui, |ui| device_menu(ui, target, Some(panel),sets));
+    });
+    selected
+}
+
+// The pane and sidebar share the entire menu, including firmware checks and submenus.
+pub(in crate::app) fn device_menu(ui: &mut Ui, target: &UltimateTarget, panel: Option<&Panel>,sets:&[DiskSet]) -> Option<Action> {
+    let mut selected = None;
+    menubar::group_heading(ui, tr!("Игры и носители", "Games & media"));
+    let key = hotkeys::menu_key(&Action::GameLibrary, "");
+    if pane_row(ui, Glyph::Game, "Game Library…", &key, true, false).clicked() {
+        selected = Some(Action::UltimateLibrary(target.site.clone()));
+        ui.close();
+    }
+    if pane_row(ui,Glyph::Drive,tr!("Наборы дисков…","Disk sets…"),"",true,false).clicked(){
+        selected=Some(Action::UltimatePane(target.site.clone(),PaneCommand::DiskSets));
+        ui.close();
+    }
+    for set in sets.iter().filter(|s|s.belongs_to(&target.client)&&s.confirmed.is_some()){
+        submenu(ui,Glyph::Drive,&format!("{} · {}",drive_name(set.drive),set.name),|ui|{
+            for (label,cmd) in set.menu_items(){
+                if pane_row(ui,Glyph::Drive,&label,"",cmd.is_some(),cmd.is_none()).clicked() && let Some(cmd)=cmd{
+                    selected=Some(Action::UltimatePane(target.site.clone(),cmd));
                     ui.close();
                 }
-            } else if row.contains_pointer() {
-                row.on_hover_text(tr!("Отметьте не менее двух образов дисков в этой панели.",
-                    "Mark two or more disk images in this pane."));
-            }
-            context_group(ui, tr!("Экран и меню", "Screen & menus"));
-            if let Some(cmd) = command_rows(ui, target, true, true, true) {
-                selected = Some(Action::UltimatePane(site.clone(), cmd));
             }
         });
-    });
+    }
+    let images = panel.and_then(|p| if p.marked.len()>1 { selected_disk_set(&p.path,&p.all,&p.marked) } else { disk_set::siblings(p,&p.current()?.path) });
+    let label = tr!("Создать набор дисков…", "Create disk set…");
+    let row = pane_row(ui, Glyph::Drive, label, "", images.is_some(), false);
+    if let Some(images) = images {
+        if row.clicked() {
+            selected = Some(Action::UltimateDiskSet(images));
+            ui.close();
+        }
+    } else if row.contains_pointer() {
+        row.on_hover_text(tr!("Отметьте не менее двух образов дисков в этой панели.",
+            "Mark two or more disk images in this pane."));
+    }
+    context_group(ui, tr!("Экран и меню", "Screen & menus"));
+    if let Some(cmd) = command_rows(ui, target, true, true, true, sets) {
+        selected = Some(Action::UltimatePane(target.site.clone(), cmd));
+    }
     selected
 }
 
@@ -116,11 +139,11 @@ pub(super) fn submenu(ui: &mut Ui, icon: Glyph, label: &str, contents: impl FnOn
     egui::containers::menu::SubMenu::new().show(ui, &row, contents);
 }
 
-pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, show_drives: bool, show_performance: bool) -> Option<PaneCommand> {
-    let mut selected = None;
+// The native tray and the pane use the same command order and captions.
+pub(super) fn commands() -> [(PaneCommand, &'static str, Glyph); 19] {
     use MachineAction::*;
     use PaneCommand::*;
-    for (cmd, label, glyph) in [
+    [
         (Live, tr!("Экран C64", "Live View"), Glyph::Desktop),
         (
             Machine(MenuButton),
@@ -128,7 +151,9 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
             Glyph::Game,
         ),
         (InteractiveMenu, menu_viewer::title(), Glyph::Desktop),
+        (QuickCommands, quick::TITLE, Glyph::Keyboard),
         (Configure, tr!("Конфигурация…", "Configuration…"), Glyph::Gear),
+        (Lighting, tr!("Подсветка…", "Lighting…"), Glyph::Brightness),
         (Reu, "REU…", Glyph::Microchip),
         (Machine(Pause), machine_label(Pause), Glyph::Pause),
         (Machine(Resume), machine_label(Resume), Glyph::Resume),
@@ -142,7 +167,14 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
         (Sid(SidControl::FastForward), tr!("Ускорить SID", "Fast forward SID"), Glyph::FastForward),
         (Sid(SidControl::Stop), tr!("Остановить SID (сброс C64)", "Stop SID (reset C64)"), Glyph::StopPlayback),
         (Information, tr!("Информация", "Information"), Glyph::Info),
-    ] {
+    ]
+}
+
+pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, show_drives: bool, show_performance: bool, sets: &[DiskSet]) -> Option<PaneCommand> {
+    let mut selected = None;
+    use MachineAction::*;
+    use PaneCommand::*;
+    for (cmd, label, glyph) in commands() {
         if cmd == Configure {
             context_group(ui, tr!("Оборудование", "Hardware"));
         }
@@ -160,7 +192,7 @@ pub(super) fn command_rows(ui: &mut Ui, target: &UltimateTarget, ready: bool, sh
                 }
                 if show_drives {
                     submenu(ui, Glyph::Drive, tr!("Диски", "Drives"), |ui| {
-                        if let Some(cmd) = menu_scroll(ui, |ui| drives::menu(ui, target, ready)) {
+                        if let Some(cmd) = menu_scroll(ui, |ui| drives::menu(ui, target, ready, sets)) {
                             selected = Some(cmd);
                             ui.close_kind(egui::UiKind::Menu);
                         }
@@ -277,6 +309,23 @@ impl MonkeyCommanderApp {
         else {
             return;
         };
+        self.run_ultimate_target(ctx, target, cmd);
+    }
+
+    pub(super) fn run_ultimate_target(
+        &mut self,
+        ctx: &egui::Context,
+        target: UltimateTarget,
+        cmd: PaneCommand,
+    ) {
+        if cmd == PaneCommand::QuickCommands {
+            self.open_quick(target, None);
+            return;
+        }
+        if cmd == PaneCommand::Lighting {
+            self.open_lighting(target);
+            return;
+        }
         if cmd == PaneCommand::Reu {
             self.open_reu(ctx, target);
             return;
@@ -289,7 +338,12 @@ impl MonkeyCommanderApp {
             self.open_menu_viewer(ctx, target);
             return;
         }
-        let dialog = UltimateDialog::new(None, vec![target]);
+        let mut dialog = UltimateDialog::new(None, vec![target]);
+        if cmd==PaneCommand::DiskSets {
+            dialog.set_editor=Some(SetEditor::library(&dialog.targets[0],&self.settings.disk_sets));
+            self.show_ultimate_status(dialog);
+            return;
+        }
         if cmd == PaneCommand::Information {
             self.show_ultimate_status(dialog);
             return;
@@ -307,19 +361,9 @@ impl MonkeyCommanderApp {
         } else {
             match cmd {
                 PaneCommand::Live => {
-                    if self.detached_ultimate.is_some() {
-                        self.toast(
-                            tr!(
-                                "Закройте экран другого Ultimate перед открытием этого.",
-                                "Close the other Ultimate’s Live screen to open this one."
-                            ),
-                            false,
-                        );
-                        return;
-                    }
-                    d.open_live(ctx, 0, self.settings.live_picture, self.settings.live_audio);
+                    d.open_live(ctx, 0, &self.settings);
                 }
-                PaneCommand::InteractiveMenu | PaneCommand::Configure | PaneCommand::Reu => unreachable!(),
+                PaneCommand::QuickCommands | PaneCommand::InteractiveMenu | PaneCommand::Lighting | PaneCommand::Configure | PaneCommand::Reu => unreachable!(),
                 PaneCommand::Machine(action) => {
                     d.command_only = !d.has_live_screen();
                     if !needs_confirmation(action) {
@@ -329,7 +373,16 @@ impl MonkeyCommanderApp {
                     }
                     if d.has_live_screen() {
                         d.release_keyboard();
-                        ctx.send_viewport_cmd_to(live_viewport_id(), egui::ViewportCommand::Focus);
+                        d.focus_live(ctx);
+                    }
+                }
+                PaneCommand::SelectDisk(drive,expected,image)=>{
+                    if let Some(mount)=DiskSet::find(&self.ultimate_disk_sets,&d.targets[0].client,drive).and_then(|s|s.selection(&expected,&image)){
+                        d.command_only=!d.has_live_screen();
+                        d.start(ctx,Request::MountSet(mount));
+                    }else{
+                        self.toast("Disk set changed. Reopen the disk menu.",true);
+                        if !d.has_live_screen(){return;}
                     }
                 }
                 PaneCommand::Eject(drive) => {
@@ -364,11 +417,11 @@ impl MonkeyCommanderApp {
                     d.command_only = !d.has_live_screen();
                     d.start(ctx, Request::Sid(control));
                 }
-                PaneCommand::Information => unreachable!(),
+                PaneCommand::DiskSets | PaneCommand::Information => unreachable!(),
             }
         }
         if d.has_live_screen() && !ctx.embed_viewports() {
-            self.detached_ultimate = Some(d);
+            self.detached_ultimate.push(d);
         } else {
             self.modal = Modal::Ultimate(d);
         }

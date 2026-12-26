@@ -97,9 +97,13 @@ const ROWS: &[Row] = &[
             ("period", 635),
             ("slash", 686),
             ("right_shift", 766),
-            ("cursor_up_down", 818),
-            ("cursor_left_right", 871),
         ],
+    },
+    Row {
+        x: 781,
+        top: 181,
+        bottom: 233,
+        keys: &[("cursor_up", 841)],
     },
     Row {
         x: 174,
@@ -108,10 +112,10 @@ const ROWS: &[Row] = &[
         keys: &[("space", 651)],
     },
     Row {
-        x: 665,
+        x: 721,
         top: 235,
         bottom: 289,
-        keys: &[("menu", 913)],
+        keys: &[("cursor_left", 781), ("cursor_down", 841), ("cursor_right", 901)],
     },
     Row {
         x: 914,
@@ -136,6 +140,12 @@ const ROWS: &[Row] = &[
         top: 185,
         bottom: 237,
         keys: &[("f7", 976), ("f8", 1038)],
+    },
+    Row {
+        x: 914,
+        top: 239,
+        bottom: 291,
+        keys: &[("menu", 1038)],
     },
 ];
 
@@ -255,7 +265,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_keyboard_styles_have_one_wide_menu_key() {
+    fn all_keyboard_styles_have_one_menu_key_spanning_both_function_columns() {
+        let menu = ROWS.iter().find(|row| row.keys[0].0 == "menu").unwrap();
+        let pair = ROWS.iter().find(|row| row.keys[0].0 == "f7").unwrap();
+        assert_eq!((menu.x, menu.keys[0].1), (pair.x, pair.keys[1].1));
+        assert_eq!(menu.top, pair.bottom + 2);
         for vintage in [None, Some(false), Some(true)] {
             check_keyboard(vintage);
         }
@@ -286,7 +300,11 @@ mod tests {
         render(Some(&capture), vec![]);
         for (key, position) in [
             ("q", vec2(157., 100.)), ("restore", vec2(844., 100.)),
-            ("commodore", vec2(55., 205.)), ("menu", vec2(725., 262.)), ("menu", vec2(850., 262.)),
+            ("commodore", vec2(55., 205.)), ("menu", vec2(936., 265.)), ("menu", vec2(1007., 265.)),
+            ("space", vec2(635., 262.)), ("cursor_left", vec2(751., 262.)),
+            ("cursor_up", vec2(811., 207.)), ("cursor_down", vec2(811., 262.)),
+            ("cursor_right", vec2(871., 262.)),
+            ("right_shift", vec2(751., 207.)),
             ("f1", vec2(936., 48.)), ("f3", vec2(936., 103.)),
             ("f5", vec2(936., 156.)), ("f7", vec2(936., 207.)),
             ("f2", vec2(1007., 48.)), ("f4", vec2(1007., 103.)),

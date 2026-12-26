@@ -461,6 +461,30 @@ fn protection_remount_checks_full_path_and_requested_mode() {
 }
 
 #[test]
+fn disk_set_mount_and_run_reads_ftp_and_confirms_real_path_before_running() {
+    use crate::d64::{ImportFile, ImportType, create_blank, import_files};
+    let (root,site)=crate::ftp_test_server::served("set-run");
+    let path=create_blank(&root.join("home"),"First.d64","DEMO","MC").unwrap();
+    let prg=[1,8,10,0,0];
+    let files=[ImportFile{name:"DEMO",file_type:ImportType::Prg,data:&prg}];
+    let image=import_files(&std::fs::read(&path).unwrap(),&files,false).unwrap().image;
+    std::fs::write(path,image).unwrap();
+    let (client,server)=listener();
+    let worker=thread::spawn(move||{
+        let empty=r#"{"drives":[{"a":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
+        let mounted=r#"{"drives":[{"a":{"enabled":true,"image_file":"First.d64","image_path":"/home"}}],"errors":[]}"#;
+        let ok=r#"{"errors":[]}"#;
+        [empty,ok,mounted,ok].map(|reply|respond(&server,"200 OK",reply))
+    });
+    assert_eq!(client.mount_and_run_set_disk(&site,Drive::A,None,"/home/First.d64").unwrap(),"DEMO");
+    let requests=worker.join().unwrap();
+    assert_eq!(requests[1].line,"PUT /v1/drives/a:mount?type=d64&mode=readonly&image=%2Fhome%2FFirst.d64 HTTP/1.1");
+    assert_eq!(requests[2].line,"GET /v1/drives HTTP/1.1");
+    assert_eq!(requests[3].line,"POST /v1/runners:run_prg HTTP/1.1");
+    assert_eq!(requests[3].body,prg);
+}
+
+#[test]
 fn disk_set_mounts_confirm_full_paths_before_and_after_each_readonly_swap() {
     const EMPTY: &str =
         r#"{"drives":[{"b":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
@@ -1679,5 +1703,90 @@ fn firmware_compatibility_tracks_per_device_and_migrates_only_unambiguous_settin
     assert!(client.previous_firmware().is_none());
     assert!(client.firmware_notice().is_none());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(),2);
+    worker.join().unwrap();
+}
+
+#[test]
+fn lighting_only_writes_supported_differences_and_verifies_both_zones() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        for n in [6, 12] {
+            let groups = r#"{"errors":[],"categories":["Network Settings","LED Strip Settings","Keyboard Lighting"]}"#;
+            assert_eq!(
+                respond(&server, "200 OK", groups).line,
+                "GET /v1/configs HTTP/1.1"
+            );
+            let strip = r#"{"errors":[],"LED Strip Settings":{"LedStrip Mode":{"current":"Default","values":["Default","Off"]}}}"#;
+            assert!(
+                respond(&server, "200 OK", strip)
+                    .line
+                    .contains("/LED%20Strip%20Settings/*")
+            );
+            let keys = serde_json::json!({"errors":[],"Keyboard Lighting":{"Strip Intensity":{"current":n,"min":0,"max":31}}});
+            assert!(
+                respond(&server, "200 OK", &keys.to_string())
+                    .line
+                    .contains("/Keyboard%20Lighting/*")
+            );
+            if n == 6 {
+                let post = respond(&server, "200 OK", r#"{"errors":[]}"#);
+                assert_eq!(post.line, "POST /v1/configs HTTP/1.1");
+                assert_eq!(
+                    post.body,
+                    br#"{"Keyboard Lighting":{"Strip Intensity":12}}"#
+                );
+            }
+        }
+    });
+    let desired = serde_json::from_value(serde_json::json!({
+        "LED Strip Settings":{"LedStrip Mode":"Default"},
+        "Keyboard Lighting":{"Strip Intensity":12}
+    }))
+    .unwrap();
+    let result = client.apply_lighting(&desired).unwrap();
+    assert_eq!(result.current, desired);
+    for bad in [
+        serde_json::json!({"Keyboard Lighting":{"Strip Intensity":32}}),
+        serde_json::json!({"Keyboard Lighting":{"LedStrip Mode":"Sparkle"}}),
+        serde_json::json!({"Network Settings":{"Password":"X"}}),
+    ] {
+        assert!(
+            result
+                .validate(&serde_json::from_value(bad).unwrap())
+                .is_err()
+        );
+    }
+    worker.join().unwrap();
+}
+
+#[test]
+fn lighting_rejects_unverified_changes_on_single_zone_devices() {
+    let (client, server) = listener();
+    let worker = thread::spawn(move || {
+        for pass in 0..2 {
+            respond(
+                &server,
+                "200 OK",
+                r#"{"errors":[],"categories":["LED Strip Settings"]}"#,
+            );
+            respond(
+                &server,
+                "200 OK",
+                r#"{"errors":[],"LED Strip Settings":{"LedStrip Mode":{"current":"Default","values":["Default","Off"]}}}"#,
+            );
+            if pass == 0 {
+                respond(&server, "200 OK", r#"{"errors":[]}"#);
+            }
+        }
+    });
+    let changes =
+        serde_json::from_str(r#"{"LED Strip Settings":{"LedStrip Mode":"Off"}}"#).unwrap();
+    assert!(
+        client
+            .apply_lighting(&changes)
+            .err()
+            .unwrap()
+            .contains("verify")
+    );
     worker.join().unwrap();
 }

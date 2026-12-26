@@ -21,12 +21,66 @@ fn pages(ui: &mut Ui, id: &str, labels: &[&str]) -> usize {
     active
 }
 
+// Keep both input pages the same width when switching between the key grid
+// and the port assignments. The selection belongs to this Live View only.
+fn input_header(ui: &mut Ui, chosen: &mut Option<PaneCommand>) -> usize {
+    let width = (ui.ctx().content_rect().width() - 50.).clamp(310., 376.);
+    ui.set_width(width);
+    let compact = ui.ctx().content_rect().height() < 420.;
+    ui.spacing_mut().item_spacing = vec2(6., if compact { 4. } else { 8. });
+    ui.spacing_mut().button_padding = vec2(6., 4.);
+    let title = super::super::quick::TITLE;
+    let (r, command) = ui.allocate_exact_size(vec2(width, if compact { 29. } else { 38. }), Sense::click());
+    command.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), title));
+    let hot = command.hovered() || command.has_focus();
+    let p = ui.painter();
+    p.rect(r, 9., if hot { BLUE_SOFT() } else { INPUT_BG() },
+        Stroke::new(1., if hot { BLUE() } else { FIELD_BORDER() }), egui::StrokeKind::Inside);
+    let icon = Rect::from_center_size(r.left_center() + vec2(20., 0.), vec2(20., 20.));
+    icons::glyph(p, icon, Glyph::Terminal, BLUE());
+    p.text(r.left_center() + vec2(39., 0.), Align2::LEFT_CENTER, title, semibold(14.), TEXT());
+    icons::glyph(p, icon.translate(vec2(width - 40., 0.)), Glyph::ChevronRight, TEXT_SOFT());
+    if command.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *chosen = Some(PaneCommand::QuickCommands);
+        ui.close();
+    }
+
+    let key = egui::Id::unique(("live-menu-page", ui.ctx().viewport_id(), "input"));
+    let mut active = ui.data(|d| d.get_temp::<usize>(key)).unwrap_or(0);
+    let (rail, _) = ui.allocate_exact_size(vec2(width, if compact { 30. } else { 36. }), Sense::hover());
+    ui.painter().rect_filled(rail, 9., INPUT_BG());
+    for (index, (glyph, label)) in [
+        (Glyph::Keyboard, tr!("Клавиатура", "Keyboard")),
+        (Glyph::Joystick, tr!("Джойстик", "Joystick")),
+    ].into_iter().enumerate() {
+        let area = Rect::from_min_size(rail.min + vec2(index as f32 * width / 2., 0.), vec2(width / 2., rail.height())).shrink(3.);
+        let tab = ui.interact(area, key.with(index), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if tab.clicked() {
+            active = index;
+            ui.data_mut(|d| d.insert_temp(key, index));
+        }
+        let selected = active == index;
+        tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label));
+        let ink = if selected { theme::on_accent(BLUE()) } else { TEXT() };
+        let p = ui.painter();
+        if selected || tab.hovered() || tab.has_focus() {
+            p.rect_filled(area, 7., if selected { BLUE() } else { BLUE_SOFT() });
+        }
+        let text = p.layout_no_wrap(label.to_owned(), semibold(13.), ink);
+        let x = area.center().x - (text.size().x + 25.) / 2.;
+        icons::glyph(p, Rect::from_center_size(pos2(x + 9., area.center().y), vec2(18., 18.)), glyph, ink);
+        p.text(pos2(x + 25., area.center().y), Align2::LEFT_CENTER, label, semibold(13.), ink);
+    }
+    active
+}
+
 impl LiveScreen {
     pub(super) fn joystick_controls(&self, ui: &mut Ui, ready: bool, chosen: &mut Option<PaneCommand>) {
         ui.set_width((ui.ctx().content_rect().width() - 50.).clamp(310., 376.));
-        ui.spacing_mut().item_spacing = vec2(7., 6.);
-        ui.add_space(2.);
-        egui::Frame::NONE.fill(INPUT_BG()).inner_margin(Margin::symmetric(10, 7))
+        let compact = ui.ctx().content_rect().height() < 420.;
+        ui.spacing_mut().item_spacing = vec2(7., if compact { 3. } else { 6. });
+        if !compact { ui.add_space(2.); }
+        egui::Frame::NONE.fill(INPUT_BG()).stroke(Stroke::new(1., FIELD_BORDER())).inner_margin(Margin::symmetric(9, if compact { 3 } else { 7 }))
             .corner_radius(rad(7.)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(19., 19.), Sense::hover());
@@ -46,6 +100,7 @@ impl LiveScreen {
         native: [usize; 2],
         prefs: &mut config::LiveCapture,
         machine_ready: bool,
+        sets: &[DiskSet],
         chosen: &mut Option<PaneCommand>,
     ) -> bool {
         let running = matches!(status, VideoStatus::Waiting);
@@ -112,6 +167,11 @@ impl LiveScreen {
                     ui.close();
                 }
                 menu_sep(ui);
+                if menubar::context_item(ui, Glyph::Gear, tr!("Настройки экрана C64…", "Live View settings…"), "", available, false).clicked() {
+                    self.release_keyboard();
+                    self.profile_open = true;
+                    ui.close();
+                }
                 #[cfg(windows)]
                 if menubar::context_item(ui, Glyph::Gear, tr!("Настроить брандмауэр…", "Configure firewall…"), "", available, false).clicked() {
                     self.release_keyboard();
@@ -228,7 +288,7 @@ impl LiveScreen {
             });
             ui.add_enabled_ui(running && available && !powering_off, |ui| {
                 settings_menu(ui, icon(Glyph::Keyboard), tr!("Ввод", "Input"), 310., |ui| {
-                    if pages(ui, "input", &[tr!("Клавиатура", "Keyboard"), tr!("Джойстик", "Joystick")]) == 0 {
+                    if input_header(ui, chosen) == 0 {
                         self.keyboard().controls(ui, &self.target.client);
                     } else {
                         self.joystick_controls(ui, machine_ready, chosen);
@@ -239,7 +299,7 @@ impl LiveScreen {
                 let ready = machine_ready && !powering_off;
                 match pages(ui, "machine", &["C64", tr!("Диски", "Drives"), tr!("Производительность", "Performance")]) {
                     1 => {
-                        if let Some(cmd) = super::super::drives::menu(ui, &self.control_target, ready) {
+                        if let Some(cmd) = super::super::drives::menu(ui, &self.control_target, ready, sets) {
                             *chosen = Some(cmd);
                             ui.close();
                         }
@@ -258,7 +318,7 @@ impl LiveScreen {
                 }
                 let command = super::super::pane_menu::command_rows(
                     ui, &self.control_target,
-                    ready, false, false,
+                    ready, false, false, sets,
                 );
                 if command == Some(PaneCommand::Live) && finished && self.keyboard().idle() {
                     restart = true;

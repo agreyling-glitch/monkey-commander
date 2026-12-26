@@ -1,7 +1,12 @@
 use super::*;
 
-pub(super) fn live_viewport_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("ultimate-live-screen")
+pub(super) fn live_viewport_id(target: &UltimateTarget) -> egui::ViewportId {
+    // A Wi-Fi control connection can use a separate Ethernet endpoint for video.
+    let host = match &target.live {
+        remote::LiveRoute::Ethernet(host, _) => host,
+        _ => &target.site.host,
+    };
+    egui::ViewportId::from_hash_of(("ultimate-live-screen", host.to_ascii_lowercase(), target.http_port))
 }
 
 impl UltimateDialog {
@@ -11,9 +16,23 @@ impl UltimateDialog {
         embedded_close: bool,
         prefs: &mut config::LiveCapture,
         ports: &mut [config::JoystickSource; 2],
+        sets:&[DiskSet],
+        mut drawer: Option<quick::Drawer<'_>>,
+        profiles: &config::live_profiles::Profiles,
+        defaults: config::live_profiles::Preferences,
     ) -> Option<(config::LivePicture, config::Playback)> {
         let mut screen = self.live_screen.take()?;
-        screen.keyboard().restore_ports(*ports);
+        let sets = if self.set_editor.is_none() { sets } else { &[] };
+        let active = [Drive::A, Drive::B].map(|drive| {
+            DiskSet::find(sets, &screen.control_target.client, drive).filter(|s| s.confirmed.is_some())
+        });
+        screen.keyboard().disk_shortcuts=drawer.is_none() && active.iter().any(Option::is_some);
+        let viewport = live_viewport_id(&screen.target);
+        if self.last_live_settings.is_none() {
+            screen.keyboard().restore_ports(*ports);
+            self.last_live_settings = Some((screen.picture, screen.playback()));
+        }
+        let previous_ports = screen.keyboard().ports();
         let title = format!(
             "{} — {}",
             tr!("Экран C64", "Live screen"),
@@ -22,9 +41,15 @@ impl UltimateDialog {
         let mut request = None;
         let mut save_picture = None;
         let embedded_fullscreen = ctx.embed_viewports() && screen.fullscreen;
+        let initial = self.profile.initial;
         let mut draw = |ui: &mut Ui, close: bool, escape: bool| {
             let ctx = ui.ctx().clone();
+            self.profile.track(ui, screen.fullscreen || screen.in_game(), close);
+            let step=screen.keyboard().disk_step.take();
             let keyboard_escape = screen.take_keyboard_escape();
+            let dismiss_drawer = drawer.is_some() && (escape || keyboard_escape);
+            let escape = escape && drawer.is_none();
+            let keyboard_escape = keyboard_escape && drawer.is_none();
             let dismissed_preview=!screen.monkey_freeze && (escape || keyboard_escape) && (screen.dismiss_monkey_preview() ||
                 (!egui::Popup::is_any_open(&ctx) && screen.freeze_escape()));
             let escape=escape && !dismissed_preview;
@@ -41,6 +66,12 @@ impl UltimateDialog {
                     }
                     return true;
                 }
+            }
+            if screen.profile_open && !close {
+                live_profile::controls(&ctx, profiles, &mut self.profile, defaults, &mut screen,
+                    escape || keyboard_escape || take_dialog_close(&ctx));
+                save_picture = Some((screen.picture, screen.playback()));
+                return true;
             }
             if self.live_information && !close {
                 let mut dismiss = escape || keyboard_escape || take_dialog_close(&ctx);
@@ -77,7 +108,7 @@ impl UltimateDialog {
             if (escape || keyboard_escape) && menu_open {
                 egui::Popup::close_all(&ctx);
             }
-            if screen.in_game() && !close && !screen.frozen_game() {
+            if drawer.is_none() && screen.in_game() && !close && !screen.frozen_game() {
                 let fresh_escape = escape && !ui.input(|i| i.events.iter().any(|e| matches!(e,
                     egui::Event::Key { key: Key::Escape, pressed: true, repeat: true, .. })));
                 screen.game_input(ui, !menu_open && (keyboard_escape || fresh_escape));
@@ -88,7 +119,15 @@ impl UltimateDialog {
                 .as_ref()
                 .is_some_and(|p| matches!(p.disk_change, Some(DiskChange::PowerOff)));
             let mut chosen = None;
-            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), self.error.is_some(), prefs, &mut chosen, |ui| self.command_feedback(ui));
+            if !close && !screen.frozen_game() && !menu_open && self.pending.is_none()
+                && let Some(primary) = active.iter().flatten().next()
+                && let Some(next) = step
+            {
+                request = primary.step(next).map(Request::MountSet);
+            }
+            let keep = screen.show(ui, close, powering_off, self.pending.is_none(), self.error.is_some(),
+                prefs, sets, drawer.as_mut().map(|d| (d, dismiss_drawer)), &mut chosen,
+                |ui| self.command_feedback(ui));
             match chosen {
                 Some(PaneCommand::Machine(action)) if !needs_confirmation(action) => request = Some(Request::Machine(action)),
                 Some(PaneCommand::Machine(action)) => self.confirm_machine = Some(action),
@@ -100,6 +139,14 @@ impl UltimateDialog {
                 Some(PaneCommand::VideoStandard(mode)) => request = Some(Request::SetVideoStandard(mode)),
                 Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),
                 Some(PaneCommand::Sid(control)) => request = Some(Request::Sid(control)),
+                Some(PaneCommand::QuickCommands) => {
+                    screen.keyboard().suspend_for_menu();
+                    self.quick_requested = Some(screen.control_target.clone());
+                }
+                Some(PaneCommand::Lighting) => {
+                    screen.release_keyboard();
+                    self.lighting_requested = Some(screen.control_target.clone());
+                }
                 Some(PaneCommand::Reu) => {
                     screen.release_keyboard();
                     self.reu_requested = Some(screen.control_target.clone());
@@ -112,6 +159,12 @@ impl UltimateDialog {
                     screen.release_keyboard();
                     self.menu_requested = Some(screen.control_target.clone());
                 }
+                Some(PaneCommand::SelectDisk(drive, expected, image)) => {
+                    request = DiskSet::find(sets, &screen.control_target.client, drive)
+                        .and_then(|s| s.selection(&expected, &image))
+                        .map(Request::MountSet);
+                }
+                Some(PaneCommand::DiskSets) => unreachable!("only offered by the file manager"),
                 Some(PaneCommand::Information) => {
                     screen.release_keyboard();
                     self.live_information = true;
@@ -128,11 +181,11 @@ impl UltimateDialog {
             }
             keep
         };
-        let size = vec2(800.0, 680.0);
+        let size = initial.map_or(vec2(800., 680.), |w| vec2(w.width as f32, w.height as f32));
         let min_size = vec2(360.0, 280.0);
         let keep = if embedded_fullscreen {
             let rect = ctx.content_rect();
-            egui::Area::new(Id::unique("ultimate-live-fullscreen"))
+            egui::Area::new(Id::unique(("ultimate-live-fullscreen", viewport)))
                 .order(egui::Order::Foreground)
                 .fixed_pos(rect.min)
                 .movable(false)
@@ -144,7 +197,7 @@ impl UltimateDialog {
         } else if ctx.embed_viewports() {
             let mut open = true;
             let window = egui::Window::new(title)
-                .id(Id::unique("ultimate-live-screen"))
+                .id(Id::unique(("ultimate-live-screen", viewport)))
                 .order(egui::Order::Foreground)
                 .collapsible(false)
                 .open(&mut open)
@@ -159,24 +212,38 @@ impl UltimateDialog {
                 keep
             }
         } else {
-            let builder = egui::ViewportBuilder::default()
+            let mut builder = egui::ViewportBuilder::default()
                 .with_title(title)
                 .with_inner_size(size)
                 .with_min_inner_size(min_size)
                 .with_resizable(true)
                 .with_visible(!crate::tray::window_hidden());
-            ctx.show_viewport_immediate(live_viewport_id(), builder, |ui, _| {
+            if let Some(pos) = initial.and_then(|w| live_profile::position(w, ctx)) {
+                builder = builder.with_position(pos);
+            }
+            ctx.show_viewport_immediate(viewport, builder, |ui, _| {
                 let (close, escape) =
                     ui.input(|i| (i.viewport().close_requested(), i.key_pressed(Key::Escape)));
                 draw(ui, close, escape)
             })
         };
-        *ports = screen.keyboard().ports();
+        // Only report changes made in this viewer.
+        let bindings = screen.keyboard().ports();
+        if bindings != previous_ports {
+            *ports = bindings;
+        }
+        if let Some(current) = save_picture {
+            if self.last_live_settings == Some(current) {
+                save_picture = None;
+            }
+            self.last_live_settings = Some(current);
+        }
         if keep {
             self.live_screen = Some(screen);
         } else {
             self.confirm_machine = None;
             self.live_information = false;
+            self.last_live_settings = None;
             if !ctx.embed_viewports() && !crate::tray::window_hidden() {
                 ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             }

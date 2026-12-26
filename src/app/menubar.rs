@@ -307,7 +307,7 @@ impl MonkeyCommanderApp {
             }
             Menu::Help => {
                 out.group(tr!("Справка", "Learn"));
-                out.item(Glyph::Book, tr!("Руководство пользователя (в разработке)", "User guide (WIP)"), "", true, Action::UserGuide);
+                out.item(Glyph::Book, tr!("Руководство пользователя", "User guide"), "", true, Action::UserGuide);
                 out.item(Glyph::Question, tr!("Горячие клавиши", "Keyboard shortcuts"), "F1", true, Action::Help);
                 out.item(Glyph::Book, tr!("История изменений", "Changelog"), "", true, Action::Changelog);
                 out.group(tr!("Приложение", "Application"));

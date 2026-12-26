@@ -29,6 +29,14 @@ body>footer{padding:9px 12px 14px;justify-content:center}
 #list button{width:100%;background:transparent;text-align:left;border:none;margin:2px 0;min-height:42px}
 #list button:hover,#list button.active{background:#41434e}
 #list small{color:#bbbcca;font-size:12px}
+#list .chapterRow{display:flex;align-items:center}
+#list .chapterRow button:first-child{flex:1}
+#list .chapterRow button[aria-controls]{width:38px;justify-content:center;font:22px/1 Arial}
+#list .chapterRow button[aria-expanded=true]{transform:rotate(90deg);background:#41434e}
+#list .sections{margin:0 0 8px 16px;border-left:2px solid #616578}
+#list .sections button{font-size:13px;min-height:32px}
+#list .sections .sub{padding-left:24px;color:#c6c6d0}
+#list .chapterRow small,#list .sections small{white-space:nowrap}
 main{display:grid;place-items:center;min-height:0;position:relative;overflow:hidden;background:radial-gradient(ellipse,#3b3b44,#1c1d21 78%)}
 #holder{position:relative;isolation:isolate;transition:translate .36s ease}
 #book,#book .stf__wrapper{width:100%;height:100%;min-width:0!important;min-height:0!important}
@@ -83,16 +91,40 @@ main{display:grid;place-items:center;min-height:0;position:relative;overflow:hid
 .copy mark[data-ink=brown]{color:#804528}
 .copy mark[data-ink=black]{color:#161412}
 .copy mark[data-ink=white]{color:#fff;paint-order:stroke fill;-webkit-text-stroke:1.5px #463f35}
-.copy li>strong:first-child{display:block;margin-bottom:2px}
-.copy img{display:block;width:100%;height:156px;object-fit:contain;cursor:zoom-in}
+.copy ol li>strong:first-child{display:block;margin-bottom:2px}
+.copy img{display:block;width:100%;height:272px;object-fit:contain;cursor:zoom-in}
+.copy img[src$="network.png"],.copy img[src$="pair-route.png"],.copy img[src$="sunset.png"]{height:156px}
 .copy img[src$="sunset.png"]{object-fit:cover;image-rendering:pixelated}
+img[src$="c64u-menu.png"],img[src$="c64u-services.png"],img[src$="c64u-web.png"],img[src$="c64u-debug.png"]{image-rendering:pixelated}
+.copy img[src$="c64u-debug.png"]{height:auto;aspect-ratio:48/1;border-block:8px solid #2c29b1;box-sizing:content-box}
+#photo img[src$="c64u-debug.png"]{width:90vw;border-block:16px solid #2c29b1}
+.plate,.detail,.legend{display:block}
+.detail{width:min(100%,calc(270px * var(--ratio)));aspect-ratio:var(--ratio);margin:auto;overflow:hidden;position:relative;border-radius:4px;outline:1px solid #6d5e483d}
+.detail:focus-within{outline:2px solid #3464a5}
+.copy .detail img,#photo .detail img{position:absolute;height:auto;max-height:none;max-width:none}
+.pin,.legend b{display:inline-grid;place-content:center;border-radius:50%;color:white;background:#b33622;font:700 12px/1 Arial,sans-serif;width:17px;height:17px}
+.pin{position:absolute;transform:translate(-50%,-50%);box-shadow:0 0 0 1.5px #fffbe8,0 1px 4px 1px #0c1128a6;pointer-events:none}
+.legend{margin:10px auto 0;padding-top:6px;border-top:1px solid #ae987d85;font:500 clamp(13px,calc(14px + var(--type-step,0px)),19px)/1.3 'Segoe UI',sans-serif}
+.legend>span{display:flex;align-items:baseline;gap:7px;margin-top:3px}
+.legend b{flex:none}
 .copy a{color:#254f7d}
+.copy .reference{font:700 .85em 'Segoe UI',sans-serif;text-decoration:underline;text-underline-offset:2px}
+.copy pre{border-left:4px solid #4854aa;background:#e4e6fb;color:#202958;padding:10px 13px;line-height:1.35}
 .copy pre{white-space:pre-wrap;font-size:14px}
 .copy table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:15px}
 .copy td,.copy th{border:1px solid #bcad8d;padding:4px}
-.copy .machine{width:100%;height:208px;margin-top:18px}
+.copy th{text-align:left;background:#e8dfc6;font:700 .94em/1.3 'Segoe UI',sans-serif}
+.copy table tr:nth-child(even) td{background:#f6ecd3}
+.copy .machine{width:100%;height:196px;margin-top:18px}
 .copy .toc{width:100%;justify-content:space-between;background:transparent;border:0;border-radius:0;border-bottom:1px dotted #988761;margin:0;padding:9px 1px;font:17px Georgia;cursor:pointer}
 .copy .toc:hover{color:#a23f24}
+.compact .toc{min-height:0;font:16px/19px Georgia,serif;padding:3px 1px}
+.copy a.toc{display:flex;color:var(--ink);text-decoration:none}
+.topics{margin:24px 0 0}
+.topics .eyebrow{padding-bottom:7px;border-bottom:2px solid var(--ink)}
+.topics :is(button,a){display:flex;justify-content:space-between;align-items:baseline;gap:8px;text-align:left;color:var(--ink);text-decoration:none;font:16px/19px Georgia,serif;padding:2px 0;min-height:0;background:none;width:100%;border:0;border-radius:0;border-bottom:1px dotted #aa977a}
+.topics :is(button,a) span{font:bold 15px Consolas,monospace}
+.topics button:hover{color:#a23f24}
 .chapter .copy{font-size:calc(17px + var(--type-step,0px))}
 .chapter h1{font-size:calc(38px + var(--type-step,0px))}
 .chapter h2{font-size:calc(26px + var(--type-step,0px))}
@@ -112,9 +144,12 @@ main{display:grid;place-items:center;min-height:0;position:relative;overflow:hid
 .jacket .edition{letter-spacing:1.4px;font-size:12px;margin-top:6px;display:block}
 #notice{position:fixed;bottom:64px;left:50%;translate:-50%;z-index:30;background:#27272d;color:white;padding:10px 15px;border:1px solid var(--edge);border-radius:7px}
 #measure{position:absolute;left:-10000px;top:0;visibility:hidden}
-#photo{max-width:96vw;background:#202029;border:0;border-radius:9px}
+#photo{max-width:96vw;background:#202029;border:0;border-radius:9px;padding:32px 16px 16px}
+#photo .detail{width:min(89vw,calc(69vh * var(--ratio)))}
+#photo .legend{max-width:80vw;font-size:16px}
+#photo .pin{width:22px;height:22px;font-size:15px}
 #photo img{max-width:90vw;max-height:84vh;display:block}
-#photo button{position:absolute;right:4px;top:4px;font-size:22px}
+#photo button{position:absolute;right:4px;top:0;min-height:30px;padding:0 8px;font-size:22px;z-index:1}
 #photo::backdrop{background:#000b}
 #printBook{display:none}
 [hidden]{display:none!important}
@@ -127,6 +162,7 @@ main{display:grid;place-items:center;min-height:0;position:relative;overflow:hid
  body{display:block;height:auto;overflow:visible;background:white;print-color-adjust:exact}
  body>*:not(#printBook){display:none!important}
  #printBook{display:block}
- #printBook>div{break-after:page;zoom:1.68}
+ #printBook>div{break-after:page;zoom:1.68;margin:auto}
+ #printBook>div:last-child{break-after:auto}
  #printBook .leaf{background:var(--paper)}
 }

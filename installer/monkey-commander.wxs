@@ -84,13 +84,13 @@
     </InstallExecuteSequence>
     <UI>
       <Dialog Id="LiveFirewallDlg" Width="370" Height="270" Title="[ProductName] Setup">
-        <Control Id="Title" Type="Text" X="15" Y="15" Width="340" Height="22" Text="{\WixUI_Font_Title}C64 Ultimate Live screen" />
+        <Control Id="Title" Type="Text" X="15" Y="15" Width="340" Height="22" Text="{\WixUI_Font_Title}C64 Ultimate Live View" />
         <Control Id="Description" Type="Text" X="20" Y="55" Width="330" Height="44"
-                 Text="To receive video and sound over Ethernet, Windows Firewall may need two inbound rules for Monkey Commander." />
+                 Text="Live View uses three Windows Firewall rules to receive video, audio and Native SID data from your C64 Ultimate over Ethernet." />
         <Control Id="Enable" Type="CheckBox" X="20" Y="104" Width="330" Height="28" Property="CONFIGURELIVEFIREWALL"
                  CheckBoxValue="1" Text="Configure firewall after installation" />
         <Control Id="Later" Type="Text" X="20" Y="146" Width="330" Height="46"
-                 Text="Setup will ask for your Ultimate's IP address and show the network and ports before requesting administrator approval. You can also do this later under Live screen / Stream." />
+                 Text="Setup will ask for your Ultimate's IP address and show the network and ports before requesting administrator approval. You can also do this later in Live View under Stream." />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="Back">
           <Publish Event="NewDialog" Value="WelcomeDlg" />
         </Control>

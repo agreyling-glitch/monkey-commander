@@ -72,6 +72,42 @@ function leaf(chapter, title) {
     pages.push({chapter,node,copy});
     return copy;
 }
+// The optional image title describes a viewport in the original screenshot
+// and numbered captions. Keep the original image available for full-size use.
+function annotate(image) {
+    const [frame,...labels]=image.title.split('|').map(s=>s.trim());
+    const [size,x,y,w,h]=frame.split(/\s+/).map(Number);
+    const entries=labels.map(line=>line.match(/^(\d+)\s+(\d+)\s+(.+)$/));
+    if (![size,x,y,w,h].every(Number.isSafeInteger) || Math.min(x,y)<0 ||
+        Math.min(w,h)<1 || x+w>size || !entries.length ||
+        entries.some(m=>!m || +m[1]<x || +m[1]>x+w || +m[2]<y || +m[2]>y+h)) return;
+    const figure=el('span',undefined,'plate');
+    const view=el('span',undefined,'detail');
+    const key=el('span',undefined,'legend');
+    view.style.setProperty('--ratio',String(w/h));
+    image.replaceWith(figure);
+    figure.append(view,key);
+    image.removeAttribute('title');
+    image.style.width=(100*size/w)+'%';
+    image.style.left=(-100*x/w)+'%';
+    image.style.top=(-100*y/h)+'%';
+    view.append(image);
+    entries.forEach(([,left,top,label],i)=>{
+        const pin=el('span',String(i+1),'pin');
+        pin.style.left=((Number(left)-x)*100/w)+'%';
+        pin.style.top=((Number(top)-y)*100/h)+'%';
+        pin.setAttribute('aria-hidden','true');
+        view.append(pin);
+        const desc=el('span',label);
+        desc.prepend(el('b',String(i+1)));
+        key.append(desc);
+    });
+}
+// A link labeled with a heading opens that section. Resolve after pagination
+// so forward references and links across changes in type size stay accurate.
+function referencePage(chapter, label) {
+    return chapter.sections.find(section=>section.title===label)?.page ?? chapter.start;
+}
 // Measure unscaled sheets again after text size or chapter changes.
 function paginate(chapter, index) {
     const body = el('div');
@@ -82,14 +118,31 @@ function paginate(chapter, index) {
         quote.dataset.label = quote.className.replace('markdown-alert-','').toUpperCase();
     }
     for (const link of body.querySelectorAll('a')) {
+        const ref=link.getAttribute('href').match(/^#chapter-(\d{2})$/);
+        if (ref) {
+            const target=chapters.find(c=>c.file.startsWith(ref[1]+'-'));
+            if (!target) { link.replaceWith(link.textContent); continue; }
+            link.className='reference';
+            link.title='Go to '+target.title;
+            link.onclick=e=>{e.preventDefault();jump(referencePage(target,link.textContent));};
+            continue;
+        }
         link.target='_blank';
         link.rel='noopener noreferrer';
     }
     for (const image of body.querySelectorAll('img')) {
+        annotate(image);
+        image.tabIndex=0;
+        image.setAttribute('role','button');
+        image.setAttribute('aria-label','Enlarge '+image.alt);
+        image.addEventListener('keydown',e=>{
+            if (e.key==='Enter'||e.key===' ') {e.preventDefault();image.click();}
+        });
         // Zooming a screenshot should not initiate a page turn.
         for (const event of ['mousedown','touchstart']) image.addEventListener(event,e=>e.stopPropagation());
     }
     chapter.start = pages.length;
+    chapter.sections = [];
     const fresh = () => {
         const copy = leaf(index, chapter.title);
         $('#measure').replaceChildren(copy.parentNode);
@@ -103,6 +156,33 @@ function paginate(chapter, index) {
         copy.append(block);
         if (!full()) return;
         block.remove();
+        // Fill the available space with whole steps or rows. Keep the
+        // numbering across pages and repeat table headings once per page.
+        if (block.matches('ol,ul') && block.children.length > 1) {
+            let i = Number(block.getAttribute('start') || 1) - 1;
+            for (const item of Array.from(block.children)) {
+                const list = block.cloneNode(false);
+                list.style.counterReset = 'item '+i++;
+                list.append(item);
+                add(list);
+            }
+            return;
+        }
+        if (block.matches('table') && block.rows.length > 2) {
+            let part;
+            for (const row of Array.from(block.rows).slice(1)) {
+                if (part?.parentNode === copy) {
+                    part.append(row);
+                    if (!full()) continue;
+                    row.remove();
+                    copy = fresh();
+                }
+                part = el('table');
+                part.append(block.rows[0].cloneNode(true), row);
+                add(part);
+            }
+            return;
+        }
         if (copy.children.length) {
             const last = copy.lastElementChild;
             const keep = last.matches('h2,h3,h4') && copy.children.length > 1;
@@ -112,33 +192,44 @@ function paginate(chapter, index) {
             if (!full()) return;
             block.remove();
         }
-        // Long lists, tables and paragraphs can exceed even an empty sheet.
-        if (block.matches('ol,ul') && block.children.length > 1) {
-            let i = 0;
-            for (const item of Array.from(block.children)) {
-                const list = block.cloneNode(false);
-                list.style.counterReset = 'item '+i++;
-                list.append(item);
-                add(list);
-            }
-        } else if (block.matches('table') && block.rows.length > 2) {
-            for (const row of Array.from(block.rows).slice(1)) {
-                const part = el('table');
-                part.append(block.rows[0].cloneNode(true), row.cloneNode(true));
-                add(part);
-            }
-        } else {
-            const text = block.textContent.trim();
-            if (text.length < 2) return;
-            const middle = Math.floor(text.length/2);
-            const space = text.lastIndexOf(' ',middle);
-            const cut = space > middle/2 ? space : middle;
-            add(el('p',text.slice(0,cut)));
-            add(el('p',text.slice(cut).trim()));
-        }
+        // A single very long block can exceed even an empty sheet.
+        const text = block.textContent.trim();
+        if (text.length < 2) return;
+        const middle = Math.floor(text.length/2);
+        const space = text.lastIndexOf(' ',middle);
+        const cut = space > middle/2 ? space : middle;
+        add(el('p',text.slice(0,cut)));
+        add(el('p',text.slice(cut).trim()));
     }
     for (const block of Array.from(body.children)) add(block);
     if (!copy.children.length) pages.pop();
+    for (let page=chapter.start; page<pages.length; page++) {
+        for (const h of pages[page].copy.querySelectorAll('h2,h3')) {
+            chapter.sections.push({title:h.textContent,page,sub:h.tagName==='H3'});
+        }
+    }
+    // A full-page illustration often leaves room for a short directory on
+    // the facing title page. Use real section destinations after reflow.
+    const first=pages[chapter.start].copy;
+    if (first && !first.querySelector('h2,h3,img')) {
+        $('#measure').replaceChildren(first.parentNode);
+        const items=chapter.sections.filter(s=>!s.sub);
+        const count=Math.min(items.length,Math.floor((470-first.offsetHeight)/25));
+        if (count>=3) {
+            const topics=el('div',undefined,'topics');
+            topics.append(el('div',count===items.length?'In this chapter':'Selected topics','eyebrow'));
+            first.append(topics);
+            for (let j=0;j<count;j++) {
+                const {title,page}=items[Math.round(j*(items.length-1)/(count-1))];
+                const link=command(title,()=>jump(page));
+                link.dataset.page=page;
+                link.append(el('span',pad(page)));
+                topics.append(link);
+                if (first.offsetHeight>506) { link.remove();break; }
+            }
+            if (topics.children.length<4) topics.remove();
+        }
+    }
     // Start every chapter on the left of a fresh spread.
     if (pages.length % 2 === 0) {
         const end = leaf(index,chapter.title);
@@ -153,7 +244,8 @@ function compose(docs,resizing=false) {
     const atBack = current>0 && current===pages.length-1;
     // Anchor the first visible words instead of the old page number. A
     // paragraph can move several sheets when a long chapter reflows.
-    const length = page=>page.copy.textContent.replace(/\s/g,'').length;
+    const words = node=>node?.textContent.replace(/\s/g,'').length || 0;
+    const length = page=>words(page.copy)-words(page.copy.querySelector('.topics'));
     let anchor=0;
     if (resizing && previous) {
         for (let i=previous.start;i<current;i++) anchor+=length(pages[i]);
@@ -168,10 +260,11 @@ function compose(docs,resizing=false) {
     contents.append(el('div','USER’S GUIDE','eyebrow'),el('h1','Contents'));
     const intro=leaf(null,'Getting around');
     intro.append(el('div','MONKEY COMMANDER','eyebrow'),el('h1','Welcome'),
-        el('p','Use the numbered tabs to jump to a chapter. Drag a page corner or use the arrow keys to turn the page.'),
+        el('p','Start at 01 to connect. Try a project in 14 or look up a term in 15. Expand a chapter in Contents or press Ctrl+F to search.'),
         $('#computer').content.cloneNode(true),
-        el('p','Open Contents or press Ctrl+F to find a topic. Choose Edit chapter to open its Markdown file. Save your changes to refresh the guide.'));
+        el('p','Turn pages with the arrow keys. Click a picture to enlarge it. Use A− and A+ to resize text. Print also lets you save a PDF.'));
     chapters.forEach(paginate);
+    contents.classList.toggle('compact',chapters.length>10);
     pages.push({node:cover(true)});
     const tabs=$('#tabs');
     tabs.replaceChildren();
@@ -180,12 +273,12 @@ function compose(docs,resizing=false) {
         const button=command(pad(i+1),go,chapter.title);
         button.style.setProperty('--tab',colors[i%colors.length]);
         tabs.append(button);
-        if (i < 9 || chapters.length === 10) {
+        if (i < 14 || chapters.length === 15) {
             const line=command(pad(i+1)+'   '+chapter.title,go);
             line.className='toc';
             line.append(el('span',pad(chapter.start)));
             contents.append(line);
-        } else if (i===9) contents.append(command('All chapters…',()=>drawer(true)));
+        } else if (i===14) contents.append(command('All chapters…',()=>drawer(true)));
     });
     const sheets=pages.map(({node},i)=>{
         const sheet=el('div',undefined,'sheet');
@@ -224,7 +317,31 @@ function compose(docs,resizing=false) {
     // resting sheets at 1, the revealed sheet at 3 and the turning sheet at 5.
     // updateFromHtml replaces the entire block contents on each Markdown edit.
     flip.getUI().getDistElement().prepend(spine);
-    $('#printBook').replaceChildren(...pages.map(page=>page.node.cloneNode(true)));
+    const printed=pages.map(({node},i)=>{
+        const copy=node.cloneNode(true);
+        copy.id='page-'+i;
+        for (const b of copy.querySelectorAll('.topics button')) {
+            const ref=el('a');
+            ref.href='#page-'+b.dataset.page;
+            ref.append(...b.childNodes);
+            b.replaceWith(ref);
+        }
+        for (const ref of copy.querySelectorAll('a.reference')) {
+            const chapter=chapters.find(c=>c.file.startsWith(ref.hash.slice(-2)+'-'));
+            ref.href='#page-'+referencePage(chapter,ref.textContent);
+        }
+        return copy;
+    });
+    const welcome=printed[2].querySelectorAll('p');
+    welcome[0].textContent='Connect your first C64 in chapter 01. Choose a project in 14 or look up a term in 15. The contents and glossary link to chapters.';
+    welcome[1].textContent='Numbers beside a screenshot match the notes below it. Follow an arrow from a menu to its next command.';
+    printed[1].querySelectorAll('.toc').forEach((b,i)=>{
+        const link=el('a',undefined,'toc');
+        link.href='#page-'+chapters[i].start;
+        link.append(...b.childNodes);
+        b.replaceWith(link);
+    });
+    $('#printBook').replaceChildren(...printed);
     list();
 }
 function layout() {
@@ -264,15 +381,39 @@ function list() {
     $('#listTitle').textContent=query?'Search results':'Contents';
     if (!query) {
         chapters.forEach((c,i)=>{
+            const row=el('div',undefined,'chapterRow');
             const b=command(pad(i+1)+'   '+c.title,()=>jump(c.start));
             b.append(el('small','p. '+c.start));
             b.classList.toggle('active',pages[current]?.chapter===i);
-            nav.append(b);
+            row.append(b);
+            nav.append(row);
+            if (!c.sections.length) return;
+            const sections=el('div',undefined,'sections');
+            sections.hidden=true;
+            sections.id='sections-'+i;
+            const toggle=command('›',()=>{
+                sections.hidden=!sections.hidden;
+                toggle.setAttribute('aria-expanded',String(!sections.hidden));
+                if (!sections.hidden) row.scrollIntoView({block:'nearest'});
+            },'Sections in '+c.title);
+            toggle.setAttribute('aria-expanded','false');
+            toggle.setAttribute('aria-controls',sections.id);
+            row.append(toggle);
+            for (const {title,page,sub} of c.sections) {
+                const link=command(title,()=>jump(page));
+                link.classList.toggle('sub',sub);
+                link.append(el('small','p. '+page));
+                sections.append(link);
+            }
+            nav.append(sections);
         });
     } else {
         pages.forEach(({copy,chapter},i)=>{
             if (chapter==null) return;
-            const text=Array.from(copy.children).map(n=>n.textContent).join(' ').replace(/\s+/g,' ');
+            // Keep adjacent cells separate in shortcut and port lookups.
+            const text=Array.from(copy.children,n=>n.matches('.topics')?'':n.matches('table')
+                ? Array.from(n.querySelectorAll('th,td'),cell=>cell.textContent).join(' ')
+                : n.textContent).join(' ').replace(/\s+/g,' ');
             const pos=text.toLowerCase().indexOf(query);
             if(pos<0)return;
             const b=command('',()=>jump(i));
@@ -310,8 +451,11 @@ $('#edit').onclick=async()=>{
 };
 reader.addEventListener('click',event=>{
     if (event.target.matches('img')) {
-        $('#photo img').src=event.target.src;
-        $('#photo img').alt=event.target.alt;
+        const original=event.target.closest('.plate') || event.target;
+        const enlarged=original.cloneNode(true);
+        const img=enlarged.querySelector('img') || enlarged;
+        for (const attr of ['tabindex','role','aria-label']) img.removeAttribute(attr);
+        $('#photo').lastElementChild.replaceWith(enlarged);
         $('#photo').showModal();
     }
 });

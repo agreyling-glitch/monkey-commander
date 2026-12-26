@@ -8,7 +8,7 @@ regex = "1"
 
 [package]
 name = "monkey-commander"
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 description = "Monkey Commander — a dual-pane file manager with F1–F12 hotkeys"
 
@@ -17,6 +17,7 @@ name = "monkey-commander"
 path = "src/main.rs"
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 getrandom = "0.4"

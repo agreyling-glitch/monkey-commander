@@ -12,7 +12,7 @@ impl Span {
     pub fn contains(self, x: usize, y: usize) -> bool {
         y == self.row && (self.start..self.end).contains(&x)
     }
-    fn text(self, s: &Screen) -> String {
+    pub(super) fn text(self, s: &Screen) -> String {
         (self.start..self.end)
             .map(|x| s.cell(x, self.row).0)
             .collect()
@@ -100,7 +100,7 @@ pub(super) struct Navigation {
     frame: Option<Frame>,
     pub horizontal: bool,
     pub selected: Option<Span>,
-    items: Vec<Span>,
+    pub(super) items: Vec<Span>,
 }
 
 impl Navigation {

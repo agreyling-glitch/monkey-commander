@@ -46,6 +46,8 @@ use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat, ArchivePass
 mod columns;
 mod remote;
 mod ultimate;
+#[cfg(windows)]
+pub(crate) use ultimate::tray_controls;
 mod assembly64;
 mod games;
 mod blank_d64;
@@ -212,6 +214,8 @@ pub enum Action {
     CancelSizes,
     Connect,
     ConnectSaved { index: usize, wake: bool },
+    EditConnection(usize),
+    UltimateLibrary(monkey_commander_domain::remote::Site),
     Assembly64,
     GameLibrary,
     UpdateHvsc,
@@ -356,6 +360,8 @@ enum Modal {
     Connect(Box<remote::ConnectDialog>),
     Assembly64(Box<assembly64::Browser>),
     Ultimate(Box<ultimate::UltimateDialog>),
+    #[cfg(windows)]
+    TrayDrives(tray_controls::DrivePanel),
     CreateBlankD64(Box<blank_d64::BlankDialog>),
     Convert(Box<convert::ConvertDialog>),
 }
@@ -617,10 +623,13 @@ pub struct MonkeyCommanderApp {
     nas_sessions: remote::NasSessions,
     sidebar_login: Option<remote::SidebarLogin>,
     ultimate_disk_sets: Vec<ultimate::DiskSet>,
+    restoring_sets: Vec<ultimate::disk_set::Restore>,
     /// Keeps the native viewer and its device commands alive while the panes are in use.
-    detached_ultimate: Option<Box<ultimate::UltimateDialog>>,
+    detached_ultimate: Vec<Box<ultimate::UltimateDialog>>,
     ultimate_menu: Option<ultimate::MenuViewer>,
     ultimate_config: Option<ultimate::Configuration>,
+    ultimate_lighting: Option<ultimate::lighting::Panel>,
+    quick_windows: Vec<ultimate::quick::Panel>,
     ultimate_reu: Option<ultimate::Configuration>,
     games: games::Library,
     drives: Vec<PathBuf>,
@@ -861,9 +870,12 @@ impl MonkeyCommanderApp {
             nas_sessions: Default::default(),
             sidebar_login: None,
             ultimate_disk_sets: Vec::new(),
-            detached_ultimate: None,
+            restoring_sets: Vec::new(),
+            detached_ultimate: Vec::new(),
             ultimate_menu: None,
             ultimate_config: None,
+            ultimate_lighting: None,
+            quick_windows: Vec::new(),
             ultimate_reu: None,
             games: Default::default(),
             quitting: false,
@@ -1156,7 +1168,12 @@ impl MonkeyCommanderApp {
             self.tray_ready = true;
         }
         crate::tray::set_icon(self.settings.tray_icon || self.settings.close_to_tray);
+        #[cfg(windows)]
+        tray_controls::publish(self);
         let events = crate::tray::take_events();
+        for action in events.actions {
+            action(self, ctx);
+        }
         for path in events.open {
             self.open_in_new_tab(path);
         }
@@ -1460,6 +1477,12 @@ impl MonkeyCommanderApp {
             Action::ConnectSaved { index, wake } => self.connect_saved(index, wake),
             Action::Disconnect => self.disconnect_current(),
             Action::Assembly64 => self.open_assembly(),
+            Action::EditConnection(index) => self.edit_connection(index),
+            Action::UltimateLibrary(site) => {
+                if let Some(index) = self.ultimate_sessions.iter().position(|t| t.site == site) {
+                    self.games.open_for_device(index);
+                }
+            }
             Action::GameLibrary => self.games.open(),
             Action::UpdateHvsc => {
                 if self.hvsc_update.is_some() { return; }
@@ -2410,6 +2433,10 @@ impl MonkeyCommanderApp {
                         ui, &self.settings.connections, &cur, labels, w,
                         self.sidebar_login.as_ref(),
                         |profile| remote::connected_site(profile, &self.ultimate_sessions, &self.nas_sessions),
+                        |ui, site| {
+                            let target = self.ultimate_sessions.iter().find(|target| target.site == *site)?;
+                            ultimate::device_menu(ui, target, ultimate::marked_panel(self, target), &self.ultimate_disk_sets)
+                        },
                     ) {
                         side_actions.push(action);
                     }
@@ -2452,14 +2479,14 @@ impl MonkeyCommanderApp {
                     let active = self.active == i;
                     self.pane_rects[i] = Some(pr);
                     #[allow(deprecated)]
-                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
+                    let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| pane_ui(ui, &mut self.sides[i], active, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions,&self.ultimate_disk_sets)).inner;
                     outs.push((i, out));
                 }
             } else {
                 let i = self.active;
                 self.pane_rects[i] = Some(r);
                 #[allow(deprecated)]
-                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions)).inner;
+                let out = ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(r), |ui| pane_ui(ui, &mut self.sides[i], true, i, &mut self.settings.col_widths[i], &mut self.settings.columns[i], self.settings.associated_icons.then_some(&mut self.file_icons), &self.ultimate_sessions,&self.ultimate_disk_sets)).inner;
                 outs.push((i, out));
             }
             for (i, out) in &mut outs {
@@ -3613,6 +3640,8 @@ impl MonkeyCommanderApp {
             Modal::Connect(d) => self.connect_ui(ctx, d, esc, enter),
             Modal::Assembly64(d) => self.assembly_ui(ctx, d, esc, enter),
             Modal::Ultimate(d) => self.ultimate_ui(ctx, d, esc),
+            #[cfg(windows)]
+            Modal::TrayDrives(panel) => panel.show(self, ctx, esc),
             Modal::CreateBlankD64(d) => self.blank_d64_ui(ctx, d, esc, enter),
             Modal::Convert(d) => self.convert_ui(ctx, d, esc, enter),
             Modal::Message { title, text } => {
@@ -3637,7 +3666,7 @@ impl MonkeyCommanderApp {
         } else if let Modal::Find(fd) = modal {
             self.find = Some(fd);
         } else if let Modal::Ultimate(d) = modal && d.has_live_screen() {
-            self.detached_ultimate = Some(d);
+            self.detached_ultimate.push(d);
             ctx.request_repaint();
         }
         if self.resume_find && matches!(self.modal, Modal::None) {
@@ -3793,6 +3822,7 @@ impl eframe::App for MonkeyCommanderApp {
         if self.hwnd == 0 {
             self.hwnd = crate::dnd::window_handle(frame);
         }
+        self.poll_disk_restores();
         self.tray_frame(ctx);
         let close = ctx.input(|i| i.viewport().close_requested());
         if close && !self.allow_close && self.settings.close_to_tray && !self.exit_requested && crate::tray::icon_shown() {
@@ -3801,7 +3831,7 @@ impl eframe::App for MonkeyCommanderApp {
             if let Modal::Ultimate(dialog) = &mut self.modal {
                 dialog.release_keyboard();
             }
-            if let Some(dialog) = &mut self.detached_ultimate { dialog.release_keyboard(); }
+            for dialog in &mut self.detached_ultimate { dialog.release_keyboard(); }
             self.save_session();
             crate::tray::hide_window();
         } else if close && matches!(&self.modal, Modal::CreateBlankD64(d) if d.busy()) {
@@ -3880,6 +3910,8 @@ impl eframe::App for MonkeyCommanderApp {
         self.detached_ultimate_ui(ctx);
         self.ultimate_menu_ui(ctx);
         self.configuration_ui(ctx);
+        self.lighting_ui(ctx);
+        self.quick_commands_ui(ctx);
         self.game_library_ui(ctx);
         self.modal_ui(ctx);
         self.queue_ui(ctx);
@@ -3901,7 +3933,7 @@ impl eframe::App for MonkeyCommanderApp {
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
         if let Some(gl) = gl { ultimate::destroy_picture_shader(&self.ctx, gl); }
         if let Modal::Ultimate(dialog) = &mut self.modal { dialog.shutdown_video(); }
-        if let Some(dialog) = &mut self.detached_ultimate { dialog.shutdown_video(); }
+        for dialog in &mut self.detached_ultimate { dialog.shutdown_video(); }
         self.save_session();
         crate::tray::set_icon(false);
     }
@@ -4020,7 +4052,7 @@ fn split_panels(ui: &mut Ui, area: Rect, split: &mut f32, enabled: bool, mins: [
     ]
 }
 
-fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget]) -> PaneOut {
+fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &mut [f32; config::COLUMN_COUNT - 1], layout: &mut config::ColumnLayout, file_icons: Option<&mut crate::file_icons::FileIcons>, sessions: &[remote::UltimateTarget], sets:&[ultimate::DiskSet]) -> PaneOut {
     let mut out = PaneOut::default();
     let full = ui.max_rect();
     if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(full) {
@@ -4035,7 +4067,7 @@ fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &
     let panel = side.panel_mut();
     let site = remote::site_for(&panel.path);
     let ultimate = site.as_ref().and_then(|s| sessions.iter().find(|target| target.site == *s));
-    toolbar(ui, panel, idx, tool_r, ultimate, &mut out);
+    toolbar(ui, panel, idx, tool_r, ultimate, sets,&mut out);
     table(ui, panel, active, idx, table_r, col_widths, layout, &mut out, file_icons, sessions);
     out.zone.area = full;
     footer(ui, panel, foot_r);
@@ -4252,7 +4284,7 @@ fn tool_btn(ui: &Ui, rect: Rect, id: Id, g: Glyph, enabled: bool) -> Response {
     resp
 }
 
-fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, out: &mut PaneOut) {
+fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Option<&remote::UltimateTarget>, sets:&[ultimate::DiskSet],out: &mut PaneOut) {
     let cy = rect.center().y;
     let b = 34.0;
     let mut x = rect.left() + 10.0;
@@ -4275,7 +4307,7 @@ fn toolbar(ui: &mut Ui, panel: &mut Panel, idx: usize, rect: Rect, ultimate: Opt
     let mut right = rect.right() - 10.0;
     if let Some(target) = ultimate {
         let button = Rect::from_min_size(pos2(right - 66.0, cy - b / 2.0), vec2(66.0, b));
-        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel) {
+        if let Some(action) = ultimate::pane_menu(ui, idx, button, target, panel,sets) {
             out.actions.push(action);
         }
         right = button.left() - 8.0;

@@ -6,11 +6,81 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-- Labelled all four illustrated website feature previews as placeholders to distinguish them from app screenshots.
+## [0.15.0] — 2026-12-25
+
+### Added
+
+- Open Live View for multiple C64 Ultimates at once. Each machine has its own window, audio controls and capture session. Keyboard and joystick input follow the focused window.
+
+- Live View now remembers picture, sound, joystick assignments and normal window placement per C64. Choose **Stream → Live View settings…** to copy another C64’s preferences, restore defaults or set defaults for new machines. Existing preferences become the initial defaults.
+
+- Save named disk sets per C64 and drive, detect numbered sides, and start the first disk with Mount & Run. Switch sides from Live View, the blue C64 menu, Connections or the Windows tray. Reconnecting restores the controls when the drive still holds the expected image.
+
+- Added Quick Commands in Live View’s Input menu, the blue C64 menu, connected sidebar shortcuts and the Windows tray. Send BASIC presets, review clipboard text, or save macros with waits, special keys, favorites and per-window Live View shortcuts.
+
+- Added native Windows tray controls for connected Ultimates. Browse the current firmware menu, use drive, audio, lighting and machine commands, or open Live View, configuration and recently played titles. Opening the tray leaves the C64 running.
+
+- Added **C64 → Lighting…** for case LEDs and keyboard lighting. Link compatible controls, preview changes, save named presets on the PC and assign them to games from the Play menu.
+
+- Show saved, disconnected C64 Ultimates in the Windows tray with Connect, Wake & Connect and Edit connection. Profiles without a saved Wi-Fi MAC offer wake setup.
+
+- Right-click a connected C64 in the Connections sidebar for the full C64 dropdown, Disconnect and Edit connection. Offline shortcuts offer Connect, Wake & Connect and Edit connection. Game Library opens with the chosen C64 selected.
+
+- Expanded **Help → User guide** with illustrated walkthroughs for connecting one or two C64 Ultimates, firmware and firewall requirements, file management, device controls, Live View, Game Library, Assembly64 and save recovery. Contents now links directly to sections. Unedited starter chapters from 0.14.0 update automatically.
+
+- Added **Copy files between C64 Ultimates** to chapter 03 of the **User guide**. A transfer diagram and seven annotated screenshots follow a program from one SD card to another through the two panes, the F5 copy dialog and SHA-256 verification. Links in chapters 01, 02 and 14 open the tutorial directly in the reader and PDF.
+
+- Added numbered screenshot callouts, ten hands-on projects and a linked glossary to the **User guide**. New reference chapters cover Windows settings, Live View diagnostics, hardware compatibility and firmware changes. Printed copies include chapter links.
+
+- Added a website sitemap, crawler instructions, canonical links, social previews and structured data for the app, downloads and supporting pages.
 
 - Added SID Studio to the website feature tour with a zoomable screenshot and links to the music guides.
 
+### Changed
+
+- Redesigned Live View’s Input menu with a dedicated Quick Commands button, matching Keyboard and Joystick tabs, a keyboard capture switch and an evenly spaced PETSCII keypad. Hovering over a symbol shows its key combination and hexadecimal code.
+
+- Refreshed the Quick Commands drawer and window with search by name or command text, clearer selection and shortcut badges, separate play buttons and a scrollable macro editor with Send and Save kept in view.
+
+- Combined Live View’s disk controls and status into one bottom bar with the Quick Commands keyboard icon first. Drag the drawer’s top edge to resize it. Monkey Commander remembers the height across sessions and fits the drawer to smaller windows.
+
+- Quick Commands slides up in an opaque drawer and keeps unsaved edits while the stream is open. On smaller screens, switch between commands and the editor. The standalone window remains available without a live stream.
+
+- Use Up and Down in Quick Commands to select commands without running them. Navigation follows the filtered list, with favorites first, and scrolls the selection into view.
+
+- Left-aligned command names in the Quick Commands drawer and window.
+
+- Clicking anywhere on a Quick Commands row except the play button now selects the command for editing, including clicks directly on its name.
+
+- Replaced the paired C64 cursor keys with four arrows in a modern inverted-T layout on all virtual keyboards. The vintage keyboard case now fits the arrow keys and MENU below F7 and F8.
+
+- Moved the virtual keyboard’s MENU key directly below F7 and F8 and reduced it to their combined width in all keyboard styles.
+
+- Redesigned the Performance tab with a CPU speed dial, highlighted turbo mode and full-row compatibility switches.
+
+- Unified the Drives panel across Live View, the blue C64 dropdown, connected sidebar shortcuts and the Windows tray. The tray opens the selected C64’s panel in Monkey Commander with drive status, disk set navigation and mount options.
+
+- Redesigned Machine → Drives with separate panels for each drive, clearer mount status and direct Previous disk, Next disk and side selection for the active disk set.
+
+- Matched each connected Ultimate’s Windows tray menu to the blue C64 dropdown. Hardware choices come from the selected device. Native menu browsing, recent games, lighting presets and audio presets remain available under Tray shortcuts.
+
+- Keep the current build version visible above long Unreleased notes in About.
+
+- Replaced the PC viewer image in **Getting started** with native C64 Ultimate menu and Services captures. The guide now distinguishes the two services for manual connections from Ultimate Ident for discovery and Telnet and DMA for expansion memory. **Native SID music** shows the C64’s 6510 debug stream setting for the Voices display.
+
+- Labelled the four illustrated website examples separately from app screenshots.
+
 - Replaced the website’s Game Library, Live View, Assembly64 and Interactive Ultimate Menu illustrations with screenshots that open in a shared zoomable viewer.
+
+- Updated the homepage and feature tour with a two-C64 transfer, the new Live View controls, searchable setup instructions and a downloadable illustrated User Guide.
+
+### Fixed
+
+- Fixed F5 copying files and folders directly from ZIP archives to FTP and SFTP destinations, including USB drives on a C64 Ultimate.
+
+- Fixed the clipped bottom edges of the Send to C64 and Save buttons in Quick Commands.
+
+- Corrected the Windows installer’s Live View setup page to describe the three inbound firewall rules for video, audio and Native SID.
 
 ## [0.14.0] — 2026-12-20
 

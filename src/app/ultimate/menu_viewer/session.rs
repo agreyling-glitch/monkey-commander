@@ -116,9 +116,23 @@ fn execute(
     cmd: Command,
     cancel: &AtomicBool,
 ) -> Result<Option<Screen>, String> {
+    execute_checked(client, cmd, cancel, None)
+}
+
+pub(super) fn execute_checked(
+    client: &UltimateClient,
+    cmd: Command,
+    cancel: &AtomicBool,
+    expected: Option<&Screen>,
+) -> Result<Option<Screen>, String> {
     // Recheck before sending input: another client or the physical keyboard
     // may have closed the menu between the last repaint and this command.
     let current = client.menu_screen()?;
+    if let Some(expected) = expected
+        && current.as_ref() != Some(expected)
+    {
+        return Err("The Ultimate menu changed. Reopen it from the tray.".into());
+    }
     if cancel.load(Ordering::Acquire) {
         return Ok(None);
     }
@@ -194,6 +208,14 @@ mod tests {
         sequence: Vec<(&'static str, usize)>,
         cmd: Command,
     ) -> Result<Option<Screen>, String> {
+        simulate_checked(sequence, cmd, None)
+    }
+
+    fn simulate_checked(
+        sequence: Vec<(&'static str, usize)>,
+        cmd: Command,
+        expected: Option<&Screen>,
+    ) -> Result<Option<Screen>, String> {
         let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let client =
             UltimateClient::new("127.0.0.1", server.local_addr().unwrap().port(), "secret")
@@ -239,9 +261,20 @@ mod tests {
                 socket.write_all(&body).unwrap();
             }
         });
-        let result = execute(&client, cmd, &AtomicBool::new(false));
+        let result = execute_checked(&client, cmd, &AtomicBool::new(false), expected);
         worker.join().unwrap();
         result
+    }
+
+    #[test]
+    fn tray_stale_screen_rejects_input_before_any_tap() {
+        let old = Screen::decode(&super::super::tests::fixture(3)).unwrap();
+        let e = simulate_checked(
+            vec![("screen", 4)],
+            Command::Tap(vec!["return"]),
+            Some(&old),
+        ).unwrap_err();
+        assert!(e.contains("changed"));
     }
 
     fn pick_at(id: usize, x: usize, y: usize, activate: bool) -> Command {

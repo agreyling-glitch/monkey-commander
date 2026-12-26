@@ -115,7 +115,7 @@ impl MonkeyCommanderApp {
             target,
             root.join("Monkey Commander").join("Ultimate profiles"),
         );
-        panel.start(ctx, Job::Read, self.settings.live_profile());
+        panel.start(ctx, Job::Read, panel.target.profile_values(&self.settings));
         if reu {
             panel.reu = Some(Default::default());
         }
@@ -187,19 +187,21 @@ impl MonkeyCommanderApp {
                         p.error = false;
                         p.checked.clear();
                         if !data.applied.is_empty() {
-                            if let Err(e) = self.settings.apply_live_profile(&data.applied) {
-                                p.fail(e);
-                            } else {
-                                let active = match &mut self.modal {
-                                    Modal::Ultimate(d) if d.live_screen.is_some() => {
-                                        Some(d.as_mut())
+                            let (key, _) = p.target.resolve_profile(&mut self.settings);
+                            match self.settings.apply_device_profile(&key, &data.applied) {
+                                Err(e) => p.fail(e),
+                                Ok(prefs) => {
+                                    let active = match &mut self.modal {
+                                        Modal::Ultimate(d) if d.matches_target(&p.target) && d.live_screen.is_some() => {
+                                            Some(d.as_mut())
+                                        }
+                                        _ => self.detached_ultimate.iter_mut().find(|d| d.matches_target(&p.target)).map(Box::as_mut),
+                                    };
+                                    if let Some(screen) = active.and_then(|d| d.live_screen.as_mut()) {
+                                        screen.apply_profile(ctx, prefs);
                                     }
-                                    _ => self.detached_ultimate.as_deref_mut(),
-                                };
-                                if let Some(screen) = active.and_then(|d| d.live_screen.as_mut()) {
-                                    screen.apply_profile(ctx, &self.settings);
+                                    self.save_settings();
                                 }
-                                self.save_settings();
                             }
                         }
                     }
@@ -376,7 +378,7 @@ impl Configuration {
             self.show_reu(ui, settings);
             return;
         }
-        let local = settings.live_profile();
+        let local = self.target.profile_values(settings);
         let ctx = ui.ctx().clone();
         ui.spacing_mut().item_spacing = vec2(7., 6.);
         ui.horizontal(|ui| {
@@ -882,11 +884,13 @@ impl Configuration {
                                         .insert(key.clone(), s.settings[cat][key].clone());
                                 }
                             }
-                            if !pc.is_empty()
-                                && let Err(e) = settings.clone().apply_live_profile(&pc)
-                            {
-                                self.fail(e);
-                                return;
+                            if !pc.is_empty() {
+                                let mut preview = settings.clone();
+                                let (key, _) = self.target.resolve_profile(&mut preview);
+                                if let Err(e) = preview.apply_device_profile(&key, &pc) {
+                                    self.fail(e);
+                                    return;
+                                }
                             }
                         }
                         self.start(

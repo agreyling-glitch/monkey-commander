@@ -205,13 +205,7 @@ fn port_button(ui: &mut Ui, port: usize, source: &str, selected: bool) -> Respon
     } else {
         TEXT()
     };
-    let outline = if focus {
-        TEXT()
-    } else if selected {
-        BLUE()
-    } else {
-        MUTED()
-    };
+    let outline = if focus || selected { BLUE() } else { FIELD_BORDER() };
     let painter = ui.painter();
     painter.rect(
         rect,
@@ -301,11 +295,13 @@ impl KeyboardCapture {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tr!("Назначения ПК", "PC assignments"))
-                    .font(semibold(14.))
+                    .font(semibold(13.))
                     .color(TEXT()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.small(tr!("Автосохранение", "Saved automatically"));
+                ui.label(RichText::new(tr!("Автосохранение", "Saved automatically")).font(regular(11.5)).color(TEXT_SOFT()));
+                let (check, _) = ui.allocate_exact_size(vec2(14., 14.), Sense::hover());
+                icons::glyph(ui.painter(), check, Glyph::Check, BLUE());
             });
         });
         let mouse = match self.joysticks.bindings[0] {
@@ -361,6 +357,7 @@ impl KeyboardCapture {
             };
             ui.push_id(source, |ui| {
                 ui.horizontal(|ui| {
+                    let assigned = source != Source::Off && self.joysticks.bindings.contains(&source);
                     let height = if status.is_empty() { 32. } else { 42. };
                     let (r, _) = ui.allocate_exact_size(
                         vec2((ui.available_width() - 166.).max(120.), height),
@@ -371,7 +368,7 @@ impl KeyboardCapture {
                         p,
                         Rect::from_center_size(pos2(r.left() + 13., r.center().y), vec2(19., 19.)),
                         icon,
-                        color,
+                        if assigned && status.is_empty() { BLUE() } else { color },
                     );
                     let x = r.left() + 31.;
                     p.text(
@@ -430,7 +427,7 @@ impl KeyboardCapture {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tr!("Сигналы", "Live input"))
-                    .font(semibold(14.))
+                    .font(semibold(13.))
                     .color(TEXT()),
             );
             if self.released_until_blur && ui.button(tr!("Включить ввод", "Resume input")).clicked()
@@ -457,7 +454,7 @@ fn input_monitor(ui: &mut Ui, width: f32, port: usize, source: Source, mask: u8)
         r,
         rad(7.),
         INPUT_BG(),
-        Stroke::new(1., if mask != 0 { BLUE() } else { BORDER() }),
+        Stroke::new(1., if mask != 0 { BLUE() } else { FIELD_BORDER() }),
         egui::StrokeKind::Inside,
     );
     let name = match source {
@@ -469,7 +466,7 @@ fn input_monitor(ui: &mut Ui, width: f32, port: usize, source: Source, mask: u8)
     p.text(
         r.left_top() + vec2(10., 15.),
         Align2::LEFT_CENTER,
-        format!("{} · {name}", port + 1),
+        format!("P{} · {name}", port + 1),
         semibold(12.5),
         ink,
     );

@@ -16,11 +16,18 @@ use std::sync::{Mutex, OnceLock};
 pub struct Events {
     /// «Выход» was picked in the tray menu.
     pub quit: bool,
+    pub actions: Vec<AppAction>,
     /// Folders another launch asked to open.
     pub open: Vec<PathBuf>,
 }
 
-static EVENTS: Mutex<Events> = Mutex::new(Events { quit: false, open: Vec::new() });
+type AppAction = Box<dyn FnOnce(&mut crate::app::MonkeyCommanderApp, &egui::Context) + Send>;
+pub(crate) fn open(action: impl FnOnce(&mut crate::app::MonkeyCommanderApp, &egui::Context) + Send + 'static) {
+    imp::show_window();
+    push(|e| e.actions.push(Box::new(action)));
+}
+
+static EVENTS: Mutex<Events> = Mutex::new(Events { quit: false, actions: Vec::new(), open: Vec::new() });
 static CTX: OnceLock<egui::Context> = OnceLock::new();
 
 /// Take the events queued since the last call.
@@ -54,8 +61,7 @@ mod imp {
     const MAIN_WINDOW_PROP: windows_sys::core::PCWSTR = windows_sys::core::w!("MonkeyCommander.MainWindow");
     /// `COPYDATASTRUCT::dwData` of a folder sent by another launch.
     const COPY_OPEN: usize = 0x514B_4B41;
-    const CMD_SHOW: usize = 1;
-    const CMD_QUIT: usize = 2;
+    pub(crate) mod popup;
     const TRAY_UID: u32 = 1;
 
     static HWND_: AtomicIsize = AtomicIsize::new(0);
@@ -180,38 +186,16 @@ mod imp {
         }
     }
 
-    fn menu() {
-        let h = hwnd();
-        unsafe {
-            let m = CreatePopupMenu();
-            AppendMenuW(m, MF_STRING, CMD_SHOW, wide(tr!("Открыть Monkey Commander", "Open Monkey Commander")).as_ptr());
-            AppendMenuW(m, MF_SEPARATOR, 0, std::ptr::null());
-            AppendMenuW(m, MF_STRING, CMD_QUIT, wide(tr!("Выход", "Exit")).as_ptr());
-            SetMenuDefaultItem(m, CMD_SHOW as u32, 0);
-            let mut pt = POINT { x: 0, y: 0 };
-            GetCursorPos(&mut pt);
-            // without this the menu doesn't close when clicking elsewhere
-            SetForegroundWindow(h);
-            let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, std::ptr::null());
-            PostMessageW(h, WM_NULL, 0, 0);
-            DestroyMenu(m);
-            match cmd as usize {
-                CMD_SHOW => show_window(),
-                CMD_QUIT => {
-                    show_window();
-                    push(|e| e.quit = true);
-                }
-                _ => {}
-            }
-        }
-    }
-
     unsafe extern "system" fn subclass_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT { unsafe {
         match msg {
+            popup::READY => {
+                popup::finish();
+                return 0;
+            }
             WM_TRAY => {
                 match lp as u32 {
                     WM_LBUTTONUP | WM_LBUTTONDBLCLK => show_window(),
-                    WM_RBUTTONUP | WM_CONTEXTMENU => menu(),
+                    WM_RBUTTONUP | WM_CONTEXTMENU => popup::root(),
                     _ => {}
                 }
                 return 0;
@@ -311,3 +295,6 @@ mod imp {
 }
 
 pub use imp::{forward_to_running, hide_window, icon_shown, install, set_icon, window_hidden};
+
+#[cfg(windows)]
+pub(crate) use imp::popup;

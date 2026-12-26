@@ -340,9 +340,12 @@ impl Layout {
         };
         self.bevel(p, keys.expand(9. * s), 25., 7., plastic);
         for (x, y, width, h) in [
-            (27., 18., 855., 218.),
-            (909., 18., 134., 222.),
-            (169., 234., 748., 58.),
+            (27., 18., 855., 165.),
+            (27., 177., 743., 59.),
+            (909., 18., 134., 278.),
+            (169., 234., 487., 58.),
+            (777., 177., 68., 63.),
+            (717., 232., 188., 60.),
         ] {
             p.rect_filled(
                 Rect::from_min_size(keys.min + vec2(x, y) * s, vec2(width, h) * s),
@@ -350,7 +353,7 @@ impl Layout {
                 rgb(0x221d19),
             );
         }
-        p.circle_filled(keys.min + vec2(1005., 265.) * s, 6. * s, rgb(0xe85534));
+        p.circle_filled(keys.min + vec2(1069., 265.) * s, 6. * s, rgb(0xe85534));
         Some(keys)
     }
 }

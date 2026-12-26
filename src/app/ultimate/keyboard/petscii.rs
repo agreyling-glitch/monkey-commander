@@ -110,50 +110,109 @@ pub(super) fn legend(key: &str, shifted: bool, commodore: bool) -> Option<char> 
 }
 
 pub(super) fn picker(ui: &mut Ui) -> Option<Chord> {
+    // All 66 printable symbols fit in six rows. Keep the keycaps square
+    // and the modifier order stable as the viewport narrows.
+    const COLUMNS: usize = 11;
+    let width = ui.available_width();
+    let gap = if width < 340. { 3. } else { 4. };
+    let size = (width - gap * (COLUMNS - 1) as f32) / COLUMNS as f32;
+    let count = PLAIN.len() + SHIFTED.len() + COMMODORE.len();
+    let rows = count.div_ceil(COLUMNS);
+    let (header, _) = ui.allocate_exact_size(vec2(width, 18.), Sense::hover());
+    let (grid, _) = ui.allocate_exact_size(
+        vec2(width, rows as f32 * (size + gap) - gap),
+        Sense::hover(),
+    );
     let mut selected = None;
-    menubar::group_heading(ui, "PETSCII");
-    ui.spacing_mut().button_padding = vec2(4.0, 2.0);
-    egui::Grid::new("petscii-characters")
-        .spacing(vec2(3.0, 3.0))
-        .show(ui, |ui| {
-            let mut count = 0;
-            for (modifier, entries) in GROUPS {
-                for &(byte, key) in entries {
-                    let glyph = petscii_char(byte)
-                        .expect("printable PETSCII key")
-                        .to_string();
-                    let button = egui::Button::new(
-                        egui::RichText::new(glyph).font(disk_mono(18.0)),
-                    );
-                    let prefix = match modifier {
-                        Some(SHIFT) => "Shift + ",
-                        Some(_) => "C= + ",
-                        None => "",
-                    };
-                    let key_name = key.replace('_', " ").to_uppercase();
-                    if ui
-                        .add_sized([26.0, 26.0], button)
-                        .on_hover_text(format!(
-                            "{prefix}{key_name}  ·  ${byte:02X}"
-                        ))
-                        .clicked()
-                    {
-                        selected = Some(chord(modifier, key));
-                    }
-                    count += 1;
-                    if count % 8 == 0 {
-                        ui.end_row();
-                    }
-                }
+    let mut hint = None;
+    let mut index = 0;
+    for (modifier, entries) in GROUPS {
+        for &(byte, key) in entries {
+            let offset = vec2((index % COLUMNS) as f32, (index / COLUMNS) as f32) * (size + gap);
+            index += 1;
+            let rect = Rect::from_min_size(grid.min + offset, vec2(size, size));
+            let glyph = petscii_char(byte)
+                .expect("printable PETSCII key")
+                .to_string();
+            let response = ui
+                .interact(
+                    rect,
+                    ui.make_persistent_id(("petscii", byte)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let prefix = match modifier {
+                Some(SHIFT) => "Shift + ",
+                Some(_) => "C= + ",
+                None => "",
+            };
+            let key_name = key.replace('_', " ").to_uppercase();
+            let description = format!("{prefix}{key_name}  ·  ${byte:02X}");
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &description)
+            });
+            let hot = response.hovered() || response.has_focus();
+            let pressed = response.is_pointer_button_down_on();
+            let fill = if pressed {
+                BLUE()
+            } else if hot {
+                BLUE_SOFT()
+            } else {
+                INPUT_BG()
+            };
+            let ink = if pressed {
+                theme::on_accent(BLUE())
+            } else if hot {
+                BLUE()
+            } else {
+                TEXT()
+            };
+            ui.painter().rect(
+                rect,
+                5.,
+                fill,
+                Stroke::new(1., if hot { BLUE() } else { FIELD_BORDER() }),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                glyph,
+                disk_mono(size.min(21.)),
+                ink,
+            );
+            if hot {
+                hint = Some(description);
             }
-            ui.end_row();
-        });
-    if menubar::context_item(ui, Glyph::Code, tr!(
-            "Сменить набор символов (Shift + C=)",
-            "Switch character set (Shift + C=)"
-        ), "", true, false)
-        .clicked()
-    {
+            if response.clicked() {
+                selected = Some(chord(modifier, key));
+            }
+        }
+    }
+    ui.painter().text(
+        header.left_center(),
+        Align2::LEFT_CENTER,
+        "PETSCII",
+        semibold(11.5),
+        TEXT_SOFT(),
+    );
+    ui.painter().text(
+        header.right_center(),
+        Align2::RIGHT_CENTER,
+        hint.as_deref()
+            .unwrap_or(tr!("Выберите символ", "Click a symbol to send")),
+        semibold(12.),
+        if hint.is_some() { BLUE() } else { TEXT_SOFT() },
+    );
+    let switch = tr!(
+        "Сменить набор символов (Shift + C=)",
+        "Switch character set (Shift + C=)"
+    );
+    let button = egui::Button::new(RichText::new(switch).font(semibold(12.5)).color(TEXT()))
+        .fill(INPUT_BG())
+        .stroke(Stroke::new(1., FIELD_BORDER()))
+        .corner_radius(7.);
+    if ui.add_sized([width, 32.], button).clicked() {
         selected = Some(vec![SHIFT, "commodore"]);
     }
     selected

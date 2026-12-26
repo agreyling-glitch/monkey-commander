@@ -1,29 +1,148 @@
 # Getting started
 
-==🔴The user guide is a work in progress !!!==
+To connect by IP address, enable FTP and web control on the C64 Ultimate. To let Monkey Commander find it automatically, enable **Ultimate Ident Service** too. For **Live View**, connect the C64 by Ethernet.
 
-Keep a source folder on one side and a destination on the other. The highlighted pane receives your commands.
+![PC requests files and control over TCP. The C64 sends video and audio back over UDP.](../images/network.png)
 
-![Pixel sunset over a mountain lake](../images/sunset.png)
+You can use the file manager without a C64. For a first copy between two PC folders, turn to **File management**.
 
-## Know your workspace
+## Check the firmware
 
-The path above each file list identifies its folder. Tabs let you keep several folders open in one pane. The shortcuts on the left take you back to favorite locations.
+Push the C64’s multi-function switch up briefly or press **Commodore + RESTORE**. Select **System Information** and read the firmware version. Opening the menu can pause a program.
 
-Drag the divider between panes to resize them. Monkey Commander remembers your layout. Double-click the divider to restore equal widths.
+**For the full set of remote controls, use 1.2.1 or later.** We verified FTP and web access on two C64 Ultimates running 1.2.1.
+
+| C64 Ultimate feature | Minimum firmware |
+|---|---|
+| Files and basic controls | FTP and web services, no version check at login |
+| Keyboard, joystick, interactive menu and Wi-Fi wake | 1.2.0 |
+| Network 1351 mouse | 1.2.1 |
+
+Older firmware can still offer file access. Check which services it provides. **REST API 0.1**, the FPGA version and the C64 core version are separate numbers. See [13 · Hardware and firmware](#chapter-13) for a table by product and feature.
+
+Commodore calls its original 3.14 release **1.0**. The **3.15+** label you may see for the interactive menu refers to the separate Ultimate firmware series. Use the [Commodore downloads for your model](https://commodore.net/downloads/) and check the [firmware release notes](https://downloads.commodore-international.com/documentation/changelog-1.2.1.txt) before updating. See **C64 Ultimate → Prepare a firmware update** for backup steps.
 
 ---
 
-## Your first transfer
+## Get the C64’s IP address
 
-1. **Open a folder**
-   Choose the source folder on the left.
-2. **Set the destination**
-   Open a different folder on the right.
-3. **Copy a file**
-   Select the original, press F5 and review the destination.
+1. **Connect the C64**
+   Use the same trusted network as the PC. Ethernet supports every stream. Wi-Fi works for files and basic controls.
+2. **Find the address**
+   Open **Wired Network Setup**. Leave DHCP on if your router supplies addresses. Write down the IPv4 address. For wireless access, join your network under **Wi-Fi Network Setup** and note that address separately.
+3. **Return to the main menu**
+   Press **RUN/STOP** to go back. In the advanced menu the equivalent entries are **Ethernet Settings**, **WiFi settings** and **Network Settings**.
 
-After the copy, open the destination and press **F3** on the new file to check it. The source should still be in place.
+---
+
+## Open Network Services & Timezone
+
+On the C64 keyboard, use **W** and **S** to highlight **Network Services & Timezone**. Press **RETURN**.
+
+![Native C64 Ultimate menu on firmware 1.2.1 with Network Services & Timezone highlighted](../images/c64u-menu.png "384 23 26 338 217 | 303 127 Open the highlighted row for Services. | 259 139 The next two rows show network settings. | 256 191 System Information lists the firmware.")
+
+### Choose the services you need
+
+Under **Services**, check the right column. All five are on in this example. Choose the ones you need.
+
+![Native Services list with FTP File Service highlighted. The right column shows Enabled for all five services.](../images/c64u-services.png "384 31 0 322 64 | 263 15 Ident lets the PC find your C64. | 260 39 FTP lists folders and transfers files. | 279 47 Web control runs programs and reads status.")
+
+**Manual connection.** Enable **FTP File Service** and **Web Remote Control Service** for file transfers and C64 controls.
+
+**Automatic discovery.** For **Find Ultimate devices**, also enable **Ultimate Ident Service** on each C64.
+
+### Save the settings
+
+Use **W** or **S** to highlight a service. If it is off, press **RETURN**, select the option to enable it and confirm with **RETURN**. Check for **Enabled** on the right.
+
+Press **RUN/STOP** to return to the main menu and again to exit. Press **Y** if asked to save. If you changed **Ultimate Ident Service**, save any work and restart the C64 before testing discovery.
+
+**Telnet Remote Menu Service** supports REU and GeoRAM backups. Loading or clearing expansion memory also needs **Ultimate DMA Service**. See [Match a feature to its services](#chapter-13) in chapter 13.
+
+**SID voices** use **Data Streams → Debug Stream Mode → 6510 Only**. Ident only finds the C64. See [Native SID music](#chapter-05) in chapter 05.
+
+> [!WARNING]
+> FTP and HTTP carry data without encryption. Use a trusted LAN. Keep Windows Firewall on and leave router port forwarding off. Enable only the services you use.
+
+## Create the Windows connection
+
+Start Monkey Commander from the installed shortcut or extract the portable ZIP and run `monkey-commander.exe`. Select the pane where the C64 should appear. Press **Ctrl+K** or choose **Tools → Connect to a server…**.
+
+The example shows two machines and three addresses. Substitute the addresses you wrote down. A single address is enough to get started.
+
+| Profile | Addresses for this machine |
+|---|---|
+| Studio | Ethernet 192.168.1.64 and Wi-Fi 192.168.1.84 |
+| Den | Ethernet 192.168.1.65 only |
+
+![Example connection for Studio, with Den saved as a separate Ultimate. Use your own addresses.](../images/connect-ultimate.jpg "1402 223 124 954 674 | 481 271 One entry per C64. Studio is selected. | 1033 275 Choose C64 Ultimate for both services. | 730 344 Use the wired address for Live View. | 823 559 Test web access before connecting.")
+
+1. **Choose the protocol**
+   Click **+ New**. Enter a name like **Studio**. Set **Protocol** to **C64 Ultimate**. Choosing plain FTP here gives you file access alone.
+2. **Enter the C64’s address**
+   Type the wired address under **Ethernet**, for example `192.168.1.64`. Omit `http://` and folder paths. Only put a wireless address in **Wi-Fi**. Leave Ethernet blank for a wireless-only C64.
+3. **Check ports and sign-in**
+   The defaults are **FTP port 21** and **HTTP port 80**. Leave **User** blank for anonymous FTP. If you set a network password on the Ultimate, enter it in **Device password**. This is separate from your Wi-Fi password.
+
+### Find a device automatically
+
+With **Ultimate Ident Service** enabled, click **Find Ultimate devices**. Match the device and address to the C64 menu, then choose **Use this device**. If asked, identify the interface as **Ethernet** or **Wi-Fi**. You can enter a missing address by hand.
+
+With two addresses, **Preferred** chooses the first route for login. **Auto fallback** tries the other if needed. Live View uses Ethernet in either case.
 
 > [!TIP]
-> Try this with a small test file first.
+> Give each physical C64 its own profile. For example, use **Studio** and **Den**. The two address fields in Studio both belong to Studio. Never put Den’s address in the second field.
+
+## Check the connection in three steps
+
+1. **Test the controls**
+   Click **Test connections**. Look for **Online** on the interface you plan to use. This tests the web service. It also compares device IDs if both addresses answer.
+2. **Check the files**
+   Click **Save**, then **Connect**. Look for storage folders such as `SD` or `Temp` and a **C64** button beside Refresh. Opening a folder checks that FTP can transfer a listing.
+3. **Confirm the machine**
+   Choose **C64 → Information**. Under **Firmware and versions**, check the firmware against the C64’s own screen before you run a program or change a disk.
+
+You’re ready to use files and controls. To connect a second machine and send a program to it, follow [Copy files between C64 Ultimates](#chapter-03) in chapter 03. You can do this before setting up Live View.
+
+## Allow Live View through Windows Firewall
+
+The PC starts file and control connections. Live View also needs incoming video and sound from the C64. You can use **Configure firewall after installation** in the MSI or do this for an installed or portable copy.
+
+1. **Open Live View**
+   In the connected pane choose **C64 → Live View**. Open **Stream → Configure firewall…** even if you only see the sunset.
+2. **Review the rule**
+   Confirm the C64’s **wired IPv4 address**. Check the program location, PC adapter and active network profile. Proceed only if these match your trusted network. Approve the Windows administrator prompt.
+3. **Restart the stream**
+   Use **Stream → Stop stream** if running, then **Start stream**. Check for a moving cursor or a changing picture. A C64 resting at READY can be silent.
+
+Repeat the firewall setup for each C64’s Ethernet address. Run it again after moving the executable, switching between portable and installed copies, changing networks or receiving a new wired IP address. A router DHCP reservation can keep each address stable.
+
+### If someone else manages your firewall
+
+Ask for inbound UDP rules scoped to this copy of Monkey Commander, the active adapter and profile, and the C64’s wired IP as the remote address. On firmware 1.2.1, use these **remote source ports**.
+
+| Stream from the C64 | UDP port |
+|---|---|
+| Video | 53248 |
+| Stereo sound | 54272 |
+| Native SID and CPU tracing | 6510 |
+
+Leave the **local** UDP port set to **Any** for these scoped rules. The PC picks receiving ports each session. The helper creates all three rules in the **Monkey Commander Live screen** group. See [Windows firewall rule options](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule).
+
+If outbound traffic is restricted, the PC needs access to the Ultimate’s TCP 80 for web controls, TCP 21 for FTP commands and the data connections negotiated by FTP. Use your configured ports if different.
+
+## Optional services
+
+**Find Ultimate devices** sends a local broadcast to **Ultimate Ident Service** on UDP 64. Monkey Commander then checks identity over HTTP without a password. A device password can limit that second check. See [How Ultimate discovery works](https://1541u-documentation.readthedocs.io/en/master/howto/discovery.html) for the protocol and restart requirement.
+
+**Wake over Wi-Fi** needs the C64’s Wi-Fi set up and **Wake On Wi-Fi** enabled. Save the Wi-Fi MAC through discovery while the machine is on. Wake uses outbound UDP 9 and 7. See **Connections → Wake a C64**.
+
+**Native SID, Monkey Freeze tracking and Freeze diagnostics** need **Data Streams → Debug Stream Mode → 6510 Only** on the C64. Press **F2** in the Disk File Browser for advanced settings. CPU activity may reach other computers on the LAN. Ordinary picture and sound work without debugging.
+
+**REU and GeoRAM** exports and verification use **Telnet Remote Menu Service** on TCP 23 plus FTP. Writing expansion memory also needs **Ultimate DMA Service** on TCP 64. These are separate from the interactive menu, which uses web control. Check **C64 Ultimate → Back up expansion memory** before enabling them.
+
+## Try a read-only transfer
+
+Open an empty local folder opposite the C64. Highlight a small file on the C64’s SD card, press **F5**, check the local destination and choose **Copy**. Wait for **Ctrl+J** to show completion. Press **F3** on the local copy to inspect it. The original stays on the C64.
+
+If the copy succeeds, try the BASIC disk project in [14 · Hands-on projects](#chapter-14). If it fails, turn to [09 · Troubleshooting](#chapter-09) and start with the first step that failed. The [Commodore user guide](https://downloads.commodore.net/documentation/C64U/c64cu-user-guide-1.2.pdf) also covers the network menus.

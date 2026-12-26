@@ -1,6 +1,11 @@
 //! PC-side catalogue. Scanning never writes to the source folders.
 use super::*;
 mod inspector;
+mod lighting;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+pub(super) use tray::{recent_games, lighting_choices};
 mod shelf;
 pub(super) mod joystick;
 pub(crate) mod freezer;
@@ -94,6 +99,8 @@ const FILTERS: [&str; 7] = [
 ];
 #[derive(Default, Serialize, Deserialize)]
 struct Collection {
+    #[serde(default)]
+    lighting: lighting::Presets,
     #[serde(default)]
     category: usize,
     #[serde(default)]
@@ -374,7 +381,7 @@ fn launch(g: &Game, disk: usize, t: &UltimateTarget, run: bool) -> Result<(), St
 }
 enum Reply {
     Scan(Vec<Game>, usize),
-    Played(usize, bool, UltimateTarget, bool, Option<joystick::Event>),
+    Played(usize, bool, UltimateTarget, bool, Option<joystick::Event>, Option<String>),
     Checked(Vec<(usize, Option<[u8; 32]>)>),
 }
 type Task = JoinHandle<Result<Reply, String>>;
@@ -539,6 +546,11 @@ impl Library {
         self.open();
         self.freezer.for_game(id);
     }
+    pub(super) fn open_for_device(&mut self, index: usize) {
+        self.open();
+        self.target = index;
+    }
+
     pub(super) fn open(&mut self) {
         self.init();
         self.covers.retain(|_, image| image.is_some());
@@ -634,7 +646,7 @@ impl Library {
                     self.save();
                     self.detect_copies();
                 }
-                Ok(Reply::Played(i, mount, target, replay, ports)) => {
+                Ok(Reply::Played(i, mount, target, replay, ports, lighting_error)) => {
                     self.states
                         .played(self.path.as_deref(), &self.db.games[i], &target, replay);
                     let g = &mut self.db.games[i];
@@ -651,6 +663,9 @@ impl Library {
                         }
                     } else if !mount {
                         self.playing.remove(&states::device(&target));
+                    }
+                    if let Some(error) = lighting_error {
+                        self.status.push_str(&format!(" · Lighting failed: {error}"));
                     }
                     self.save()
                 }
@@ -1366,7 +1381,7 @@ impl Library {
                 t.client
                     .launch_action_replay(&t.site, read(&cart, 32896)?, &bytes)?;
                 let event = ports.apply(&t);
-                Ok(Reply::Played(i, false, t, true, Some(event)))
+                Ok(Reply::Played(i, false, t, true, Some(event), None))
             }));
         }
         cmd
@@ -1464,6 +1479,7 @@ impl Library {
         self.states.detect_manual(ui.ctx(), target, g, self.job.is_none());
         self.states.check_selection(ui.ctx(), g);
         let mut port_change = None;
+        let mut lighting_change = None;
         let mut launch_buttons = |ui: &mut Ui| {
             let disk_picker = |ui: &mut Ui, disk: &mut usize| {
                 if g.files.len() > 1 {
@@ -1536,7 +1552,7 @@ impl Library {
                     )
                     .on_disabled_hover_text(if self.frozen {"Resume the paused game first."} else if indexing {"Checking this PRG version…"} else {"Connect the matching Ultimate first."})
                     .on_hover_text(
-                        "Play uses current settings. Review linked profiles separately.",
+                        "Right-click Play to choose lighting and joystick settings. Review linked profiles separately.",
                     );
                 if shelf && run && !g.music() {
                     self.freezer.continue_button(ui, i, ready, &mut self.states, cmd, self.frozen);
@@ -1556,6 +1572,9 @@ impl Library {
                                 port_change = Some((key.clone(), mode_saved));
                             }
                         });
+                        if let Some(choice) = self.db.lighting.menu(ui, key) {
+                            lighting_change = Some((key.clone(), choice));
+                        }
                         if prg && ui.button("Saved Games…").clicked() {
                             self.freezer.version(i);
                             ui.close();
@@ -1579,12 +1598,14 @@ impl Library {
                     let t = t.clone();
                     let game = g.clone();
                     let disk = self.disk;
+                    let lights = if just_mount || game.music() { None } else { self.db.lighting.selected(key) };
                     let ports = (!just_mount && !game.music()).then(|| joystick::Preference {key:key.clone(),mode:mode_saved});
                     self.status = format!("Opening {}", g.title);
                     self.job = Some(std::thread::spawn(move || {
                         launch(&game, disk, &t, run)?;
                         let event = ports.map(|p| p.apply(&t));
-                        Ok(Reply::Played(i, just_mount, t, false, event))
+                        let warning = lighting::apply(&t, lights);
+                        Ok(Reply::Played(i, just_mount, t, false, event, warning))
                     }));
                 }
             }
@@ -1676,6 +1697,14 @@ impl Library {
             && let Some(path) = &self.path && let Err(e) = self.db.save(path)
         {
             self.status = format!("Could not save Monkey Freeze preference · {e}");
+        }
+        if let Some((key, choice)) = lighting_change
+            && let Err(error) = self.edit_lighting(|p| {
+                if let Some(name) = choice { p.titles.insert(key, name); }
+                else { p.titles.remove(&key); }
+            })
+        {
+            self.status = error;
         }
         if let Some((key, choice)) = port_change
             && let Err(error) = self.set_ports(key, choice)
@@ -2215,6 +2244,7 @@ impl MonkeyCommanderApp {
             }
             Some(Command::TrackedPlay(t,i,disk)) => {
                 let game=self.games.db.games[i].clone();
+                let lights = self.games.db.lighting.selected(&self.games.index.title(i).key);
                 let ports=self.games.port_preference(i);
                 let ready=match self.track_before_play(ctx,&t) {
                     Ok(rx)=>rx,
@@ -2226,7 +2256,8 @@ impl MonkeyCommanderApp {
                         .map_err(|_|"Tracking did not start. Game launch cancelled.".to_string())??;
                     launch(&game,disk,&t,true)?;
                     let event=ports.apply(&t);
-                    Ok(Reply::Played(i,false,t,false,Some(event)))
+                    let warning = lighting::apply(&t, lights);
+                    Ok(Reply::Played(i,false,t,false,Some(event),warning))
                 }));
             }
             Some(Command::Profile(t, p)) => {

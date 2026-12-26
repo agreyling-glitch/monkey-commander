@@ -12,12 +12,23 @@ use std::sync::mpsc::{self, Receiver};
 mod routes;
 use routes::{check_interfaces, connect_profile};
 
+pub(super) fn matches_ultimate(profile: &Connection, target: &UltimateTarget) -> bool {
+    profile.ultimate_http_port == Some(target.http_port) && routes::matches_site(profile, &target.site)
+}
+
+pub(super) fn wake_label(profile: &Connection) -> &'static str {
+    if profile.wake_mac.is_empty() {
+        tr!("Настроить пробуждение…", "Set up Wake & Connect…")
+    } else {
+        tr!("Разбудить и подключить", "Wake & Connect")
+    }
+}
+
 /// Resolve the actual session, including a Wi-Fi fallback, without probing the network.
 pub(super) fn connected_site(profile: &Connection, targets: &[UltimateTarget], nas: &NasSessions) -> Option<Site> {
-    if let Some(port) = profile.ultimate_http_port {
+    if profile.ultimate_http_port.is_some() {
         return targets.iter()
-            .find(|t| t.http_port == port && routes::matches_site(profile, &t.site)
-                && ftp::is_ultimate(&t.site))
+            .find(|t| matches_ultimate(profile, t) && ftp::is_ultimate(&t.site))
             .map(|t| t.site.clone());
     }
     let site = Site::parse_url(&profile.url)?;
@@ -37,6 +48,7 @@ pub(super) fn connection_shortcuts(
     ui: &mut Ui, saved: &[Connection], current: &Path, labels: bool, width: f32,
     pending: Option<&SidebarLogin>,
     connected: impl Fn(&Connection) -> Option<Site>,
+    device_menu: impl Fn(&mut Ui, &Site) -> Option<Action>,
 ) -> Option<Action> {
     sidebar_heading(ui, width, if labels { tr!("ПОДКЛЮЧЕНИЯ", "CONNECTIONS") } else { "" });
     let active = site_for(current);
@@ -77,6 +89,10 @@ pub(super) fn connection_shortcuts(
             response.on_hover_text(tooltip);
             continue;
         }
+        let edit = |ui: &mut Ui| {
+            menubar::context_item(ui, Glyph::Pencil,
+                tr!("Изменить подключение…", "Edit connection…"), "", true, false).clicked()
+        };
         if let Some(site) = &session {
             let center = if labels {
                 response.rect.left_center() + vec2(29., 9.)
@@ -86,32 +102,43 @@ pub(super) fn connection_shortcuts(
             ui.painter().circle(center, 4.5, GREEN, Stroke::new(1.5, BG()));
             tooltip.push_str(&format!("\n{} · {}", tr!("Подключено", "Connected"), site.host));
             response.context_menu(|ui| {
-                menu_style(ui, 184.);
-                if ultimate && menubar::context_item(ui, Glyph::Desktop,
-                    tr!("Экран C64", "Live View"), "", true, false).clicked() {
-                    action = Some(Action::UltimatePane(site.clone(), ultimate::PaneCommand::Live));
-                    ui.close();
-                }
-                if menubar::context_item(ui, Glyph::Close,
-                    tr!("Отключиться", "Disconnect"), "", true, false).clicked() {
-                    action = Some(if site.protocol == Protocol::Smb {
-                        Action::DisconnectNas(site.clone())
-                    } else {
-                        Action::DisconnectFrom(site.path("/"))
-                    });
-                    ui.close();
-                }
+                menu_style(ui, if ultimate { 248. } else { 184. });
+                menu_scroll(ui, |ui| {
+                    if menubar::context_item(ui, Glyph::Close,
+                        tr!("Отключиться", "Disconnect"), "", true, false).clicked() {
+                        action = Some(if site.protocol == Protocol::Smb {
+                            Action::DisconnectNas(site.clone())
+                        } else {
+                            Action::DisconnectFrom(site.path("/"))
+                        });
+                        ui.close();
+                    }
+                    if ultimate {
+                        if edit(ui) {
+                            action = Some(Action::EditConnection(index));
+                            ui.close();
+                        }
+                        menu_sep(ui);
+                        if let Some(command) = device_menu(ui, site) {
+                            action = Some(command);
+                        }
+                    }
+                });
             });
         } else if ultimate {
             response.context_menu(|ui| {
                 menu_style(ui, 208.);
-                let label = if profile.wake_mac.is_empty() {
-                    tr!("Настроить пробуждение…", "Set up Wake & Connect…")
-                } else {
-                    tr!("Разбудить и подключить", "Wake & Connect")
-                };
+                if menubar::context_item(ui, Glyph::Cloud, tr!("Подключиться", "Connect"), "", true, false).clicked() {
+                    action = Some(Action::ConnectSaved { index, wake: false });
+                    ui.close();
+                }
+                let label = wake_label(profile);
                 if menubar::context_item(ui, Glyph::Wake, label, "", true, false).clicked() {
                     action = Some(Action::ConnectSaved { index, wake: true });
+                    ui.close();
+                }
+                if edit(ui) {
+                    action = Some(Action::EditConnection(index));
                     ui.close();
                 }
             });
@@ -144,6 +171,7 @@ pub(super) struct WakeTarget {
 }
 
 impl WakeTarget {
+    pub(super) fn mac(&self) -> &str { &self.mac }
     pub(super) fn from_profile(profile: &Connection) -> Option<Self> {
         if profile.wake_mac.is_empty() { return None; }
         let host = Site::parse_url(&profile.url)?.host;
@@ -425,6 +453,12 @@ impl ConnectDialog {
             form.auto_start = true;
         }
         form
+    }
+
+    fn load_for_edit(&mut self, index: usize, profile: &Connection) {
+        self.load(index, profile);
+        self.focus_name = true;
+        self.focus_secret = false;
     }
 
     /// Put saved connection `i` into the form.
@@ -1015,11 +1049,7 @@ impl ConnectDialog {
                             match self.saved_row(ui, i, c, busy, connected(c)) {
                                 RowAction::None => {}
                                 RowAction::Select => self.load(i, c),
-                                RowAction::Edit => {
-                                    self.load(i, c);
-                                    self.focus_name = true;
-                                    self.focus_secret = false;
-                                }
+                                RowAction::Edit => self.load_for_edit(i, c),
                                 RowAction::Connect => {
                                     self.load(i, c);
                                     submit = true;
@@ -1501,6 +1531,14 @@ impl MonkeyCommanderApp {
         self.modal = Modal::Connect(login.form);
     }
 
+    pub(super) fn edit_connection(&mut self, index: usize) {
+        if let Some(profile) = self.settings.connections.get(index) {
+            let mut dialog = ConnectDialog::new();
+            dialog.load_for_edit(index, profile);
+            self.modal = Modal::Connect(Box::new(dialog));
+        }
+    }
+
     pub(super) fn open_connect(&mut self, path: Option<&std::path::Path>) {
         self.modal = Modal::Connect(Box::new(match path {
             Some(p) => ConnectDialog::for_path(p, &self.settings.connections),
@@ -1620,6 +1658,7 @@ impl MonkeyCommanderApp {
                 self.ultimate_sessions.push(UltimateTarget {
                     site: site.clone(), name, http_port, client, live: d.live.clone(), wake,
                 });
+                self.restore_disk_sets(ctx);
             }
         }
         // a saved connection (or one whose password should be remembered) keeps its changes
@@ -2113,7 +2152,7 @@ mod tests {
                     ..Default::default()
                 }, |ui| {
                     connection_shortcuts(ui, std::slice::from_ref(&profile), Path::new(""), expanded,
-                        if expanded { 198. } else { 48. }, Some(pending), |_| None);
+                        if expanded { 198. } else { 48. }, Some(pending), |_| None, |_, _| None);
                 });
                 out.textures_delta.clear();
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape,
@@ -2192,6 +2231,11 @@ mod tests {
         };
         let ftp = Connection { name: "Files".into(), url: "ftp://anonymous@files".into(), ..Default::default() };
         let wifi = Site::parse_url("ftp://anonymous@wireless").unwrap();
+        let target = UltimateTarget {
+            site: wifi.clone(), http_port: 80, name: "Studio".into(),
+            live: Default::default(), wake: None,
+            client: Arc::new(UltimateClient::new("127.0.0.1", 80, "").unwrap()),
+        };
         let server = Site::parse_url(&ftp.url).unwrap();
         let nas = Site::smb(r"\\nas4", "admin").unwrap();
         let saved = [ftp, device, Connection { name: "NAS".into(), url: nas.url(), ..Default::default() }];
@@ -2207,7 +2251,11 @@ mod tests {
                     ui.spacing_mut().item_spacing.y = 4.;
                     action = connection_shortcuts(ui, &saved, Path::new(""), expanded,
                         if expanded { 198. } else { 48. }, None,
-                        |c| Some(if c.ultimate_http_port.is_some() { wifi.clone() } else { Site::parse_url(&c.url).unwrap() }));
+                        |c| Some(if c.ultimate_http_port.is_some() { wifi.clone() } else { Site::parse_url(&c.url).unwrap() }),
+                        |ui, site| {
+                            assert_eq!(site, &target.site);
+                            ultimate::device_menu(ui, &target, None,&[])
+                        });
                 });
                 out.textures_delta.clear();
                 (action, out.shapes)
@@ -2236,6 +2284,9 @@ mod tests {
             assert!(center(tr!("Разбудить и подключить", "Wake & Connect")).is_none());
             assert!(center(tr!("Настроить пробуждение…", "Set up Wake & Connect…")).is_none());
             assert_eq!(view.is_some(), row == 1);
+            assert_eq!(center(tr!("Изменить подключение…", "Edit connection…")).is_some(), row == 1);
+            assert_eq!(center("Game Library…").is_some(), row == 1);
+            assert_eq!(center(tr!("Конфигурация…", "Configuration…")).is_some(), row == 1);
             let disconnect = center(tr!("Отключиться", "Disconnect")).unwrap();
             let actual = click(if live { view.unwrap() } else { disconnect }, egui::PointerButton::Primary);
             let expected = if live {
@@ -2262,6 +2313,12 @@ mod tests {
         let setup = ConnectDialog::shortcut(1, &device, true);
         assert!(!setup.auto_start && setup.waking.is_none() && setup.note.is_some());
         let saved = [ftp, Connection { wake_mac: "02:00:00:00:00:01".into(), ..device }];
+        let mut editor = ConnectDialog::new();
+        editor.load_for_edit(1, &saved[1]);
+        assert_eq!(editor.selected(), Some(1));
+        assert_eq!(editor.http_port, "8080");
+        assert_eq!(editor.wake_mac, saved[1].wake_mac);
+        assert!(editor.focus_name && !editor.auto_start && editor.waking.is_none());
         for labels in [false, true] {
             let ctx = egui::Context::default();
             crate::theme::apply(&ctx, &Default::default());
@@ -2273,7 +2330,7 @@ mod tests {
                     events, ..Default::default()
                 }, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
-                    action = connection_shortcuts(ui, &saved, Path::new(""), labels, width, None, |_| None);
+                    action = connection_shortcuts(ui, &saved, Path::new(""), labels, width, None, |_| None, |_, _| None);
                 });
                 out.textures_delta.clear();
                 (action, out.shapes)
@@ -2304,8 +2361,14 @@ mod tests {
             });
             assert!(center(tr!("Экран C64", "Live View")).is_none());
             assert!(center(tr!("Отключиться", "Disconnect")).is_none());
+            assert!(center(tr!("Подключиться", "Connect")).is_some());
             let wake = center(tr!("Разбудить и подключить", "Wake & Connect")).unwrap();
-            assert_eq!(click(wake, egui::PointerButton::Primary), Some(Action::ConnectSaved { index: 1, wake: true }));
+            let edit = center(tr!("Изменить подключение…", "Edit connection…")).unwrap();
+            if labels {
+                assert_eq!(click(edit, egui::PointerButton::Primary), Some(Action::EditConnection(1)));
+            } else {
+                assert_eq!(click(wake, egui::PointerButton::Primary), Some(Action::ConnectSaved { index: 1, wake: true }));
+            }
         }
     }
 

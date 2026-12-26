@@ -25,10 +25,15 @@ struct Viewer {
     ports: [config::JoystickSource; 2],
     size: egui::Vec2,
     turbo: bool,
+    quick_panel: Option<quick::Panel>,
+    drawer_height: Option<f32>,
+    commands: Vec<config::QuickCommand>,
+    sets:Vec<DiskSet>,
     drive_reply: Option<&'static str>,
     swapped: bool,
     music_only: bool,
     capture: config::LiveCapture,
+    profiles: config::live_profiles::Profiles,
     labels: HashMap<String, egui::Pos2>,
     slider_tracks: Vec<Rect>,
     resize_started: bool,
@@ -74,10 +79,15 @@ impl Viewer {
             ports: Default::default(),
             size: vec2(800.,600.),
             turbo: false,
+            quick_panel: None,
+            drawer_height: None,
+            commands: Vec::new(),
+            sets:vec![],
             drive_reply: None,
             swapped: false,
             music_only: false,
             capture: Default::default(),
+            profiles: Default::default(),
             labels: HashMap::new(),
             slider_tracks: vec![],
             resize_started: false,
@@ -292,6 +302,10 @@ impl Viewer {
                 }
                 self.turbo = body.contains("Manual") && body.contains(r#"" 4""#);
                 r#"{"errors":[]}"#
+            } else if route=="/v1/drives/a:mount" && !self.sets.is_empty(){
+                assert!(request.contains("mode=readonly&image=%2FSD%2FSecond.d64"));
+                self.drive_reply=Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"Second.d64","image_path":"/SD"}}],"errors":[]}"#);
+                r#"{"errors":[]}"#
             } else if route == "/v1/drives" && self.drive_reply.is_some() {
                 self.drive_reply.unwrap()
             } else if route.ends_with("/System%20Mode") {
@@ -325,15 +339,16 @@ impl Viewer {
     fn frame(&mut self, events: Vec<egui::Event>) {
         self.serve();
         self.time += 0.25;
+        let viewer_id = live_viewport_id(&self.dialog.targets[0]);
         let mut raw = egui::RawInput {
-            viewport_id: live_viewport_id(),
+            viewport_id: viewer_id,
             focused: self.focused,
             events,
             time: Some(self.time),
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), self.size)),
             ..Default::default()
         };
-        let info = raw.viewports.entry(live_viewport_id()).or_default();
+        let info = raw.viewports.entry(viewer_id).or_default();
         info.focused = Some(self.focused);
         info.parent = Some(egui::ViewportId::ROOT);
         if std::mem::take(&mut self.close_requested) {
@@ -343,7 +358,7 @@ impl Viewer {
         let child_shapes = Rc::new(RefCell::new(Vec::new()));
         let rendered = Rc::clone(&child_shapes);
         egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
-            assert_eq!(viewport.ids.this, live_viewport_id());
+            assert_eq!(viewport.ids.this, viewer_id);
             assert_eq!(viewport.builder.resizable, Some(true));
             let mut output =
                 ctx.run_ui(raw.borrow_mut().take(), |ui| (viewport.viewport_ui_cb)(ui));
@@ -351,14 +366,19 @@ impl Viewer {
             *rendered.borrow_mut() = output.shapes;
         });
         let mut root_output = self.ctx.run_ui(egui::RawInput::default(), |_| {
-            self.dialog.poll(&mut vec![]);
+            self.dialog.poll(&mut self.sets);
             if self.dialog.live_screen.is_some() {
-                self.dialog.live_window_ui(&self.ctx, false, &mut self.capture, &mut self.ports);
+                let mut changed = false;
+                let drawer = self.quick_panel.as_mut().filter(|p| p.visible()).map(|panel| quick::Drawer {
+                    panel, commands: &mut self.commands, changed: &mut changed, height: &mut self.drawer_height,
+                });
+                self.dialog.live_screen.as_ref().unwrap().keyboard().quick_busy = drawer.is_some();
+                self.dialog.live_window_ui(&self.ctx, false, &mut self.capture, &mut self.ports, &self.sets, drawer, &self.profiles, Default::default());
             }
         });
         root_output.textures_delta.clear();
         // The outermost immediate viewport submits its children's native commands.
-        if let Some(viewer) = root_output.viewport_output.get(&live_viewport_id()) {
+        if let Some(viewer) = root_output.viewport_output.get(&viewer_id) {
             for command in &viewer.commands {
                 if matches!(command, egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast)) {
                     self.resize_started = true;
@@ -583,6 +603,30 @@ fn virtual_commodore_hold_release_and_right_click_chord() {
 }
 
 #[test]
+fn input_menu_fits_all_graphics_on_both_window_widths() {
+    use monkey_commander_domain::petscii::petscii_char;
+    let mut v = Viewer::open();
+    for width in [800., 360.] {
+        v.size = vec2(width, 600.);
+        if width == 800. { v.open_page(tr!("Клавиатура","Keyboard")); }
+        for _ in 0..4 { v.frame(vec![]); }
+        let mut rows = std::collections::BTreeMap::new();
+        for byte in (0xa1..=0xdf).chain([0x5c, 0x5e, 0x5f]) {
+            let symbol = petscii_char(byte).unwrap().to_string();
+            let p = v.labels[&symbol];
+            assert!(p.x > 10. && p.x < width - 10. && p.y < 570., "{symbol} at {p:?}");
+            *rows.entry(p.y.round() as i32).or_insert(0) += 1;
+        }
+        assert_eq!(rows.len(), 6);
+        assert!(rows.values().all(|&n| n == 11));
+        let heart = v.labels["♥"];
+        v.frame(vec![egui::Event::PointerMoved(heart)]);
+        v.wait(|v| v.labels.keys().any(|s| s.starts_with("Shift + S  ·")));
+        assert!(v.keyboard_events.is_empty());
+    }
+}
+
+#[test]
 fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
     let mut v = Viewer::open();
     v.open_page(tr!("Клавиатура", "Keyboard"));
@@ -600,6 +644,211 @@ fn petscii_picker_clicks_send_the_corresponding_keyboard_press_and_release() {
             assert!(body.contains(&format!(r#""transition":"{transition}""#)), "{body}");
         }
     }
+}
+
+#[test]
+fn live_profile_copy_and_reset_update_only_the_viewer() {
+    let mut v = Viewer::open();
+    let mut source = config::live_profiles::Preferences::default();
+    source.audio.volume = 34;
+    source.picture.crt = true;
+    source.ports[1] = config::JoystickSource::Keys;
+    v.profiles.resolve("endpoint:desk:80", Some("desk-id"), "Desk", source);
+    let stream = tr!("Поток", "Stream");
+    let settings = tr!("Настройки экрана C64…", "Live View settings…");
+    v.menu_command(stream, settings);
+    v.wait(|v| v.labels.contains_key("Desk  (desk:80)"));
+    v.click("Desk  (desk:80)");
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    assert_eq!(screen.playback(), source.audio);
+    assert_eq!(screen.picture, source.picture);
+    assert_eq!(v.ports, source.ports);
+    v.menu_command(stream, settings);
+    v.wait(|v| v.labels.contains_key("Set as defaults"));
+    v.click("Set as defaults");
+    assert!(v.dialog.profile.make_default);
+    v.menu_command(stream, settings);
+    v.wait(|v| v.labels.contains_key("Reset to defaults"));
+    v.click("Reset to defaults");
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    assert_eq!(screen.playback(), config::Playback::default());
+    assert_eq!(screen.picture, config::LivePicture::default());
+    assert_eq!(v.ports, [config::JoystickSource::Off; 2]);
+    assert_eq!(v.profiles.0["id:desk-id"].prefs, source);
+    assert!(v.keyboard_events.is_empty());
+}
+
+#[test]
+fn quick_drawer_slides_over_video_and_keeps_editor_input_local() {
+    let mut v = Viewer::open();
+    v.frame(vec![]);
+    v.click_at(pos2(25., v.size.y - 17.));
+    let target = v.dialog.quick_requested.take().unwrap();
+    v.commands = Settings::default().quick_commands;
+    v.quick_panel = Some(quick::Panel::new(target, v.commands.first().cloned()));
+    v.wait(|v| v.labels.contains_key("Quick Commands"));
+    let opening = v.labels["Quick Commands"].y;
+    for _ in 0..18 { v.frame(vec![]); }
+    let top = v.labels["Quick Commands"].y;
+    assert!(opening > top && top > 120.);
+    let original_size = v.size;
+    let grip = pos2(v.size.x / 2., top - 18.);
+    let end = grip + vec2(0., 82.);
+    let pointer = |pos, pressed| egui::Event::PointerButton {
+        pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+    };
+    v.frame(vec![egui::Event::PointerMoved(grip)]);
+    v.frame(vec![pointer(grip, true)]);
+    v.frame(vec![egui::Event::PointerMoved(end)]);
+    v.frame(vec![pointer(end, false)]);
+    let resized = v.labels["Quick Commands"].y;
+    assert!((resized - top - 82.).abs() < 2., "{top} -> {resized}, height {:?}", v.drawer_height);
+    v.frame(vec![egui::Event::PointerMoved(end)]);
+    v.frame(vec![pointer(end, true)]);
+    let taller = grip - vec2(0., 35.);
+    v.frame(vec![egui::Event::PointerMoved(taller)]);
+    v.frame(vec![pointer(taller, false)]);
+    let resized = v.labels["Quick Commands"].y;
+    assert!((resized - top + 35.).abs() < 2.);
+    let height = v.drawer_height.unwrap();
+    assert!(v.labels["Send to C64"].y < v.size.y);
+    v.click("+ New macro");
+    v.click("Macro name");
+    v.frame(vec![egui::Event::Text("Local edit".into())]);
+    v.wait(|v| v.labels.contains_key("Local edit"));
+    v.size = vec2(360., 280.);
+    v.wait(|v| v.labels.contains_key("Macro editor"));
+    v.frame(vec![]);
+    v.click_at(pos2(25., v.size.y - 17.));
+    v.wait(|v| !v.quick_panel.as_ref().unwrap().visible());
+    v.frame(vec![]);
+    assert!(!v.labels.contains_key("Quick Commands"));
+    v.size = original_size;
+    v.quick_panel.as_mut().unwrap().reopen();
+    for _ in 0..18 { v.frame(vec![]); }
+    assert_eq!(v.drawer_height, Some(height));
+    assert!((v.labels["Quick Commands"].y - resized).abs() < 2., "expected {resized}, height {height}, got {}", v.labels["Quick Commands"]);
+    v.wait(|v| v.labels.contains_key("Local edit"));
+    v.frame(game_key(Key::Escape, false));
+    v.wait(|v| !v.quick_panel.as_ref().unwrap().visible());
+    assert!(v.dialog.live_screen.is_some());
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    assert!(v.keyboard_events.is_empty());
+}
+
+#[test]
+fn quick_drawer_arrows_follow_filtered_order_and_stay_local() {
+    let mut v = Viewer::open();
+    let target = v.dialog.targets[0].clone();
+    v.commands = ["First match", "Hidden", "Favorite match", "Last match"]
+        .into_iter()
+        .enumerate()
+        .map(|(i, name)| config::QuickCommand {
+            name: name.into(),
+            text: format!("PRINT {i}"),
+            favorite: i == 2,
+            ..Default::default()
+        })
+        .collect();
+    v.quick_panel = Some(quick::Panel::new(target, None));
+    for _ in 0..18 { v.frame(vec![]); }
+    v.click("Search commands");
+    v.frame(vec![egui::Event::Text("match".into())]);
+    for (key, expected) in [
+        (Key::ArrowDown, "PRINT 2"),
+        (Key::ArrowDown, "PRINT 0"),
+        (Key::ArrowDown, "PRINT 3"),
+        (Key::ArrowDown, "PRINT 3"),
+        (Key::ArrowUp, "PRINT 0"),
+    ] {
+        v.frame(game_key(key, false));
+        v.frame(vec![]);
+        assert!(v.labels.contains_key(expected), "expected {expected} after {key:?}");
+    }
+    v.click("PRINT 0");
+    v.frame(game_key(Key::ArrowDown, false));
+    assert!(v.labels.contains_key("PRINT 0"));
+    assert!(v.keyboard_events.is_empty());
+}
+
+#[test]
+fn quick_drawer_search_and_play_are_distinct_from_editing() {
+    let mut v = Viewer::open();
+    let target = v.dialog.targets[0].clone();
+    v.commands = Settings::default().quick_commands;
+    v.quick_panel = Some(quick::Panel::new(target, None));
+    for _ in 0..15 { v.frame(vec![]); }
+    assert!(v.labels.contains_key("Load first program"));
+    v.click("Search commands");
+    v.frame(vec![egui::Event::Text("run program".into())]);
+    v.frame(vec![]);
+    assert!(!v.labels.contains_key("Load first program"));
+    // After selection the editor's name field has the same label as the row.
+    let row = v.labels["Run program"];
+    v.click("Run program");
+    v.wait(|v| v.labels.contains_key("RUN"));
+    assert!(v.keyboard_events.is_empty());
+    assert!(v.labels["Save"].y < v.size.y - 36.);
+    let right = (v.size.x - 40.) * 0.37 + 20.;
+    v.click_at(pos2(right - 16., row.y));
+    v.wait(|v| v.keyboard_events.len() == 4);
+    for (event, key) in v.keyboard_events.iter().zip(["r","u","n","return"]) {
+        let data: serde_json::Value = serde_json::from_str(event).unwrap();
+        assert_eq!(data["events"][0]["inputs"], serde_json::json!([key]));
+        assert_eq!(data["events"][0]["transition"], "tap");
+    }
+}
+
+#[test]
+fn quick_commands_route_to_the_chosen_viewer_and_send_ordered_taps() {
+    let mut a = Viewer::open();
+    let mut b = Viewer::new();
+    a.menu_command(tr!("Ввод", "Input"), quick::TITLE);
+    a.wait(|v| v.dialog.quick_requested.is_some());
+    let target = a.dialog.quick_requested.take().unwrap();
+    assert!(Arc::ptr_eq(&target.client, &a.dialog.targets[0].client));
+    assert_eq!(a.count("/v1/streams/video:stop"), 0);
+    let ctx = a.ctx.clone();
+    let mut settings = Settings::default();
+    settings.restore_session = false;
+    settings.quick_commands.push(config::QuickCommand {
+        name: "Test".into(), text: "A!\n{F2}\n{RESTORE}".into(), shortcut: 4,
+        delay_ms: 1, ..Default::default()
+    });
+    let mut app = MonkeyCommanderApp::with_settings(
+        &eframe::CreationContext::_new_kittest(ctx), None, settings,
+    );
+    app.ultimate_sessions.extend([target.clone(), b.dialog.targets[0].clone()]);
+    app.open_quick(b.dialog.targets[0].clone(), None);
+    app.open_quick(target.clone(), Some(4));
+    app.open_quick(target, Some(4));
+    assert_eq!(app.quick_windows.len(), 2);
+    let until = Instant::now() + Duration::from_secs(5);
+    while a.keyboard_events.len() < 5 {
+        a.serve();
+        b.serve();
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let taps: Vec<_> = a.keyboard_events.iter().map(|body| {
+        let data: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(data["events"][0]["transition"], "tap");
+        data["events"][0]["inputs"].clone()
+    }).collect();
+    assert_eq!(serde_json::json!(taps), serde_json::json!([
+        ["a"], ["left_shift","1"], ["return"], ["left_shift","f1"], ["restore"]
+    ]));
+    assert!(b.keyboard_events.is_empty());
+}
+
+#[test]
+fn lighting_opens_for_the_live_device_without_interrupting_video() {
+    let mut v = Viewer::open();
+    v.menu_command("C64", tr!("Подсветка…", "Lighting…"));
+    v.wait(|v| v.dialog.lighting_requested.is_some());
+    let target = v.dialog.lighting_requested.take().unwrap();
+    assert!(Arc::ptr_eq(&target.client, &v.dialog.targets[0].client));
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
 }
 
 #[test]
@@ -787,6 +1036,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         url: site.url(), wake_mac: "02:00:00:00:00:01".into(), ..Default::default()
     });
     for (label, cmd) in [
+        (quick::TITLE, PaneCommand::QuickCommands),
         ("REU…", PaneCommand::Reu),
         (tr!("Разбудить C64", "Wake C64"), PaneCommand::Wake),
         (tr!("Экран C64", "Live View"), PaneCommand::Live),
@@ -835,14 +1085,14 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
             std::mem::take(&mut app.actions),
             vec![Action::UltimatePane(site.clone(), cmd.clone())]
         );
-        if !matches!(cmd, PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live) {
+        if !matches!(cmd, PaneCommand::QuickCommands | PaneCommand::Lighting | PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live) {
             app.run_ultimate_pane(&ctx, &site, cmd.clone());
             let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
                 panic!("Missing Ultimate dialog")
             };
             assert_eq!(d.targets[d.selected.unwrap()].site, site);
             match cmd {
-                PaneCommand::Information => assert!(!d.command_only && d.refresh),
+                PaneCommand::SelectDisk(..) | PaneCommand::DiskSets | PaneCommand::Information => assert!(!d.command_only && d.refresh),
                 PaneCommand::Machine(action) if !needs_confirmation(action) => {
                     assert!(d.pending.is_some() && d.confirm_machine.is_none());
                     let deadline = Instant::now() + Duration::from_secs(5);
@@ -875,7 +1125,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
+                PaneCommand::QuickCommands | PaneCommand::Lighting | PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
             }
         }
     }
@@ -887,7 +1137,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
     for _ in 0..2 {
         app.run_ultimate_pane(&ctx, &site, PaneCommand::Live);
     }
-    assert!(app.idle() && app.detached_ultimate.as_ref().unwrap().has_live_screen());
+    assert!(app.idle() && app.detached_ultimate.first().unwrap().has_live_screen());
     let deadline = Instant::now() + Duration::from_secs(8);
     while v.count("/v1/streams/audio:start") == 0 {
         v.serve();
@@ -895,7 +1145,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(v.count("/v1/streams/video:start"), 1);
-    let mut d = app.detached_ultimate.take().unwrap();
+    let mut d = app.detached_ultimate.pop().unwrap();
     let worker = std::thread::spawn(move || d.shutdown_video());
     while !worker.is_finished() {
         v.serve();
@@ -908,6 +1158,105 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
             .iter()
             .any(|(s, p)| s == "C64" && (TABS_H..TABS_H + TOOL_H).contains(&p.y))
     );
+}
+
+#[test]
+fn simultaneous_live_windows_keep_streams_and_shutdown_independent() {
+    let (mut a, mut b) = (Viewer::new(), Viewer::new());
+    let ctx = a.ctx.clone();
+    let mut settings = Settings::default();
+    settings.restore_session = false;
+    let mut app = MonkeyCommanderApp::with_settings(
+        &eframe::CreationContext::_new_kittest(ctx.clone()), None, settings,
+    );
+    let first = a.dialog.targets[0].clone();
+    let mut second = b.dialog.targets[0].clone();
+    second.site.port = 2121;
+    app.ultimate_sessions.extend([first.clone(), second.clone()]);
+    let (first_key, _) = first.resolve_profile(&mut app.settings);
+    let (second_key, _) = second.resolve_profile(&mut app.settings);
+    assert_ne!(first_key, second_key);
+    let first_prefs = &mut app.settings.live_profiles.0.get_mut(&first_key).unwrap().prefs;
+    first_prefs.audio.volume = 37;
+    first_prefs.picture.hide_border = true;
+    first_prefs.ports[0] = config::JoystickSource::Keys;
+    for target in [&first, &second, &first] {
+        app.run_ultimate_pane(&ctx, &target.site, PaneCommand::Live);
+    }
+    assert_eq!(app.detached_ultimate.len(), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while [&a, &b].iter().any(|v| v.count("/v1/streams/audio:start") == 0) {
+        a.serve();
+        b.serve();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for route in ["/v1/streams/video:start", "/v1/streams/audio:start"] {
+        assert_eq!(a.count(route), 1);
+        assert_eq!(b.count(route), 1);
+        assert_ne!(a.destinations[route], b.destinations[route]);
+    }
+    // Interleave two different VIC pictures on the same network interface.
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    for y in (0..240u16).step_by(4) {
+        for (device, colour) in [(&a, 0x33), (&b, 0x77)] {
+            let mut packet = [colour; 780];
+            packet[..2].copy_from_slice(&(y / 4).to_le_bytes());
+            packet[2..4].copy_from_slice(&1u16.to_le_bytes());
+            let line = if y == 236 { y | 0x8000 } else { y };
+            packet[4..6].copy_from_slice(&line.to_le_bytes());
+            packet[6..12].copy_from_slice(&[0x80, 1, 4, 4, 0, 0]);
+            socket.send_to(&packet, device.destinations["/v1/streams/video:start"]).unwrap();
+        }
+    }
+    for d in &mut app.detached_ultimate {
+        let expected = if d.matches_target(&first) { 3 } else { 7 };
+        let screen = d.live_screen.as_mut().unwrap();
+        while !screen.receive_picture() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let indices = std::array::from_fn::<_, 16, _>(|i| i);
+        assert_eq!(screen.indices.as_ref().unwrap().pixels(&indices)[0], expected);
+    }
+    let first_id = live_viewport_id(&first);
+    let second_id = live_viewport_id(&second);
+    assert_ne!(first_id, second_id);
+    egui::Context::set_immediate_viewport_renderer(|ctx, mut child| {
+        let mut raw = egui::RawInput { viewport_id: child.ids.this, ..Default::default() };
+        raw.viewports.entry(child.ids.this).or_default().parent = Some(egui::ViewportId::ROOT);
+        ctx.run_ui(raw, |ui| (child.viewport_ui_cb)(ui)).textures_delta.clear();
+    });
+    let frame = ctx.run_ui(Default::default(), |_| app.detached_ultimate_ui(&ctx));
+    assert!(frame.viewport_output.contains_key(&first_id));
+    assert!(frame.viewport_output.contains_key(&second_id));
+    for d in &app.detached_ultimate {
+        let screen = d.live_screen.as_ref().unwrap();
+        let prefs = if d.matches_target(&first) {
+            app.settings.live_profiles.0[&first_key].prefs
+        } else {
+            app.settings.live_defaults()
+        };
+        assert_eq!(screen.picture, prefs.picture);
+        assert_eq!(screen.playback(), prefs.audio);
+        assert_eq!(screen.keyboard().ports(), prefs.ports);
+    }
+    for target in [&first, &second] {
+        let mut d = app.ultimate_controller(UltimateDialog::new(None, vec![target.clone()]));
+        assert!(d.has_live_screen());
+        let worker = std::thread::spawn(move || d.shutdown_video());
+        while !worker.is_finished() {
+            a.serve();
+            b.serve();
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().unwrap();
+        for route in ["/v1/streams/audio:stop", "/v1/streams/video:stop"] {
+            assert_eq!(a.count(route), 1);
+            assert_eq!(b.count(route), usize::from(target.http_port == second.http_port));
+        }
+    }
 }
 
 #[test]
@@ -926,11 +1275,12 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
     app.ultimate_sessions.push(target);
     app.open_ultimate(None);
     egui::Context::set_immediate_viewport_renderer(|ctx, mut child| {
+        let viewer_id = child.ids.this;
         let mut raw = egui::RawInput {
-            viewport_id: live_viewport_id(),
+            viewport_id: viewer_id,
             ..Default::default()
         };
-        raw.viewports.entry(live_viewport_id()).or_default().parent = Some(egui::ViewportId::ROOT);
+        raw.viewports.entry(viewer_id).or_default().parent = Some(egui::ViewportId::ROOT);
         ctx.run_ui(raw, |ui| (child.viewport_ui_cb)(ui))
             .textures_delta
             .clear();
@@ -981,7 +1331,7 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
     }]);
     assert!(app.idle());
     app.run_ultimate_pane(&ctx, &v.dialog.targets[0].site, PaneCommand::Live);
-    assert!(app.idle() && app.detached_ultimate.as_ref().unwrap().has_live_screen());
+    assert!(app.idle() && app.detached_ultimate.first().unwrap().has_live_screen());
     while v.count("/v1/streams/audio:start") == 0 {
         frame(&mut app, &mut v, vec![]);
         assert!(Instant::now() < deadline);
@@ -1010,19 +1360,19 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
     frame(&mut app, &mut v, vec![key(Key::F5)]);
     assert!(matches!(&app.modal, Modal::Transfer { sources, .. } if sources == &[source]));
     frame(&mut app, &mut v, vec![key(Key::Escape)]);
-    assert!(app.idle() && app.detached_ultimate.as_ref().unwrap().has_live_screen());
+    assert!(app.idle() && app.detached_ultimate.first().unwrap().has_live_screen());
     app.open_ultimate(None);
-    assert!(app.detached_ultimate.is_none());
+    assert!(app.detached_ultimate.is_empty());
     assert!(matches!(&app.modal, Modal::Ultimate(d) if d.has_live_screen()));
     frame(&mut app, &mut v, vec![key(Key::Escape)]);
-    assert!(app.idle() && app.detached_ultimate.as_ref().unwrap().has_live_screen());
+    assert!(app.idle() && app.detached_ultimate.first().unwrap().has_live_screen());
     assert_eq!(v.count("/v1/streams/video:start"), 1);
     assert_eq!(v.count("/v1/streams/audio:start"), 1);
     assert_eq!(
         v.count("/v1/streams/video:stop") + v.count("/v1/streams/audio:stop"),
         0
     );
-    let mut d = app.detached_ultimate.take().unwrap();
+    let mut d = app.detached_ultimate.pop().unwrap();
     let worker = std::thread::spawn(move || d.shutdown_video());
     while !worker.is_finished() {
         v.serve();
@@ -1595,6 +1945,137 @@ fn performance_menu_changes_speed_and_restores_defaults_without_stopping_video()
 }
 
 #[test]
+fn live_disk_button_swaps_without_restarting_the_program_or_stream() {
+    let mut v=Viewer::open();
+    let target=&v.dialog.targets[0];
+    let paths=[target.site.path("/SD/First.d64"),target.site.path("/SD/Second.d64")];
+    SetEditor::from_paths(&paths,&target.site).unwrap().activate(&target.client,&mut v.sets);
+    v.drive_reply=Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"First.d64","image_path":"/SD"}}],"errors":[]}"#);
+    let next=tr!("Следующий диск","Next disk");
+    v.wait(|v|v.labels.contains_key(next));
+    let ports = v.labels.iter().find(|(s,_)| s.starts_with("P1: ")).unwrap().1;
+    assert!((ports.y - v.labels[next].y).abs() < 4. && ports.x < v.size.x, "{ports:?} {:?}",v.labels[next]);
+    v.click(next);
+    v.wait(|v|v.sets[0].confirmed==Some(1));
+    assert_eq!(v.count("/v1/drives/a:mount"),1);
+    assert_eq!(v.count("/v1/streams/video:stop"),0);
+    assert_eq!(v.count("/v1/machine:reset"),0);
+    assert_eq!(v.count("/v1/runners:run_prg"),0);
+}
+
+#[test]
+fn blue_drives_menu_selects_the_active_disk_set() {
+    check_drive_panel(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn tray_drives_panel_selects_the_active_disk_set() {
+    check_drive_panel(true);
+}
+
+fn check_drive_panel(tray: bool) {
+    let mut v = Viewer::new();
+    let ctx = v.ctx.clone();
+    let mut settings = Settings::default();
+    settings.restore_session = false;
+    settings.dual = false;
+    let mut app = MonkeyCommanderApp::with_settings(
+        &eframe::CreationContext::_new_kittest(ctx.clone()), None, settings,
+    );
+    let target = v.dialog.targets[0].clone();
+    let paths = [target.site.path("/SD/First.d64"), target.site.path("/SD/Second.d64")];
+    SetEditor::from_paths(&paths, &target.site).unwrap().activate(&target.client, &mut app.ultimate_disk_sets);
+    v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"First.d64","image_path":"/SD"}},{"b":{"enabled":false,"bus_id":9}}],"errors":[]}"#);
+    app.sides[0].panel_mut().path = target.site.path("/SD");
+    app.ultimate_sessions.push(target.clone());
+    #[cfg(windows)]
+    if tray {
+        app.modal = Modal::TrayDrives(tray_controls::DrivePanel(Arc::downgrade(&target.client)));
+    }
+    let mut time = 0.;
+    let mut frame = |app: &mut MonkeyCommanderApp, events| {
+        time += 0.1;
+        v.serve();
+        let mut out = ctx.run_ui(egui::RawInput {
+            events, time: Some(time),
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1200., 850.))),
+            ..Default::default()
+        }, |ui| if tray { app.modal_ui(&ctx); } else { app.central(ui); });
+        out.textures_delta.clear();
+        out.shapes.into_iter().filter_map(|s| match s.shape {
+            egui::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos + t.galley.size() * 0.5)),
+            _ => None,
+        }).collect::<HashMap<_,_>>()
+    };
+    let mut click = |label: &str| {
+        for _ in 0..4 { frame(&mut app, vec![]); }
+        let mut labels = frame(&mut app, vec![]);
+        for _ in 0..45 {
+            if labels.contains_key(label) { break; }
+            std::thread::sleep(Duration::from_millis(5));
+            labels = frame(&mut app, vec![]);
+        }
+        let pos = *labels.get(label).unwrap_or_else(||panic!("Missing {label}: {:?}",labels.keys()));
+        for pressed in [true,false] {
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, pressed, button: egui::PointerButton::Primary, modifiers: Modifiers::NONE,
+            }]);
+        }
+    };
+    if !tray {
+        click("C64");
+        click(tr!("Диски","Drives"));
+    }
+    click(&trf!("Диск {} из {}", "Disk {} of {}", 1, 2));
+    click("2. Second.d64");
+    if tray {
+        let Modal::Ultimate(d) = &app.modal else {panic!("Missing drive action")};
+        assert!(matches!(d.pending.as_ref().unwrap().disk_change, Some(DiskChange::Set(ref m)) if m.image=="/SD/Second.d64"));
+    } else {
+        assert_eq!(app.actions, vec![Action::UltimatePane(target.site, PaneCommand::SelectDisk(Drive::A,"/SD/First.d64".into(),"/SD/Second.d64".into()))]);
+    }
+}
+
+#[test]
+fn machine_drives_swaps_the_active_set_from_the_popup() {
+    check_popup_swap(false);
+}
+
+#[test]
+fn machine_drives_selects_a_specific_side_from_the_popup() {
+    check_popup_swap(true);
+}
+
+fn check_popup_swap(select_side: bool) {
+    let mut v = Viewer::open();
+    v.size = vec2(800., 680.);
+    let target = &v.dialog.targets[0];
+    let paths = [target.site.path("/SD/First.d64"), target.site.path("/SD/Second.d64")];
+    let editor = SetEditor::from_paths(&paths, &target.site).unwrap();
+    editor.activate(&target.client, &mut v.sets);
+    v.drive_reply = Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"First.d64","image_path":"/SD"}},{"b":{"enabled":false,"bus_id":9}}],"errors":[]}"#);
+    v.open_page(tr!("Диски", "Drives"));
+    let position = trf!("Диск {} из {}", "Disk {} of {}", 1, 2);
+    v.wait(|v| v.labels.contains_key(&position));
+    let next = tr!("Следующий диск", "Next disk");
+    v.wait(|v| v.labels.get(next).is_some_and(|pos|pos.y < 530.));
+    assert!(v.labels[tr!("Предыдущий диск","Previous disk")].y < 530.);
+    assert!(v.labels[tr!("Включить дисковод", "Enable drive")].y < v.size.y);
+    if select_side {
+        v.click(&position);
+        v.wait(|v| v.labels.contains_key("2. Second.d64"));
+        v.click("2. Second.d64");
+    } else {
+        v.click(next);
+    }
+    v.wait(|v| v.sets[0].confirmed == Some(1));
+    assert_eq!(v.count("/v1/drives/a:mount"), 1);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    assert_eq!(v.count("/v1/machine:reset"), 0);
+}
+
+#[test]
 fn drives_menu_changes_only_selected_drive_type() {
     let mut v = Viewer::open();
     v.drive_reply = Some(r#"{"drives":[{"b":{"enabled":true,"type":"1541","bus_id":9,"image_file":"","image_path":""}}],"errors":[]}"#);
@@ -1665,6 +2146,7 @@ fn native_mouse_capture_drag_release_and_recapture() {
     use config::JoystickSource::*;
     let mut v = Viewer::open();
     v.ports = [Off, Keys];
+    v.dialog.live_screen.as_ref().unwrap().keyboard().restore_ports(v.ports);
     v.open_page(tr!("Джойстик", "Joystick"));
     let mouse = tr!("Мышь 1351", "1351 mouse");
     v.wait(|v| v.labels.contains_key(mouse));

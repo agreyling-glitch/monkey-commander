@@ -7,6 +7,9 @@ use std::sync::OnceLock;
 use vic_compute::Decoder;
 
 type Cache = Arc<OnceLock<Result<Mutex<Pass>, String>>>;
+// Each decoder owns its previous frame for phosphor persistence. Keep the GL
+// resources for reuse on reopen and destroy them together on the render thread.
+type Decoders = std::collections::HashMap<egui::ViewportId, Cache>;
 
 #[derive(Clone, PartialEq)]
 struct Settings {
@@ -28,8 +31,9 @@ fn key() -> Id {
 }
 
 pub(super) fn active(ctx: &egui::Context) -> bool {
-    ctx.data(|d| {
-        d.get_temp::<Cache>(key()).is_some_and(
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Decoders>(key()).get(&viewport).is_some_and(
             |cache| matches!(cache.get(), Some(Ok(pass)) if !pass.lock().unwrap().failed),
         )
     })
@@ -46,9 +50,10 @@ pub(super) fn schedule(
     if !canvas.is_positive() {
         return;
     }
-    let cache = ui
-        .ctx()
-        .data_mut(|d| d.get_temp_mut_or_default::<Cache>(key()).clone());
+    let viewport = ui.ctx().viewport_id();
+    let cache = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<Decoders>(key()).entry(viewport).or_default().clone()
+    });
     if cache.get().is_some_and(|result| match result {
         Ok(pass) => pass.lock().unwrap().failed,
         Err(_) => true,
@@ -126,10 +131,11 @@ pub(super) fn schedule(
 }
 
 pub(super) fn destroy(ctx: &egui::Context, gl: &glow::Context) {
-    if let Some(cache) = ctx.data_mut(|d| d.remove_temp::<Cache>(key()))
-        && let Some(Ok(pass)) = cache.get()
-    {
-        pass.lock().unwrap().decoder.destroy(gl);
+    let caches = ctx.data_mut(|d| d.remove_temp::<Decoders>(key())).unwrap_or_default();
+    for cache in caches.into_values() {
+        if let Some(Ok(pass)) = cache.get() {
+            pass.lock().unwrap().decoder.destroy(gl);
+        }
     }
 }
 
@@ -139,6 +145,6 @@ fn missing_or_rejected_compute_keeps_the_cpu_decoder() {
     assert!(!active(&ctx));
     let cache = Cache::default();
     assert!(cache.set(Err("unsupported shader".into())).is_ok());
-    ctx.data_mut(|d| d.insert_temp(key(), cache));
+    ctx.data_mut(|d| d.insert_temp(key(), Decoders::from([(egui::ViewportId::ROOT, cache)])));
     assert!(!active(&ctx));
 }

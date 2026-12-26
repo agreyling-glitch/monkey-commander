@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_SERVER_SPLIT: f32 = 0.34;
 
 mod storage;
+mod quick;
+pub use quick::QuickCommand;
 pub use monkey_commander_infra::ultimate::audio::Playback;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,6 +114,7 @@ pub struct LiveCapture {
 
 pub mod palette;
 pub mod monitors;
+pub(crate) mod live_profiles;
 use palette::ColourPalette;
 use monkey_commander_infra::ultimate::recording::{Crt, Mask};
 
@@ -192,12 +195,25 @@ pub struct Settings {
     /// Font, corner rounding and colour theme.
     pub appearance: Appearance,
     pub live_capture: LiveCapture,
+    pub(crate) live_profiles: live_profiles::Profiles,
     pub live_audio: Playback,
+    pub quick_commands: Vec<QuickCommand>,
+    pub quick_drawer_height: Option<f32>,
+    pub disk_sets: Vec<SavedDiskSet>,
     pub live_picture: LivePicture,
     pub temporary_images: std::collections::BTreeSet<String>,
     pub writable_images: std::collections::BTreeSet<String>,
     pub live_joysticks: [JoystickSource; 2],
     disk: storage::DiskState,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedDiskSet {
+    pub device: String,
+    pub name: String,
+    pub drive_b: bool,
+    pub images: Vec<String>,
+    pub active: Option<usize>,
 }
 
 /// A saved server connection.
@@ -358,7 +374,11 @@ impl Default for Settings {
             hotkeys: Default::default(),
             appearance: Appearance::default(),
             live_capture: LiveCapture::default(),
+            live_profiles: Default::default(),
             live_audio: Playback::default(),
+            quick_commands: quick::presets(),
+            quick_drawer_height: None,
+            disk_sets: Vec::new(),
             live_picture: LivePicture::default(),
             temporary_images: Default::default(),
             writable_images: Default::default(),
@@ -435,6 +455,16 @@ impl Settings {
             let flag = |v: &str| v == "1";
             match parts.as_slice() {
                 ["show_hidden", v] => s.show_hidden = flag(v),
+                ["live_device", value] => s.live_profiles.read(value),
+                ["quick_drawer_height", value] => {
+                    s.quick_drawer_height = value.parse::<f32>().ok().filter(|h| h.is_finite() && *h > 0.);
+                }
+                ["quick_commands", value] => {
+                    if let Ok(commands) = serde_json::from_str(value) {
+                        s.quick_commands = commands;
+                    }
+                }
+                ["disk_sets", value] => s.disk_sets = serde_json::from_str(value).unwrap_or_default(),
                 ["associated_icons", v] => s.associated_icons = flag(v),
                 ["dual", v] => s.dual = flag(v),
                 ["pane_split", v] => {
@@ -635,18 +665,22 @@ impl Settings {
     }
 
     fn live_preferences_text(&self) -> String {
+        Self::encode_live(self.live_defaults(), &self.live_capture)
+    }
+
+    fn encode_live(device: live_profiles::Preferences, capture: &LiveCapture) -> String {
         let b = |v: bool| if v { "1" } else { "0" };
         let mut out = String::new();
-        let audio = self.live_audio;
+        let audio = device.audio;
         out.push_str(&format!("live_audio\t{}\t{}\t{}\t{}\t{}\n", audio.volume, audio.balance,
             b(audio.mono), b(audio.swap), b(audio.muted)));
-        let movie = self.live_capture.recording;
+        let movie = capture.recording;
         out.push_str(&format!("live_recording\t{}\t{}\t{}\n", b(movie.displayed), b(movie.heard),
             movie.resolution.size().map_or(0, |s| s[1])));
-        if self.live_capture.lossless_audio { out.push_str("live_lossless_audio\t1\n"); }
-        let [first, second] = self.live_joysticks;
+        if capture.lossless_audio { out.push_str("live_lossless_audio\t1\n"); }
+        let [first, second] = device.ports;
         out.push_str(&format!("live_joysticks\t{}\t{}\n", first.name(), second.name()));
-        let picture = self.live_picture;
+        let picture = device.picture;
         let fx = picture.effects;
         out.push_str(&format!("live_signal\t{}\n", serde_json::to_string(&fx.signal).unwrap()));
         out.push_str(&format!("live_custom_monitor\t{}\n", serde_json::to_string(&picture.saved_monitor).unwrap()));
@@ -667,12 +701,16 @@ impl Settings {
     }
 
     pub(crate) fn live_profile(&self) -> monkey_commander_infra::ultimate::configuration::Local {
-        let mut map: monkey_commander_infra::ultimate::configuration::Local = self.live_preferences_text().lines()
+        Self::profile_values(self.live_defaults(), &self.live_capture)
+    }
+
+    pub(crate) fn profile_values(device: live_profiles::Preferences, capture: &LiveCapture) -> monkey_commander_infra::ultimate::configuration::Local {
+        let mut map: monkey_commander_infra::ultimate::configuration::Local = Self::encode_live(device, capture).lines()
             .filter_map(|line| line.split_once('\t'))
             .filter(|(key, _)| matches!(*key, "live_audio" | "live_signal" | "live_custom_monitor" | "live_crt" | "live_picture" | "live_palette"
                 | "live_vintage" | "live_monitor_frame" | "live_hide_border" | "live_recording" | "live_joysticks"))
             .map(|(k,v)| (k.to_owned(),v.to_owned())).collect();
-        map.insert("live_lossless_audio".into(),(self.live_capture.lossless_audio as u8).to_string());
+        map.insert("live_lossless_audio".into(),(capture.lossless_audio as u8).to_string());
         map
     }
 
@@ -715,6 +753,11 @@ impl Settings {
             esc(&self.editor)
         );
         out.push_str(&format!("pane_split\t{}\n", self.pane_split));
+        if let Some(height) = self.quick_drawer_height {
+            out.push_str(&format!("quick_drawer_height\t{height}\n"));
+        }
+        out.push_str(&format!("quick_commands\t{}\n", serde_json::to_string(&self.quick_commands).unwrap()));
+        out.push_str(&format!("disk_sets\t{}\n", serde_json::to_string(&self.disk_sets).unwrap()));
         out.push_str(&format!("server_split\t{}\n", self.server_split));
         out.push_str(&format!("duplicate_folder_name\t{}\n", self.duplicate_folder_name));
         for (key, w) in ["col_widths_left", "col_widths_right"].iter().zip(self.col_widths) {
@@ -748,6 +791,7 @@ language	{}
             self.appearance.dark_preset.key()
         ));
         out.push_str(&self.live_preferences_text());
+        self.live_profiles.write(&mut out);
         if let Some(folder) = &self.live_capture.folder {
             out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
         }
@@ -818,6 +862,25 @@ language	{}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_drawer_height_round_trips() {
+        let mut settings = Settings::default();
+        settings.quick_drawer_height = Some(387.);
+        assert_eq!(Settings::from_text(&settings.to_text()).quick_drawer_height, Some(387.));
+        for text in ["", "quick_drawer_height\tNaN\n", "quick_drawer_height\t-20\n"] {
+            assert_eq!(Settings::from_text(text).quick_drawer_height, None);
+        }
+    }
+
+    #[test]
+    fn disk_sets_round_trip_and_older_settings_start_empty() {
+        let mut s=Settings::default();
+        s.disk_sets.push(SavedDiskSet{device:"wifi:01".into(),name:"Demo 1337".into(),drive_b:true,
+            images:vec!["/USB1/side 1.d64".into(),"/USB1/side 2.d64".into()],active:Some(1)});
+        assert_eq!(Settings::from_text(&s.to_text()).disk_sets,s.disk_sets);
+        assert!(Settings::from_text("").disk_sets.is_empty());
+    }
 
     #[test]
     fn pane_split_round_trips_and_defaults_to_equal_widths() {

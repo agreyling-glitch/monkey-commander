@@ -3,6 +3,7 @@
 
 pub mod audio;
 pub mod configuration;
+pub mod lighting;
 pub mod firmware;
 mod compatibility;
 pub use compatibility::Feature;
@@ -304,6 +305,7 @@ static TEMPORARY_CARTRIDGES: std::sync::LazyLock<CartridgeHistory> =
     std::sync::LazyLock::new(Default::default);
 
 pub struct UltimateClient {
+    device_id: std::sync::OnceLock<String>,
     agent: Agent,
     base: String,
     password: Option<HeaderValue>,
@@ -371,6 +373,7 @@ impl UltimateClient {
             base: format!("http://{authority}:{http_port}/v1"),
             password,
             compatibility: Default::default(),
+            device_id: Default::default(),
             mount_changes: Mutex::new(()),
             mount_history: Mutex::default(),
             video_stream: Mutex::new(()),
@@ -397,7 +400,17 @@ impl UltimateClient {
     }
 
     pub fn info(&self) -> Result<DeviceInfo, String> {
-        self.get("info")
+        let info: DeviceInfo = self.get("info")?;
+        if let Some(id) = info.unique_id.as_deref().map(str::trim)
+            .filter(|id| !id.is_empty() && *id != "0") {
+            let _ = self.device_id.set(id.to_owned());
+        }
+        Ok(info)
+    }
+
+    /// Identity learned by normal background firmware discovery, without UI-thread I/O.
+    pub fn cached_device_id(&self) -> Option<&str> {
+        self.device_id.get().map(String::as_str)
     }
 
     pub fn api_version(&self) -> Result<String, String> {
@@ -627,19 +640,24 @@ impl UltimateClient {
 
     /// Use a single immutable image for the mount and the DMA upload. Hold the
     /// media lock across both commands so another local request cannot swap disks.
-    pub fn mount_and_run_disk(
-        &self, drive: Drive, path: &Path, bytes: std::sync::Arc<[u8]>, slot: Option<usize>,
-    ) -> Result<String, String> {
+    fn disk_start_program(path: &Path, bytes: &[u8], slot: Option<usize>) -> Result<(String, Vec<u8>), String> {
         let format = crate::d64::DiskFormat::for_path(path).ok_or("Select a D64, D71 or D81 disk image.")?;
-        let directory = format.directory(&bytes)?;
+        let directory = format.directory(bytes)?;
         let entry = directory.entries.iter()
             .find(|e| e.runnable_prg() && slot.is_none_or(|s| s == e.slot))
             .ok_or("No readable PRG in this selection.")?;
-        let program = format.extract_file(&bytes, entry.slot)?;
+        let program = format.extract_file(bytes, entry.slot)?;
         let load = usize::from(u16::from_le_bytes([program[0], program[1]]));
         if load + program.len() - 2 > 65536 {
             return Err("The PRG extends beyond C64 memory.".into());
         }
+        Ok((entry.name.clone(), program))
+    }
+
+    pub fn mount_and_run_disk(
+        &self, drive: Drive, path: &Path, bytes: std::sync::Arc<[u8]>, slot: Option<usize>,
+    ) -> Result<String, String> {
+        let (name, program) = Self::disk_start_program(path, &bytes, slot)?;
         let _guard = self.lock_mount_changes()?;
         if !self.drives()?.iter().any(|d| d.drive == drive && d.enabled) {
             return Err("The selected Ultimate drive is disabled or unavailable.".into());
@@ -648,11 +666,15 @@ impl UltimateClient {
             MediaAction::Mount { drive, mode: MountMode::ReadOnly },
             &MediaSource::Memory { path: path.to_owned(), bytes },
         )?;
+        self.run_disk_program(name, program)
+    }
+
+    fn run_disk_program(&self, name: String, program: Vec<u8>) -> Result<String, String> {
         self.perform_media(MediaAction::RunPrg, &MediaSource::Memory {
             path: "program.prg".into(), bytes: program.into(),
-        }).map_err(|e| format!("Disk mounted, but could not run {}: {e}", entry.name))?;
+        }).map_err(|e| format!("Disk mounted, but could not run {name}: {e}"))?;
         self.clear_sid();
-        Ok(entry.name.clone())
+        Ok(name)
     }
 
     fn perform_media(&self, action: MediaAction, source: &MediaSource) -> Result<(), String> {

@@ -143,6 +143,13 @@ fn err_msg(e: io::Error, p: &Path) -> String {
 }
 
 impl Loc {
+    fn archive_source(&self) -> Option<&Path> {
+        match self {
+            Loc::Local(p) if crate::archive::is_member(p) && !crate::archive::is_d64_member(p) => Some(p),
+            _ => None,
+        }
+    }
+
     fn kind(&self) -> io::Result<Option<Kind>> {
         match self {
             Loc::DiskMember { image, member, .. } => Ok(Some(Kind::File(image.size(member)?))),
@@ -420,7 +427,13 @@ pub fn copy(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut Reporte
     let mut total = 0;
     for (s, _) in &pairs {
         let l = copy_source(s, &mut disks, rep).map_err(|e| err_msg(e, s))?;
-        total += tree_size(&l, rep).map_err(|e| err_msg(e, s))?.0;
+        rep.check().map_err(|e| err_msg(e, s))?;
+        // Archive copies report bytes during both extraction and upload.
+        total += if let Some(path) = l.archive_source() {
+            crate::archive::size(path).map_err(|e| err_msg(e, s))? * 2
+        } else {
+            tree_size(&l, rep).map_err(|e| err_msg(e, s))?.0
+        };
     }
     rep.total = total;
     rep.tick(true);
@@ -432,7 +445,16 @@ pub fn copy(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut Reporte
             return Err(trf!("Нельзя скопировать «{}» в саму себя", "Cannot copy “{}” into itself", name_of(s)));
         }
         let (src, dst) = (copy_source(s, &mut disks, rep).map_err(|e| err_msg(e, s))?, loc(t).map_err(|e| err_msg(e, t))?);
-        copy_rec(&src, &dst, overwrite, rep).map_err(|e| err_msg(e, s))?;
+        if let Some(path) = src.archive_source() {
+            // Validate the selected file or subtree before opening a remote writer.
+            // Keep the original destination name and clean up on error or cancellation.
+            let staging = tempfile::tempdir().map_err(|e| err_msg(e, s))?;
+            let extracted = download_child(staging.path(), &name_of(s)).map_err(|e| err_msg(e, s))?;
+            crate::archive::extract_to(path, &extracted, false, rep).map_err(|e| err_msg(e, s))?;
+            copy_rec(&Loc::Local(extracted), &dst, overwrite, rep).map_err(|e| err_msg(e, s))?;
+        } else {
+            copy_rec(&src, &dst, overwrite, rep).map_err(|e| err_msg(e, s))?;
+        }
     }
     Ok(summary(tr!("Скопировано", "Copied"), pairs.len(), rep.skipped))
 }
@@ -592,6 +614,30 @@ mod tests {
     fn sftp_upload_download_move_delete() {
         let (root, site) = served("xfer");
         round_trip(root, site);
+    }
+
+    #[test]
+    fn ftp_upload_zip_members() {
+        let (root, site) = crate::ftp_test_server::served("zip-upload");
+        let local = tempfile::tempdir().unwrap();
+        let zip = local.path().join("firmware.zip");
+        let mut writer = crate::zip::ZipWriter::create(&zip).unwrap();
+        let firmware = vec![0x42; 8846020];
+        writer.add_file("changelog.txt", &mut &b"notes"[..], None, |_| Ok(())).unwrap();
+        writer.add_file("update.ue2", &mut firmware.as_slice(), None, |_| Ok(())).unwrap();
+        writer.add_file("docs/info.txt", &mut &b"info"[..], None, |_| Ok(())).unwrap();
+        writer.finish().unwrap();
+
+        let home = site.path("/home");
+        let sources = ["changelog.txt", "update.ue2", "docs"].map(|name| zip.join(name));
+        run(move |rep| {
+            let result = copy(&sources, &home, false, rep)?;
+            assert_eq!(rep.done, rep.total);
+            Ok(result)
+        }).unwrap();
+        assert_eq!(fs::read(root.join("home/changelog.txt")).unwrap(), b"notes");
+        assert_eq!(fs::read(root.join("home/update.ue2")).unwrap(), firmware);
+        assert_eq!(fs::read(root.join("home/docs/info.txt")).unwrap(), b"info");
     }
 
     #[test]

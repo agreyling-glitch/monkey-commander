@@ -981,7 +981,7 @@ impl Configuration {
         if let Some(op) = transfer {
             self.start_transfer(ui.ctx(), op);
         } else if let Some(job) = job {
-            self.start(ui.ctx(), job, settings.live_profile());
+            self.start(ui.ctx(), job, self.target.profile_values(settings));
         }
     }
 }

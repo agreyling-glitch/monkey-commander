@@ -371,7 +371,12 @@ pub(super) fn recent(ui: &mut Ui) {
     static RECENT: std::sync::OnceLock<Vec<Release>> = std::sync::OnceLock::new();
     let versions = RECENT.get_or_init(|| releases(HISTORY));
     for release in versions.iter().filter(|r| !r.notes.is_empty()).take(2) {
-        ui.label(RichText::new(release.version).font(semibold(15.)).color(TEXT()));
+        let heading = if release.version == "Unreleased" {
+            format!("{} · Monkey Commander {VERSION}", release.version)
+        } else {
+            release.version.to_owned()
+        };
+        ui.label(RichText::new(heading).font(semibold(15.)).color(TEXT()));
         draw_notes(ui, &release.notes.iter().collect::<Vec<_>>(), "");
         ui.add_space(10.);
     }

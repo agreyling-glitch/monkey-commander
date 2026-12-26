@@ -8,6 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, html};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{self, Write},
@@ -71,11 +72,29 @@ fn seed(root: &Path) -> io::Result<()> {
     for &(name, data) in STARTER {
         match fs::File::create_new(root.join(name)) {
             Ok(mut f) => f.write_all(data)?,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                // 0.14.0 seeded editable drafts. Only replace a byte-for-byte
+                // match for that chapter (allow Windows checkout line endings).
+                if let Some(file) = name.strip_prefix("chapters/")
+                    && let Some(path) = local_file(root, "chapters", file)
+                    && let Ok(old) = fs::read_to_string(&path)
+                    && is_original_chapter(name, &old)
+                {
+                    monkey_commander_infra::write_settings_file(&path, data)?;
+                }
+            }
             Err(e) => return Err(e),
         }
     }
     Ok(())
+}
+
+fn is_original_chapter(name: &str, source: &str) -> bool {
+    let digest = Sha256::digest(source.replace("\r\n", "\n").as_bytes());
+    let entry = format!("{digest:x}  {name}");
+    include_str!("../../manual/0.14.0.sha256")
+        .lines()
+        .any(|line| line == entry)
 }
 
 fn start(root: PathBuf) -> io::Result<String> {
@@ -226,7 +245,10 @@ fn markdown(source: &str) -> String {
                     title,
                     id,
                 }) => {
-                    let url = if dest_url.starts_with("https://") {
+                    let chapter_link = dest_url.strip_prefix("#chapter-").is_some_and(|n| {
+                        n.len() == 2 && n.bytes().all(|b| b.is_ascii_digit())
+                    });
+                    let url = if dest_url.starts_with("https://") || chapter_link {
                         dest_url
                     } else {
                         "#".into()
@@ -309,8 +331,7 @@ async fn chapters(State(root): State<PathBuf>, headers: HeaderMap) -> Result<Res
         .collect::<Vec<_>>();
     files.sort();
     let mut docs = Vec::new();
-    let mut hash = sha2::Sha256::new();
-    use sha2::Digest;
+    let mut hash = Sha256::new();
     for file in files {
         let Some(path) = local_file(&root, "chapters", &file) else {
             continue;
@@ -381,6 +402,13 @@ mod tests {
     }
 
     #[test]
+    fn local_references_only_name_chapters() {
+        let html = markdown("[Back](#chapter-04) [bad](#chapter-04/other) [relative](chapter.md)");
+        assert!(html.contains("href=\"#chapter-04\""));
+        assert_eq!(html.matches("href=\"#\"").count(), 2);
+    }
+
+    #[test]
     fn reading_sizes_are_bounded() {
         for n in 14..=24 {
             assert_eq!(reading_size(&n.to_string()), Some(n));
@@ -388,6 +416,63 @@ mod tests {
         for invalid in ["", "13", "25", "17px", "17.5", "-1"] {
             assert_eq!(reading_size(invalid), None);
         }
+    }
+
+    #[test]
+    fn published_chapters_have_titles_images_and_reference_targets() {
+        for &(name, data) in STARTER.iter().filter(|(name, _)| name.ends_with(".md")) {
+            let source = std::str::from_utf8(data).unwrap();
+            assert!(source.starts_with("# "), "{name}");
+            let html = markdown(source);
+            for image in html.split("<img src=\"").skip(1) {
+                let path = image.split_once('"').unwrap().0;
+                assert!(
+                    STARTER.iter().any(|(asset, _)| *asset == path),
+                    "{name}: {path}"
+                );
+            }
+            for link in html.split("href=\"#chapter-").skip(1) {
+                let chapter = link.split_once('"').unwrap().0;
+                let prefix = format!("chapters/{chapter}-");
+                assert_eq!(
+                    STARTER.iter().filter(|(file, _)| file.starts_with(&prefix)).count(),
+                    1,
+                    "{name}: chapter {chapter}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn update_only_pristine_drafts_at_the_original_path() {
+        let old = "# Freeze a game
+
+Quick save via **C64 → Freeze** or **Capture → Quick save** in a focused Live View stream.
+
+**Grey** means busy or unlinked. In Game Library, launch PAL Frogger (PRG or CRT) or Wizball (CRT) for native saves.
+
+**Action Replay v5** needs PAL and an empty Drive A (1541, device 8). Choose **Play with Action Replay** for a single-load BASIC PRG.
+
+Already running v5? Leave the freezer menu open. In Game Library, select the exact version and use **Save states → Link running game**.
+
+**Blue** — Click to save. **Orange** — Press the physical freezer or click again to cancel.
+";
+        let name = "chapters/10-freeze.md";
+        assert!(is_original_chapter(name, old));
+        assert!(is_original_chapter(name, &old.replace('\n', "\r\n")));
+        assert!(!is_original_chapter(name, &old.replace("Grey", "Gray")));
+        assert!(!is_original_chapter("chapters/09-troubleshooting.md", old));
+
+        let root = std::env::temp_dir().join(format!("mc-migrate-{}", getrandom::u64().unwrap()));
+        fs::create_dir_all(root.join("chapters")).unwrap();
+        let path = root.join(name);
+        fs::write(&path, old.replace('\n', "\r\n")).unwrap();
+        seed(&root).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            include_bytes!("../../manual/chapters/10-freeze.md").as_slice()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
