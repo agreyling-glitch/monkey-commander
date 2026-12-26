@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Adopted the shared MonkeyTactics footer on all three website pages. Monkey Commander’s guide, changelog, notices, attribution and checksums stay together above it.
+
+- Recaptured the two-C64 feature preview and the Quick start copy dialog in the Dark Sunset theme. The dual-pane preview now shows example Library and Backups folders.
+
 ## [0.15.0] — 2026-12-25
 
 ### Added

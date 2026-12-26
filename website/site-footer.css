@@ -1,0 +1,201 @@
+/* Scoped to the site footer so tool dialogs and printable reports keep their own layout. */
+#site-footer {
+  --foot-teal: #5eead4;
+  --foot-gold: #ffcd72;
+  display: block;
+  position: relative;
+  width: 100%;
+  margin: 2rem 0 0;
+  padding: 0;
+  border: 0;
+  background:
+    radial-gradient(ellipse 36% 100% at 14% 0, #14746e40, transparent),
+    linear-gradient(110deg, #102337, #0d192e 50%, #091323);
+  color: #b6c8df;
+  font: 400 .92rem/1.5 system-ui, sans-serif;
+  text-align: left;
+}
+#site-footer::before,
+#site-footer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+#site-footer::before {
+  background: radial-gradient(#a2f9ef26 1px, transparent 1px) 0 0 / 17px 17px;
+  mask-image: linear-gradient(105deg, black, transparent 40%, transparent 75%, #0009);
+}
+#site-footer::after {
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--foot-teal) 25%, #5eead485 53%, var(--foot-gold) 79%, transparent);
+}
+#site-footer, #site-footer * { box-sizing: border-box; }
+.mt-foot-wrap {
+  position: relative;
+  width: min(100% - 2.5rem, 1140px);
+  margin: auto;
+}
+.mt-foot-main {
+  display: grid;
+  grid-template-columns: minmax(16rem, 1fr) 2fr auto;
+  align-items: start;
+  gap: clamp(1.5rem, 4vw, 4rem);
+  padding: 2.6rem 0 2rem;
+}
+#site-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  padding: 0;
+  color: inherit;
+  text-decoration: none;
+}
+#site-footer a:focus-visible {
+  outline: 2px solid var(--foot-gold);
+  outline-offset: 4px;
+}
+#site-footer .mt-foot-home {
+  gap: .8rem;
+  font-size: 1.32rem;
+  line-height: 1.15;
+  letter-spacing: -.05em;
+  font-weight: 800;
+  color: #f2f8ff;
+}
+.mt-foot-home > span > span { color: var(--foot-teal); }
+.mt-foot-brand p { margin: .85rem 0 1.15rem; font-size: .91rem; color: #c6d7eb; }
+#site-footer .mt-foot-privacy {
+  color: #a4e6df;
+  font-size: .82rem;
+  font-weight: 550;
+}
+.mt-foot-privacy svg { color: var(--foot-teal); flex: none; }
+#site-footer .mt-foot-privacy:hover { color: white; }
+
+/* The eyelids cover the eyes on the existing 383 x 375 logo. */
+.mt-foot-monkey {
+  width: 3.5rem;
+  aspect-ratio: 1;
+  flex: none;
+  position: relative;
+  display: block;
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px #5eead418, 0 0 28px #34d39942;
+}
+.mt-foot-monkey img { display: block; width: 100%; height: 100%; border-radius: 50%; }
+@media (prefers-reduced-motion: no-preference) {
+  .mt-foot-monkey::before, .mt-foot-monkey::after {
+    content: "";
+    position: absolute;
+    left: 26%;
+    top: 33%;
+    width: 20%;
+    height: 17%;
+    border-radius: 50%;
+    background: radial-gradient(ellipse 63% 60% at 50% 16%, #c8f8a5 52%, #087542 57% 81%, #c8f8a5 86%);
+    animation: mt-foot-blink 6s infinite;
+  }
+  .mt-foot-monkey::after { left: 54%; }
+  .mt-foot-home:is(:hover, :focus-visible) .mt-foot-monkey::before { animation: none; transform: scaleY(0); }
+  .mt-foot-home:is(:hover, :focus-visible) .mt-foot-monkey::after { animation: mt-foot-wink .75s both; }
+  @keyframes mt-foot-blink {
+    0%, 89%, 93%, 100% { transform: scaleY(0); }
+    90.5%, 91.5% { transform: scaleY(1); }
+  }
+  @keyframes mt-foot-wink {
+    0%, 100% { transform: scaleY(0); }
+    18%, 70% { transform: scaleY(1); }
+  }
+  #site-footer a, .mt-foot-apps a::after, .mt-foot-top svg {
+    transition: transform .2s ease, background-size .2s ease, color .2s ease, box-shadow .2s ease;
+  }
+  .mt-foot-apps a:is(:hover, :focus-visible)::after { transform: translate(2px,-2px); }
+  .mt-foot-top:is(:hover, :focus-visible) svg { transform: translateY(-3px); }
+}
+#site-footer nav { color: inherit; font: inherit; }
+#site-footer .mt-foot-main nav {
+  display: grid;
+  grid-template-columns: 1fr 1.35fr 1fr;
+  gap: clamp(1.2rem, 4vw, 4rem);
+}
+.mt-foot-main nav > div { display: flex; flex-direction: column; align-items: start; }
+.mt-foot-main strong {
+  color: var(--foot-gold);
+  font-size: .73rem;
+  font-weight: 750;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  margin-bottom: .65rem;
+}
+#site-footer nav a {
+  min-height: 2rem;
+  border-radius: 0;
+  background: linear-gradient(var(--foot-teal),var(--foot-teal)) 0 calc(100% - 3px) / 0 1px no-repeat;
+}
+#site-footer nav a:is(:hover, :focus-visible, [aria-current="page"]) {
+  color: var(--foot-teal);
+  background-size: 100% 1px;
+}
+.mt-foot-apps a::after {
+  content: "";
+  width: .65rem;
+  height: .65rem;
+  flex: none;
+  opacity: .8;
+  background: currentColor;
+  clip-path: polygon(16% 0,100% 0,100% 84%,84% 84%,84% 28%,12% 100%,0 88%,72% 16%,16% 16%);
+}
+#site-footer .mt-foot-top {
+  justify-content: center;
+  width: 2.9rem;
+  height: 2.9rem;
+  border-radius: 50%;
+  color: var(--foot-teal);
+  background: #123444;
+  border: 1px solid #397376;
+  box-shadow: 0 0 20px #5eead41c;
+}
+#site-footer .mt-foot-top:is(:hover, :focus-visible) {
+  color: white;
+  border-color: var(--foot-teal);
+  box-shadow: 0 0 22px #5eead448;
+}
+.mt-foot-base {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem 1.5rem;
+  flex-wrap: wrap;
+  border-top: 1px solid #8cb1d633;
+  padding: 1rem 0 1.3rem;
+  color: #a1b5cf;
+  font-size: .82rem;
+}
+#site-footer .mt-foot-base nav { display: flex; flex-wrap: wrap; gap: .15rem 1.4rem; }
+@media (max-width: 960px) {
+  .mt-foot-main { grid-template-columns: 1fr auto; gap: 1.5rem; padding-top: 2rem; }
+  #site-footer .mt-foot-main nav { grid-area: 2 / 1 / 3 / -1; }
+  .mt-foot-brand p { margin: .7rem 0 .45rem; }
+  .mt-foot-top { grid-area: 1 / 2; }
+}
+@media (max-width: 600px) {
+  .mt-foot-main { gap: 1.4rem .5rem; padding-bottom: 1.3rem; }
+  #site-footer .mt-foot-home { font-size: 1.15rem; gap: .6rem; }
+  .mt-foot-monkey { width: 2.8rem; }
+  #site-footer .mt-foot-main nav { grid-template-columns: 1fr 1.35fr; gap: 1.25rem .8rem; font-size: .88rem; }
+  .mt-foot-main nav > div:last-child {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    align-items: center;
+    gap: 0 1.25rem;
+    flex-wrap: wrap;
+  }
+  .mt-foot-main strong { flex-basis: 100%; margin-bottom: .3rem; }
+  #site-footer nav a { min-height: 2.65rem; }
+  .mt-foot-base { flex-direction: column-reverse; align-items: start; gap: .3rem; }
+  #site-footer .mt-foot-base nav { gap: 0 1rem; }
+}
+@media print {
+  #site-footer { display: none; }
+}

@@ -23,12 +23,41 @@ document.addEventListener("click", event => {
   if (choices.includes(link)) {
     event.preventDefault();
     if (location.hash !== link.hash) history.pushState(null, "", link.hash);
-    if (matchMedia("(max-width: 740px)").matches) document.querySelector(link.hash).scrollIntoView();
+    const preview = document.querySelector(link.hash);
+    if (matchMedia("(max-width: 740px)").matches || preview.getBoundingClientRect().bottom < 100) {
+      preview.scrollIntoView();
+    }
   }
 });
+const topicSearch = document.querySelector(".topic-search");
+const query = topicSearch.querySelector("input");
+const resultCount = topicSearch.querySelector("[role=status]");
+const topics = [...document.querySelectorAll(".guide-steps details")];
+
+function filterTopics() {
+  const words = query.value.trim().toLowerCase().split(/\s+/);
+  let count = 0;
+  for (const topic of topics) {
+    const content = topic.textContent.toLowerCase();
+    topic.hidden = !words.every(word => content.includes(word));
+    if (!topic.hidden) count++;
+  }
+  resultCount.textContent = !count ? "No matches. Try another word." :
+    query.value.trim() ? `${count} of ${topics.length} topics` : `${count} topics`;
+}
+
+topicSearch.hidden = false;
+query.addEventListener("input", filterTopics);
+filterTopics();
+
 function openGuide(hash) {
   const target = document.getElementById(hash.slice(1));
-  if (target?.matches(".guide-steps details")) target.open = true;
+  if (!target?.matches(".guide-steps details")) return;
+  if (target.hidden) {
+    query.value = "";
+    filterTopics();
+  }
+  target.open = true;
 }
 
 openGuide(location.hash);
@@ -60,7 +89,7 @@ async function checkVersion(installed) {
 }
 checkVersion(new URLSearchParams(location.search).get("installed"));
 
-// Keep the direct PNG link usable without dialog support and for new tabs.
+// Keep the direct screenshot link usable without dialog support and for new tabs.
 const viewer = document.getElementById("screenshot-viewer");
 if (viewer.showModal) {
   const canvas = viewer.querySelector("[role=region]");

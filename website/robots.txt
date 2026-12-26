@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://commander.monkeytactics.com/sitemap.xml

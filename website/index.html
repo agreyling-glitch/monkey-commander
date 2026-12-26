@@ -5,21 +5,100 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#151619">
   <title>Monkey Commander — Windows file manager for the C64 Ultimate</title>
-  <meta name="description" content="Browse C64 games by cover, compare Ultimate settings and resume supported games from save states. Manage disks, stream and record your C64 on Windows.">
+  <meta name="description" content="Manage files on Windows and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.">
+  <meta name="robots" content="max-image-preview:large">
   <link rel="canonical" href="https://commander.monkeytactics.com/">
-  <meta property="og:title" content="Monkey Commander">
-  <meta property="og:description" content="Manage files, build a C64 Game Library, record Live View and use Monkey Freeze and SID Studio on Windows.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Monkey Commander">
+  <meta property="og:url" content="https://commander.monkeytactics.com/">
+  <meta property="og:title" content="Monkey Commander — Windows file manager for the C64 Ultimate">
+  <meta property="og:description" content="Manage files on Windows and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.">
   <meta property="og:image" content="https://commander.monkeytactics.com/assets/c64-studio.png">
+  <meta property="og:image:width" content="1536">
+  <meta property="og:image:height" content="1024">
+  <meta property="og:image:alt" content="Pixel art of a Commodore keyboard and a CRT displaying a mountain sunset.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Monkey Commander — Windows file manager for the C64 Ultimate">
+  <meta name="twitter:description" content="Manage files on Windows and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.">
+  <meta name="twitter:image" content="https://commander.monkeytactics.com/assets/c64-studio.png">
+  <meta name="twitter:image:alt" content="Pixel art of a Commodore keyboard and a CRT displaying a mountain sunset.">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://commander.monkeytactics.com/#website",
+        "name": "Monkey Commander",
+        "url": "https://commander.monkeytactics.com/",
+        "inLanguage": "en"
+      },
+      {
+        "@type": "WebPage",
+        "@id": "https://commander.monkeytactics.com/#webpage",
+        "url": "https://commander.monkeytactics.com/",
+        "name": "Monkey Commander — Windows file manager for the C64 Ultimate",
+        "description": "Manage files on Windows and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.",
+        "inLanguage": "en",
+        "isPartOf": {
+          "@id": "https://commander.monkeytactics.com/#website"
+        },
+        "mainEntity": {
+          "@id": "https://commander.monkeytactics.com/#software"
+        }
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://commander.monkeytactics.com/#software",
+        "name": "Monkey Commander",
+        "url": "https://commander.monkeytactics.com/",
+        "description": "Manage files on Windows and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Windows",
+        "softwareVersion": "0.15.0",
+        "publisher": {
+          "@type": "Organization",
+          "name": "Monkey Tactics"
+        },
+        "image": "https://commander.monkeytactics.com/assets/c64-studio.png",
+        "screenshot": [
+          "https://commander.monkeytactics.com/assets/two-ultimates.jpg",
+          "https://commander.monkeytactics.com/assets/dual-pane-workspace.jpg",
+          "https://commander.monkeytactics.com/assets/game-library.png",
+          "https://commander.monkeytactics.com/assets/live-screen.png",
+          "https://commander.monkeytactics.com/assets/sid-studio.png",
+          "https://commander.monkeytactics.com/assets/assembly64.png",
+          "https://commander.monkeytactics.com/assets/interactive-menu.png"
+        ],
+        "license": "https://opensource.org/license/mit",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD",
+          "url": "https://commander.monkeytactics.com/#download"
+        },
+        "downloadUrl": [
+          "https://commander.monkeytactics.com/downloads/monkey-commander-windows-x64.msi",
+          "https://commander.monkeytactics.com/downloads/monkey-commander-windows-x64.zip"
+        ],
+        "releaseNotes": "https://commander.monkeytactics.com/changelog",
+        "sameAs": "https://github.com/agreyling-glitch/monkey-commander"
+      }
+    ]
+  }
+  </script>
   <link rel="icon" href="assets/monkey-commander.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site-footer.css">
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body id="top">
   <a class="skip" href="#main">Skip to content</a>
   <header class="masthead">
     <div class="wrap header-inner">
       <a class="wordmark" href="#main"><img src="assets/monkey-commander.svg" alt="" width="38" height="38">Monkey Commander</a>
       <nav aria-label="Main navigation">
-        <a href="#features">Features</a><a href="#c64-ultimate">C64 Ultimate</a><a href="#quick-start">Quick start</a><a href="changelog.html">Changelog</a>
+        <a href="#features">Features</a><a href="#whats-new">What’s new</a><a href="#quick-start">Quick start</a><a href="changelog.html">Changelog</a>
       </nav>
       <a class="header-download" href="#download"><span class="download-icon" aria-hidden="true">⤓</span> Download</a>
     </div>
@@ -28,32 +107,33 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Windows file manager</p>
+          <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Windows file manager for C64 Ultimate</p>
           <h1 id="hero-title">Monkey<br><em>Commander</em></h1>
-          <p class="intro">Manage files in two panes, browse your C64 collection by cover and launch games on your C64 Ultimate. Play, record and control the machine from Windows.</p>
+          <p class="intro">Copy files between your PC and a C64 Ultimate, or from one C64 to another. Pick a game by its cover and play it on your PC with live video and stereo sound from the real machine.</p>
           <div id="download">
             <p id="update-status" role="status" hidden></p>
             <div class="hero-actions">
               <a class="button primary" href="downloads/monkey-commander-windows-x64.msi" download><span class="windows-icon" aria-hidden="true"></span>Windows installer</a>
               <a class="button secondary" href="downloads/monkey-commander-windows-x64.zip" download>Portable ZIP</a>
             </div>
-            <details class="download-help">
-              <summary>Edge says the installer “isn’t commonly downloaded”</summary>
-              <ol>
-                <li>Open Edge’s Downloads with <kbd>Ctrl+J</kbd>. Find <code>monkey-commander-windows-x64.msi</code> and confirm you downloaded it from <strong>commander.monkeytactics.com</strong>.</li>
-                <li>Open the <strong>…</strong> menu beside the file and choose <strong>Keep</strong>. If Edge asks again, select <strong>Show more</strong> if present, then <strong>Keep anyway</strong>.</li>
-                <li>Open the saved MSI to start setup. To verify the file first, compare its SHA-256 hash with the <a href="downloads/monkey-commander-windows-x64.msi.sha256">published MSI checksum</a>.</li>
-              </ol>
-            </details>
           </div>
-          <p class="meta">Version 0.14.0 <b>·</b> Windows x64 <b>·</b> MIT licensed</p>
-          <a class="preview-link" href="#ultimate-preview">Explore C64 Ultimate controls <span aria-hidden="true">↓</span></a>
+          <p class="meta">Version 0.15.0 <b>·</b> Windows x64 <b>·</b> Free (MIT)</p>
+          <div class="hero-links">
+            <a href="#two-ultimates">See two C64s in action <span aria-hidden="true">↓</span></a>
+            <a href="downloads/Monkey-Commander-User-Guide.pdf">User Guide (PDF) <span aria-hidden="true">↗</span></a>
+          </div>
         </div>
         <img class="hero-art" src="assets/c64-studio.png" alt="Pixel art of a Commodore keyboard and CRT displaying an amber mountain sunset." width="1536" height="1024" fetchpriority="high">
       </div>
     </section>
     <div class="key-strip" aria-label="File manager shortcuts">
-      <div class="wrap key-inner"><span><kbd>F3</kbd> View</span><span><kbd>F5</kbd> Copy</span><span><kbd>F6</kbd> Move</span><span><kbd>Ctrl Q</kbd> Quick view</span><span><kbd>Ctrl K</kbd> Connect</span></div>
+      <div class="wrap key-inner">
+        <a href="#connect"><kbd>Ctrl K</kbd> Connect</a>
+        <a href="#two-ultimates"><kbd>F5</kbd> Copy</a>
+        <a href="#file-tools"><kbd>Ctrl Q</kbd> Quick view</a>
+        <a href="#disk-images"><kbd>F3</kbd> View disk</a>
+        <a href="#recording"><kbd>Alt F3</kbd> Save replay</a>
+      </div>
     </div>
     <dialog id="screenshot-viewer" aria-labelledby="viewer-title">
       <form method="dialog">
@@ -67,9 +147,10 @@
       <div class="wrap">
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Features</p>
         <h2>Explore the workspace<span>.</span></h2>
-        <p class="tour-note"><strong>New in 0.14.0</strong> · <a href="#whats-new">Monkey Freeze, SID Studio and Instant Replay</a> · <a href="changelog.html">Full release notes</a></p>
+        <p class="tour-note"><strong>New in 0.15.0</strong> · <a href="#whats-new">Multiple Live Views, saved disk sets and Quick Commands</a> · <a href="changelog.html">Full release notes</a></p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
+            <a href="#two-ultimates" class="tour-choice"><svg width="21" height="20" viewBox="0 0 22 20" aria-hidden="true"><path d="M2 6h18l-5-5M20 14H2l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>Two C64 Ultimates</a>
             <a href="#file-panes" class="tour-choice"><span class="feature-icon panes-icon" aria-hidden="true"></span>Dual-pane workspace</a>
             <a href="#game-library" class="tour-choice"><span class="feature-icon shelf-icon" aria-hidden="true"></span>Game Library</a>
             <a href="#configuration" class="tour-choice"><span class="feature-icon settings-icon" aria-hidden="true"></span>Ultimate profiles</a>
@@ -81,9 +162,19 @@
             <a href="#assembly64" class="tour-choice"><span class="feature-icon catalogue-icon" aria-hidden="true"></span>Assembly64</a>
             <a href="#interactive-menu" class="tour-choice"><span class="feature-icon menu-icon" aria-hidden="true"></span>Interactive Ultimate Menu</a>
           </div>
+          <article class="preview" id="two-ultimates">
+            <a class="tour-shot" data-title="Studio to Den · Dark Sunset" href="assets/two-ultimates.jpg">
+              <img src="assets/two-ultimates.jpg" width="1402" height="892" alt="Studio in the left pane and Den in the right. COUNT.PRG appears on both sides after a successful copy.">
+              <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
+            </a>
+            <h3>One C64 in each pane</h3>
+            <p>Keep your collection on Studio and send a game to Den. Open one Ultimate in each pane, select the game on the left and press <kbd>F5</kbd>. Monkey Commander copies it through your PC. The original stays on Studio.</p>
+            <p>This example uses the Dark Sunset theme and two local test addresses. Give each C64 its own profile with its actual network address.</p>
+            <p><a href="#transfer">Try the transfer</a> · <a href="downloads/Monkey-Commander-User-Guide.pdf#page=66">Illustrated tutorial (PDF)</a></p>
+          </article>
           <article class="preview" id="file-panes">
-            <a class="tour-shot" data-title="Dual-pane workspace" href="assets/dual-pane-workspace.png">
-              <img src="assets/dual-pane-workspace.png" width="1402" height="892" alt="Monkey Commander with the Ultimate SD card on the left, PC drives on the right and the C64 menu open.">
+            <a class="tour-shot" data-title="Dual-pane workspace" href="assets/dual-pane-workspace.jpg">
+              <img src="assets/dual-pane-workspace.jpg" width="1402" height="892" alt="Monkey Commander with an example Library on the left and a Backups folder on the right.">
               <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
             </a>
             <h3>Work across two locations</h3>
@@ -110,7 +201,7 @@
                 <span>Drive A</span><span>1571</span><b>1541</b>
                 <span>Drive B</span><span>Disabled</span><span>Disabled</span>
               </div>
-              <figcaption>Placeholder image · Not a screenshot</figcaption>
+              <figcaption>Example · Comparing a saved profile with the current setup</figcaption>
             </figure>
             <h3>See what a profile will change</h3>
             <p>Open <strong>C64 → Configuration…</strong> from a connected pane or Live View. The Settings Inspector shows current and saved values together. Select just the differences you want to apply.</p>
@@ -126,7 +217,7 @@
                 <span>The Last Ninja · Crossroads</span>
                 <span>Action Replay · D64 (2 parts)</span>
               </div>
-              <figcaption>Placeholder image · Not a screenshot</figcaption>
+              <figcaption>Example · Two games saved with different methods</figcaption>
             </figure>
             <h3>Pick up where you left off</h3>
             <p><a href="#monkey-freeze">Monkey Freeze</a> gives you nine save slots with screenshots for compatible PRGs. Choose <strong>Continue playing</strong> to jump back into a game or browse earlier saves in <strong>Save history</strong>.</p>
@@ -137,7 +228,7 @@
             <figure class="demo" aria-label="Example archive open in a file pane">
               <div class="demo-title">C64 collection.7z</div>
               <div class="listing"><code>▸ Games</code><code>Manual.pdf</code><code>Notes.txt</code></div>
-              <figcaption>Placeholder image · Not a screenshot</figcaption>
+              <figcaption>Example · Browsing the contents of an archive</figcaption>
             </figure>
             <h3>Work inside archives</h3>
             <p>Open ZIP, 7z, and tar.gz archives like folders. Drag files in, double-click a PDF to read it, or press <kbd>F4</kbd> to edit a file in your preferred editor. When you save, Monkey Commander asks whether to update the archive. You can also browse and extract RAR files.</p>
@@ -164,10 +255,10 @@
           <article class="preview" id="disk-images">
             <figure class="demo disk-demo" aria-label="Example directory of a blank D64 disk">
               <div class="demo-title">D64 directory</div><div class="listing"><code>0 &nbsp;"WORK DISK&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;" MC 2A</code><code>664 BLOCKS FREE.</code></div>
-              <figcaption>Placeholder image · Not a screenshot</figcaption>
+              <figcaption>Example · Inspecting a Commodore disk directory</figcaption>
             </figure>
             <h3>Open a disk like a folder</h3>
-            <p>Press <kbd>Enter</kbd> on a D64 to browse or extract its files. Add PRG and SEQ files to local images even with the Ultimate off. View D71 and D81 directories with <kbd>F3</kbd>.</p>
+            <p>Press <kbd>Enter</kbd> on a D64, D71 or D81 to browse its files. Use <kbd>F5</kbd> to extract a selection. You can add PRG and SEQ files to a local D64 even when the Ultimate is off.</p>
             <div class="table-scroll">
               <table class="format-support">
                 <caption>Supported Commodore disk, Tapecart and cartridge image operations</caption>
@@ -176,12 +267,12 @@
                 </thead>
                 <tbody>
                   <tr><th scope="row">View the directory with F3</th><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
-                  <tr><th scope="row">Browse as a folder and extract files with F5</th><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Browse as a folder and extract files with F5</th><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
                   <tr><th scope="row">Add files with F5</th><td>PRG, SEQ</td><td>No</td><td>No</td><td>PRG</td><td>No</td><td>No</td></tr>
                   <tr><th scope="row">Create a blank image or volume</th><td>Yes</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
                   <tr><th scope="row">Mount on a connected C64 Ultimate</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
                   <tr><th scope="row">Swap images in an Ultimate disk set</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
-                  <tr><th scope="row">Run a selected game with Run on C64 Ultimate</th><td>No</td><td>No</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
+                  <tr><th scope="row">Run a selected PRG on C64 Ultimate</th><td>Yes</td><td>Yes</td><td>No</td><td>Yes</td><td>No</td><td>No</td></tr>
                   <tr><th scope="row">Inspect cartridge with F3</th><td>—</td><td>—</td><td>—</td><td>—</td><td>Cartridge details</td><td>Hex / PETSCII</td></tr>
                   <tr><th scope="row">Run cartridge on C64 Ultimate</th><td>—</td><td>—</td><td>—</td><td>—</td><td>PC or Ultimate FTP pane · Run Cart</td><td>PC or Ultimate FTP pane · Run BIN on C64 Ultimate</td></tr>
                 </tbody>
@@ -190,7 +281,7 @@
             <p>Mount G81 disk images on compatible Ultimate firmware. <a href="#media-formats">See P00, MOD and G81 support</a>.</p>
             <p>Choose <strong>File → Create Tapecart volume…</strong> in a local folder or on the connected Ultimate. Open the new volume in one pane, select PRG files in the other, and press <kbd>F5</kbd> to add them.</p>
             <p>Open a OneLoad64 <code>.tcrt</code> volume with <kbd>Enter</kbd> to browse its games as PRG files. With your C64 Ultimate connected, right-click a game and choose <strong>Run on C64 Ultimate</strong>. To copy the game to the other pane, press <kbd>F5</kbd>.</p>
-            <p>Eject a mounted D64 before adding files with <kbd>F5</kbd>. For a multi-disk game, mark at least two images in the Ultimate’s FTP pane and right-click one to choose <strong>Create disk set…</strong>.</p>
+            <p>Eject a mounted D64 before adding files with <kbd>F5</kbd>. For a multi-disk game, right-click the first numbered image in the Ultimate’s FTP pane to <a href="#disk-sets">create a saved disk set</a>.</p>
             <p><strong>Mount &amp; Run</strong> lets you start a PRG directly from the <kbd>F3</kbd> D64 directory. <a href="#run-disk">See how to select a program</a>.</p>
             <p>To start a cartridge on your C64 Ultimate, right-click a <code>.crt</code> file in a folder on your PC and choose <strong>Run Cart</strong>. If the cartridge is already on the Ultimate’s storage, open its FTP pane and use <strong>Run Cart</strong> there. Starting the cartridge replaces the program running on that C64.</p>
           </article>
@@ -200,7 +291,7 @@
               <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
             </a>
             <h3>Watch and record your C64</h3>
-            <p>Stream picture and stereo sound from your Ultimate over Ethernet. Use your PC keyboard or click PETSCII keys in the viewer. Your file panes stay available during playback.</p>
+            <p>Stream picture and stereo sound from your Ultimate over Ethernet. <a href="#live-profiles">Open a window for each C64</a> and click to switch control. Use the keyboard, PETSCII keys or <a href="#quick-commands">Quick Commands</a>.</p>
             <p><a href="#ultimate-preview">Explore Live View controls</a> for gamepads, a 1351 mouse, disk drives and CPU speed.</p>
             <p>Choose <strong>Capture → Start recording…</strong> to record an MP4 with stereo sound. Choose <strong>Stop recording</strong> to finish. For a separate copy of the original 16-bit audio, enable <strong>Save lossless stereo WAV</strong> before recording.</p>
             <p><strong>Recording settings</strong> let you choose native resolution through 4K and mix original video or sound with your playback settings. <a href="#recording">Compare capture options</a>.</p>
@@ -228,7 +319,7 @@
             <p>Choose <strong>Add to Game Library</strong> to keep a release on your <a href="#game-library">Cover shelf</a>.</p>
             <p>Click <strong>Ultimate disconnected</strong> to connect without losing your place. The main window opens an FTP tab with the purple <strong>C64</strong> menu and keeps your previous tab available.</p>
             <p><a href="#media-formats">Run P00 programs, play MOD music and mount G81 disks</a> directly from Assembly64.</p>
-            <p><a href="#run-disk">Launch a program from a D64</a> or <a href="#sid-lengths">check SID subtune lengths</a>.</p>
+            <p><a href="#run-disk">Launch a program from a disk image</a> or <a href="#sid-lengths">check SID subtune lengths</a>.</p>
           </article>
           <article class="preview" id="interactive-menu">
             <a class="tour-shot" data-title="Interactive Ultimate Menu" href="assets/interactive-menu.png">
@@ -236,7 +327,7 @@
               <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
             </a>
             <h3>Navigate the Ultimate menu from Windows</h3>
-            <p>Choose <strong>C64 ▾ → Interactive Ultimate Menu</strong> in a connected FTP pane or the Live screen. The resizable viewer follows your device’s menu, even when video streaming is off. It requires firmware 3.15 or later.</p>
+            <p>Choose <strong>C64 ▾ → Interactive Ultimate Menu</strong> in a connected FTP pane or the Live screen. The resizable viewer follows your device’s menu, even when video streaming is off. The interactive menu needs C64 Ultimate firmware 1.2.0 or later.</p>
             <p>Switch between <strong>Classic</strong> bitmap text and the <strong>Modern</strong> app theme. Use <kbd>Ctrl+F</kbd> to highlight matching rows and <strong>Copy screen</strong> to copy the visible text.</p>
             <p><a href="#menu-controls">Learn the mouse and keyboard controls</a>.</p>
           </article>
@@ -284,59 +375,97 @@
         <a class="preview-link" href="#quick-start">See the setup guides <span aria-hidden="true">↓</span></a>
       </div>
     </section>
-    <section id="whats-new" class="ultimate-preview release-highlights" aria-labelledby="release-heading">
+    <section id="whats-new" class="release-highlights" aria-labelledby="release-heading">
       <div class="wrap">
-        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Monkey Commander · 0.14.0</p>
+        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Version 0.15.0</p>
         <h2 id="release-heading">What’s new<span>.</span></h2>
-        <p class="preview-intro">Return to a saved game, replay the last jump or watch the SID voices behind your favourite soundtrack. All six features are included in the <a href="#download">Windows installer and portable ZIP</a>.</p>
-        <div class="ultimate-grid">
-          <article>
-            <h3>Monkey Freeze</h3>
-            <p>Save a difficult jump or the start of a level. Press the physical freezer button to capture a supported game. Load a slot directly from Windows, even after powering the C64 back on.</p>
-            <a href="#monkey-freeze">Make your first save →</a>
-          </article>
-          <article>
-            <h3>Continue playing</h3>
-            <p>Find the latest compatible save for each title, browse screenshots with the arrow keys and turn a favourite moment into cover art. The library remembers joystick ports for each game.</p>
-            <a href="#save-history">Browse slots and history →</a>
-          </article>
-          <article>
-            <h3>SID Studio</h3>
-            <p>Follow the three SID voices on a piano roll while the game runs. Watch reconstructed waveforms, envelope estimates, filter activity and stereo levels alongside the live picture.</p>
-            <a href="#sid-studio-view">See SID Studio →</a>
-          </article>
-          <article>
-            <h3>Instant Replay</h3>
-            <p>Keep up to three minutes of gameplay. Scrub back, step through a jump frame by frame or watch it in slow motion. Export a selection as video or an animated GIF while the stream continues.</p>
-          </article>
-          <article>
-            <h3>Vintage monitors</h3>
-            <p>Choose from six cabinets with working picture and volume dials, glass reflections and a clickable C64 keyboard. Tune the screen curvature, bloom and beam spread in Advanced CRT.</p>
-          </article>
-          <article>
-            <h3>Stream performance</h3>
-            <p>Choose Quality, Balanced or Low Latency for each Live View window. Compare incoming and displayed frame rates in the diagnostics overlay. Supported GPUs handle palette decoding and phosphor effects.</p>
-          </article>
+        <div class="release-grid">
+          <a href="#live-profiles"><h3>Two windows, two C64s</h3><p>Watch both machines at once. Click a window to give that C64 the keyboard and joystick.</p></a>
+          <a href="#disk-sets"><h3>Saved disk sets</h3><p>Group numbered sides in order and flip to the next disk without leaving full screen.</p></a>
+          <a href="#quick-commands"><h3>Quick Commands</h3><p>Send a line of BASIC or save a sequence of keystrokes and pauses for next time.</p></a>
+          <a href="#lighting"><h3>Lighting presets</h3><p>Pair a game with a favourite colour scheme for the keyboard and case LEDs.</p></a>
+          <a href="#tray"><h3>Windows tray controls</h3><p>Wake an Ultimate, check its drives or return to a recent game from the Windows taskbar.</p></a>
+          <a href="#user-guide"><h3>Illustrated User Guide</h3><p>Follow 15 chapters from your first connection to disk transfers, recordings and SID Studio.</p></a>
         </div>
+        <a class="release-log" href="changelog.html">Read the full changelog <span aria-hidden="true">→</span></a>
       </div>
     </section>
     <section id="quick-start" class="guide"><div class="wrap guide-inner">
-      <div><p class="eyebrow"><span class="bars" aria-hidden="true"></span> Quick start</p><h2>Get up<br> and running<span>.</span></h2></div>
-      <div class="guide-steps">
-        <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p></details>
+      <div>
+        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Quick start</p>
+        <h2>Get up<br> and running<span>.</span></h2>
+        <aside id="user-guide">
+          <h3>Monkey Commander User Guide</h3>
+          <p>Choose a chapter, or open <strong>Help → User guide</strong> in the app to read offline.</p>
+          <a class="button primary" href="downloads/Monkey-Commander-User-Guide.pdf">Open the guide <span>PDF · 404 pages</span></a>
+          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=8">C64 network services ↗</a>
+          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=66">Copy between two Ultimates ↗</a>
+          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=156">Native SID music ↗</a>
+        </aside>
+      </div>
+      <div class="guide-steps" id="topics">
+        <div class="topic-search" hidden>
+          <label for="topic-query">Find a topic</label>
+          <input id="topic-query" type="search" placeholder="Try “firewall”, “SID” or “disk sets”" aria-controls="topics" autocomplete="off">
+          <span role="status"></span>
+        </div>
+        <details open><summary>Run Monkey Commander on Windows</summary><p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. To check the file in PowerShell, use <code>Get-FileHash</code> followed by its path and compare the result with the <a href="downloads/monkey-commander-windows-x64.msi.sha256">MSI checksum</a> or <a href="downloads/monkey-commander-windows-x64.zip.sha256">ZIP checksum</a>.</p><p>Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p></details>
         <details id="file-tools">
           <summary>Find files, preview changes and clean up duplicates</summary>
           <p>Use <kbd>Ctrl+F</kbd> to filter a folder or <kbd>Alt+F7</kbd> to search inside files. Press <kbd>Ctrl+Q</kbd> to preview pictures, text and Commodore disk directories in the opposite pane. Step through files with the arrow keys.</p>
           <p>Press <kbd>Ctrl+M</kbd> to preview a batch rename. Under <strong>Tools → Find duplicate photos and videos</strong>, review exact matches and move extra copies into an archive folder. Undo last move restores the batch where the original paths are free.</p>
         </details>
-        <details id="connect"><summary>Connect a C64 Ultimate</summary><p>Connect the Ultimate by Ethernet and enable its Web Remote Control Service and FTP File Service. In Monkey Commander, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate</strong>, and enter its wired IP address. Open <strong>C64 ▾ → Live View</strong> for video and sound. To allow the two streams through Windows Firewall, select the optional firewall step in the installer or choose <strong>Stream → Configure firewall</strong> in the viewer.</p></details>
+        <details id="connect">
+          <summary>Connect a C64 Ultimate</summary>
+          <p>Use a trusted network. Check <strong>System Information</strong> on the C64. Firmware 1.2.0 supports the interactive menu, keyboard, joystick and Wi-Fi wake. Use 1.2.1 or later for the 1351 mouse. Basic file access depends on the services available.</p>
+          <p>Open <strong>Network Services &amp; Timezone</strong>. Enable <strong>FTP File Service</strong> for files and <strong>Web Remote Control Service</strong> for controls. Add <strong>Ultimate Ident Service</strong> for automatic discovery. Save and restart the C64 if you changed Ident.</p>
+          <img class="services-shot" src="assets/c64u-services.png" loading="lazy" alt="C64 Ultimate Services menu with all five services enabled for this example.">
+          <p>The example shows all five services enabled. Telnet supports REU and GeoRAM backups. Loading or clearing that memory also needs Ultimate DMA.</p>
+          <p>Select a pane, press <kbd>Ctrl K</kbd> and click <strong>+ New</strong>. Set <strong>Protocol</strong> to <strong>C64 Ultimate</strong>. Name the machine and enter its Ethernet or Wi-Fi address, or choose <strong>Find Ultimate devices</strong>. Choose <strong>Test connections</strong> and look for <strong>Online</strong> for web access. Choose <strong>Save</strong>, then <strong>Connect</strong>. Open <strong>SD</strong> to check FTP.</p>
+          <p>For <a href="#live-profiles">Live View</a>, use Ethernet. For the SID voice display, see <a href="#sid-studio">Native SID setup</a>.</p>
+        </details>
+        <details id="transfer">
+          <summary>Copy files from one C64 Ultimate to another</summary>
+          <p>Save a <a href="#connect">separate profile</a> for each C64. The Ethernet and Wi-Fi fields in one profile belong to the same machine.</p>
+          <p>Open Studio on the left. Press <kbd>Tab</kbd> and connect to Den on the right. Open a writable folder on Den, then return to Studio and select a small PRG.</p>
+          <p>Press <kbd>F5</kbd>. Check Den’s address and folder. Leave <strong>Overwrite existing files</strong> off.</p>
+          <a class="tour-shot" data-title="Check the destination · Dark Sunset" href="assets/copy-to-ultimate.jpg">
+            <img src="assets/copy-to-ultimate.jpg" loading="lazy" width="1402" height="892" alt="The Copy dialog for COUNT.PRG shows the Incoming folder on Den’s SD card. Overwrite existing files is off.">
+            <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
+          </a>
+          <p>Choose <strong>Copy</strong>. Wait for the copy to finish. Compare the file name and byte count on both sides before copying more.</p>
+          <p><a href="#two-ultimates">See the finished copy</a> · <a href="downloads/Monkey-Commander-User-Guide.pdf#page=66">Step-by-step tutorial (PDF)</a></p>
+        </details>
+        <details id="live-profiles">
+          <summary>Set up Live View and Windows Firewall</summary>
+          <p>Connect each Ultimate by Ethernet and choose <strong>C64 → Live View</strong> in its pane. Use the installer’s firewall option or choose <strong>Stream → Configure firewall…</strong> in Live View. Confirm the C64’s wired address, network adapter and Windows profile. Repeat for each C64, then restart the stream.</p>
+          <p>The three inbound UDP rules use the C64’s <strong>source</strong> ports for video (53248), stereo audio (54272) and Native SID (6510) on firmware 1.2.1. The PC chooses its local ports each session. Keep the firewall on.</p>
+          <p>Click the window you want to control. Both streams keep playing. Use <strong>Media → Audio → Mute</strong> in one window to listen to the other.</p>
+          <p>Each C64 remembers its picture, sound, joystick assignments and window position. Choose <strong>Stream → Live View settings…</strong> to copy another C64’s settings or set defaults. Recording quality and capture folders are shared.</p>
+          <p><a href="#ultimate-preview">Explore Live View controls</a></p>
+        </details>
+        <details id="quick-commands">
+          <summary>Send BASIC and save Quick Commands</summary>
+          <p>At the BASIC prompt, choose <strong>Input → Quick Commands…</strong> in Live View. Check the C64 name in the title bar, then try a preset or review clipboard text before sending it.</p>
+          <p>Use the macro editor to combine text, special keys and waits. Save your sequence for reuse. Commands are shared between windows. Each runs on the selected C64.</p>
+        </details>
+        <details id="lighting">
+          <summary>Set up lighting for a game</summary>
+          <p>Choose <strong>C64 → Lighting…</strong>. Preview the keyboard and case colours your Ultimate supports. Choose <strong>Save preset</strong> to keep that combination on your PC.</p>
+          <p>In Game Library, right-click <strong>Play</strong> and choose <strong>Lighting</strong> to assign the preset to a game.</p>
+        </details>
+        <details id="tray">
+          <summary>Control an Ultimate from the Windows tray</summary>
+          <p>Right-click the Monkey Commander icon in the notification area and choose the machine by name. Use <strong>Connect</strong> or <strong>Wake &amp; Connect</strong> for a saved machine. Wake requires a saved Wi-Fi MAC address.</p>
+          <p>For a connected C64, open Live View or check its drives. Look under <strong>Tray shortcuts</strong> for recent games and lighting and audio presets.</p>
+        </details>
         <details id="ultimate-setup">
           <summary>Set up Wi-Fi wake</summary>
-          <p>Enable <strong>Wake On Wi-Fi</strong> on the Ultimate. While it’s online, press <kbd>Ctrl K</kbd>, choose <strong>Ultimate → Find Ultimate devices</strong> and select <strong>Use this device</strong>. Check the addresses with <strong>Test connections</strong> and save the profile. Leave the C64 connected to power. Next time, choose <strong>Wake and Connect</strong>.</p>
+          <p>Enable <strong>Wake On Wi-Fi</strong> on the Ultimate. While it’s online, press <kbd>Ctrl K</kbd>, choose <strong>C64 Ultimate → Find Ultimate devices</strong> and select <strong>Use this device</strong>. Check the addresses with <strong>Test connections</strong> and save the profile. Leave the C64 connected to power. Next time, choose <strong>Wake and Connect</strong>.</p>
         </details>
         <details>
           <summary>Assign a gamepad or mouse</summary>
-          <p>In <strong>Live View → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
+          <p>In <strong>Live View → Input → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
           <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd>, use the cursor keys to select <strong>COMM 1351</strong> and press <kbd>Return</kbd>. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
         </details>
         <details id="library-start">
@@ -384,19 +513,20 @@
           <p>The C64 keeps running. Only load or clear memory when the running software can give it up. Both modes share storage. Monkey Commander backs up the entire expansion and verifies the result. If a write stops partway through, use <strong>Restore backup…</strong> to recover the original bytes.</p>
         </details>
         <details id="monkey-freeze">
-          <summary>Save and restart with Monkey Freeze <small>0.14.0</small></summary>
+          <summary>Save and restart with Monkey Freeze</summary>
           <p>In Game Library, choose a compatible local single-load PRG. For OneLoad64, try the crunched PRG first. Check <strong>Launch with Monkey Freeze</strong> beside Play. Launching resets the C64. Use a trusted network because tracking can multicast CPU activity.</p>
           <p>During gameplay, press the physical freezer button or <kbd>F11</kbd> on the Ultimate’s USB keyboard. In Live View, choose an empty slot and select <strong>Save</strong>. Keep the window open while the transfer is verified. Play resumes automatically by default.</p>
           <p>Choose <strong>Load</strong> from Live View or Saved Games to restart from a compatible slot. No freezer press is needed to load. This resets the machine and discards unsaved progress. Use trusted saves on matching hardware. Some games can be captured but cannot be restored reliably.</p>
         </details>
         <details id="save-history">
-          <summary>Find a save or recover an older slot <small>0.14.0</small></summary>
+          <summary>Find a save or recover an older slot</summary>
           <p>Choose <strong>Continue playing</strong> for the latest compatible saves. Choose <strong>Saved games</strong> to include titles with other versions or incompatible saves. Select a thumbnail and use the left and right arrow keys to compare screenshots, or choose <strong>Use as cover</strong>.</p>
           <p>In <strong>Saved Games → Save history</strong>, look for previous slot versions, quick saves and live backups. The default keeps three previous versions. Adjust retention in Advanced settings. Action Replay setup is also under Advanced settings.</p>
         </details>
         <details id="sid-studio">
-          <summary>Follow a tune in SID Studio <small>0.14.0</small></summary>
-          <p>Open Native SID music in Live View on a trusted network. The Ultimate’s 6510 debug stream supplies the register writes used to estimate notes and envelopes. In SID Studio, compare the three voice displays with the stereo spectrum. Switch off the debug feed to finish without interrupting audio or video.</p>
+          <summary>Follow a tune in SID Studio</summary>
+          <p>On a trusted network, open <strong>Disk File Browser</strong> on the C64. Press <kbd>F2</kbd> and choose <strong>Data Streams → Debug Stream Mode → 6510 Only</strong>. This stream can broadcast CPU activity.</p>
+          <p>In Live View choose <strong>Media → Audio → Native SID music</strong>. The debug stream on UDP port 6510 supplies writes to the primary SID registers. Ultimate Ident is for discovery. In SID Studio, compare the three voice displays with the stereo spectrum. Switch off the debug feed to finish without interrupting audio or video.</p>
         </details>
         <details id="native-saves">
           <summary>Save Wizball or Frogger without a freezer</summary>
@@ -434,9 +564,14 @@
           <p>Right-click a local disk image and choose <strong>C64 Ultimate…</strong>. Choose <strong>Read/write</strong> on the drive, browse to a folder on the Ultimate and select <strong>Copy and mount</strong>. Monkey Commander verifies the new copy and leaves your PC file unchanged. Existing files are never overwritten.</p>
           <p>Use <strong>Read-only</strong> to block changes or <strong>Temporary</strong> to discard them on eject or remount. Wait for disk activity to stop before changing modes. The padlock reflects the last mode applied on this connection. The firmware doesn’t report the current write mode.</p>
         </details>
-        <details><summary>Prepare a multi-disk game</summary><p>Mark two or more disk images in the Ultimate’s FTP pane. Right-click a marked image and choose <strong>Create disk set…</strong>. You can also choose <strong>C64 ▾ → Create disk set…</strong>. Order the images and mount the first disk. Use <strong>Next disk</strong> and <strong>Previous disk</strong> in <strong>C64 ▾ → Information</strong> when the game prompts you.</p></details>
+        <details id="disk-sets">
+          <summary>Prepare a multi-disk game</summary>
+          <p>Right-click the first numbered image in the Ultimate’s FTP pane and choose <strong>Create disk set…</strong>. Monkey Commander groups matching sides. For unrelated names, mark the images together first.</p>
+          <p>Check the order, choose a drive, name the set and click <strong>Save set</strong>. Reopen it from <strong>C64 → Disk sets…</strong>. Choose <strong>Mount first disk</strong> to insert it read-only, or <strong>Mount &amp; Run</strong> to start the first runnable PRG.</p>
+          <p>When prompted, wait for drive activity to finish. Use the bottom bar in Live View, <strong>Machine → Drives</strong> or <kbd>Alt+Right</kbd> and <kbd>Alt+Left</kbd> to change sides. Close Quick Commands before using the shortcuts.</p>
+        </details>
         <details id="run-disk">
-          <summary>Run a PRG inside a D64</summary>
+          <summary>Run a PRG inside a D64, D71 or D81</summary>
           <p>Choose a D64 in Assembly64 or press <kbd>F3</kbd> on a disk image in a file pane. Choose the drive your program expects, usually Drive A (8). <strong>Mount &amp; Run</strong> starts the first readable PRG by default. To start a different program, double-click its directory entry or right-click it and choose <strong>Run on Ultimate</strong>.</p>
           <p>This replaces the mounted disk, resets the C64 and keeps the image mounted read-only for later loads. To mount without starting a program, use the disk icon in Assembly64.</p>
           <p>Wait for disk activity to stop, then choose <strong>Drives → Eject</strong> in Live View or <strong>C64 ▾ → Drives → Eject</strong> in the FTP pane. During the same connection, the menu shows the original upload name when it can match the temporary disk ID.</p>
@@ -462,7 +597,7 @@
           <summary>Choose what goes into a recording</summary>
           <p>Open <strong>Capture → Recording settings</strong> before recording. Start with <strong>Original C64 output</strong>, <strong>Original stereo</strong> and <strong>Native</strong>, or choose a resolution up to 4K. Set video and audio independently.</p>
           <p><strong>As displayed</strong> includes palette changes, scanlines, CRT effects and border settings. The monitor artwork, keyboard and menus stay out of the movie. <strong>As heard</strong> follows PC playback controls, so muting the sound also records silence.</p>
-          <p><strong>Save lossless stereo WAV</strong> keeps a separate copy of the original stereo audio. Instant Replay buffers native video and original stereo for 30 seconds, one minute or three minutes. Set <strong>Mark in</strong> and <strong>Mark out</strong> to export a clip as an MP4 or silent animated GIF.</p>
+          <p><strong>Save lossless stereo WAV</strong> keeps a separate copy of the original stereo audio. Instant Replay buffers native video and original stereo for 30 seconds, one minute or three minutes. With replay enabled, press <kbd>Alt+F3</kbd> to save the last 30 seconds. Set <strong>Mark in</strong> and <strong>Mark out</strong> to export a clip as an MP4 or silent animated GIF.</p>
         </details>
         <details id="petscii">
           <summary>Type PETSCII graphics and use Shift Lock</summary>
@@ -473,14 +608,65 @@
       </div>
     </div></section>
   </main>
-  <footer><div class="wrap footer-inner">
+  <nav class="product-links" aria-label="Monkey Commander resources"><div class="wrap footer-inner">
     <a class="wordmark" href="#main"><img src="assets/monkey-commander.svg" alt="" width="28" height="28">Monkey Commander</a>
     <span>Built on <a href="https://github.com/Natterum/quokka-file-manager">Quokka File Manager</a></span>
     <a href="changelog.html">Changelog</a>
     <a href="third-party-notices.html">Third-party notices</a>
+    <a href="downloads/Monkey-Commander-User-Guide.pdf">User Guide</a>
     <a href="downloads/monkey-commander-windows-x64.msi.sha256" download>MSI checksum</a>
     <a href="downloads/monkey-commander-windows-x64.zip.sha256" download>ZIP checksum</a>
-  </div></footer>
+  </div></nav>
+  <footer id="site-footer">
+    <div class="mt-foot-wrap">
+      <div class="mt-foot-main">
+        <div class="mt-foot-brand">
+          <a class="mt-foot-home" href="https://monkeytactics.com/">
+            <span class="mt-foot-monkey" aria-hidden="true"><img src="assets/monkeytactics.svg" width="56" height="56" alt=""></span>
+            <span>Monkey<span>Tactics</span></span>
+          </a>
+          <p>Free calculators &amp; everyday tools</p>
+          <a class="mt-foot-privacy" href="https://monkeytactics.com/privacy">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 12l3 3 5-6"/></svg>
+            Free browser tools. No account required.
+          </a>
+        </div>
+        <nav aria-label="Footer navigation">
+          <div role="group" aria-label="Explore">
+            <strong>Explore</strong>
+            <a href="https://monkeytactics.com/tools/">All tools</a>
+            <a href="https://monkeytactics.com/tools/#calculators">Calculators</a>
+            <a href="https://monkeytactics.com/tools/#word-games">Word tools</a>
+            <a href="https://monkeytactics.com/sitemap">Sitemap</a>
+          </div>
+          <div class="mt-foot-apps" role="group" aria-label="Applications">
+            <strong>Applications</strong>
+            <a href="https://qrstudio.monkeytactics.com/">QR Studio</a>
+            <a href="https://ironwoodchess.com/">Ironwood Chess</a>
+            <a href="https://snipsecure.monkeytactics.com/">SnipSecure</a>
+            <a href="index.html">Monkey Commander</a>
+          </div>
+          <div role="group" aria-label="Company">
+            <strong>Company</strong>
+            <a href="https://monkeytactics.com/about">About</a>
+            <a href="https://monkeytactics.com/contact">Contact</a>
+            <a href="https://blog.monkeytactics.com/">Blog</a>
+          </div>
+        </nav>
+        <a class="mt-foot-top" href="#top" aria-label="Back to top" title="Back to top">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg>
+        </a>
+      </div>
+      <div class="mt-foot-base">
+        <span>© 2026 MonkeyTactics</span>
+        <nav aria-label="Legal">
+          <a href="https://monkeytactics.com/privacy">Privacy</a>
+          <a href="https://monkeytactics.com/terms-of-service">Terms</a>
+          <a href="https://monkeytactics.com/third-party-notices">Third-Party Notices</a>
+        </nav>
+      </div>
+    </div>
+  </footer>
   <script src="tour.js"></script>
 </body>
 </html>

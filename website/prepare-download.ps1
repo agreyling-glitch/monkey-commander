@@ -4,7 +4,12 @@ $metadata = cargo metadata --manifest-path (Join-Path $root 'Cargo.toml') --lock
 if ($LASTEXITCODE -ne 0) { throw 'Could not read the release version.' }
 $version = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'monkey-commander').version
 $destination = Join-Path $PSScriptRoot 'downloads'
+$guide = Join-Path $root 'output/pdf/Monkey-Commander-User-Guide.pdf'
+if (!(Test-Path -LiteralPath $guide -PathType Leaf)) {
+    throw "Build the User Guide at $guide before preparing the website."
+}
 New-Item -ItemType Directory -Force -Path $destination | Out-Null
+Copy-Item -LiteralPath $guide -Destination $destination -Force
 foreach ($ext in @('zip', 'msi')) {
     $source = Join-Path $root "release/monkey-commander-v$version-windows-x64.$ext"
     $expected = ((Get-Content -LiteralPath "$source.sha256" -Raw).Trim() -split '\s+')[0]
