@@ -267,6 +267,7 @@ mod tests {
     #[test]
     fn linking_requires_matching_device_and_version_without_local_crt() {
         let target = |host: &str| UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse(Protocol::Ftp, &format!("anonymous@{host}")).unwrap(),

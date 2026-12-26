@@ -1,5 +1,9 @@
 //! PC-side catalogue. Scanning never writes to the source folders.
 use super::*;
+mod actions;
+mod badges;
+mod entry_actions;
+mod navigation;
 mod inspector;
 mod lighting;
 #[cfg(windows)]
@@ -10,6 +14,7 @@ mod shelf;
 pub(super) mod joystick;
 pub(crate) mod freezer;
 mod panels;
+mod sources;
 mod metadata;
 mod states;
 pub(super) use states::FreezeStatus;
@@ -97,8 +102,14 @@ const FILTERS: [&str; 7] = [
     "Assembly64",
     "Music",
 ];
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct Collection {
+    #[serde(default)]
+    library_folders: Vec<PathBuf>,
+    #[serde(default)]
+    shelf: badges::Options,
+    #[serde(default)]
+    default_ultimate: Option<String>,
     #[serde(default)]
     lighting: lighting::Presets,
     #[serde(default)]
@@ -380,9 +391,10 @@ fn launch(g: &Game, disk: usize, t: &UltimateTarget, run: bool) -> Result<(), St
     }
 }
 enum Reply {
-    Scan(Vec<Game>, usize),
+    Scan(PathBuf, Vec<Game>, usize),
     Played(usize, bool, UltimateTarget, bool, Option<joystick::Event>, Option<String>),
     Checked(Vec<(usize, Option<[u8; 32]>)>),
+    Downloaded(PathBuf),
 }
 type Task = JoinHandle<Result<Reply, String>>;
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -422,13 +434,18 @@ pub(super) struct Library {
     viewer: viewer::Viewer,
     states: states::States,
     settings_open: bool,
+    source_manager: Option<sources::Manager>,
+    entry_actions: entry_actions::Actions,
+    game_dialog: Option<actions::GameDialog>,
+    menu_position: Option<egui::Pos2>,
+    active_device: Option<String>,
+    source_names: versions::SourceNames,
+    media: badges::Media,
     focus: bool,
     db: Collection,
     index: Index,
     metadata: metadata::Metadata,
     hashing: Option<(Arc<AtomicBool>, JoinHandle<Vec<(usize, Option<[u8; 32]>)>>)>,
-    rename: String,
-    merge_query: String,
     tab: usize,
     reselect: bool,
     path: Option<PathBuf>,
@@ -546,13 +563,18 @@ impl Library {
         self.open();
         self.freezer.for_game(id);
     }
-    pub(super) fn open_for_device(&mut self, index: usize) {
+    pub(super) fn open_for_device(&mut self, device: &UltimateTarget) {
         self.open();
-        self.target = index;
+        self.active_device = Some(states::device(device));
     }
 
     pub(super) fn open(&mut self) {
         self.init();
+        self.game_dialog = None;
+        if self.db.default_ultimate.is_some() {
+            self.active_device = self.db.default_ultimate.clone();
+        }
+        self.media.invalidate();
         self.covers.retain(|_, image| image.is_some());
         self.reselect = true;
         self.freezer.invalidate();
@@ -624,6 +646,9 @@ impl Library {
                 .join()
                 .unwrap_or_else(|_| Err("Library worker stopped".into()))
             {
+                Ok(Reply::Downloaded(path)) => {
+                    self.status = format!("Saved to {}", path.display());
+                }
                 Ok(Reply::Checked(results)) => {
                     let total = results.len();
                     let checked = results.iter().filter(|(_, digest)| digest.is_some()).count();
@@ -632,8 +657,11 @@ impl Library {
                         "Checked {checked} of {total} locations. Unavailable files kept separate."
                     );
                 }
-                Ok(Reply::Scan(games, n)) => {
+                Ok(Reply::Scan(root, games, n)) => {
                     let count = games.len();
+                    if count > 0 {
+                        self.db.remember_folder(root);
+                    }
                     self.db.merge(games);
                     for g in &mut self.db.games {
                         g.digest = None;
@@ -694,17 +722,30 @@ impl Library {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
     }
-    fn cover(&mut self, ui: &mut Ui, i: usize, r: Rect, preview: bool) {
-        self.paint_cover(ui,i,r,preview);
-        if !preview && r.width() >= 72. && ui.is_rect_visible(r) {
-            self.freezer.badge(ui, r, &self.db.games[i].files[0],i);
+    fn request_cover(&mut self, ctx: &egui::Context, path: PathBuf, stem: String, shot: bool) {
+        if self.loading.is_some() || self.covers.contains_key(&path) {
+            return;
         }
+        let file = path.clone();
+        let offline = self.db.offline;
+        let cache = self.path.as_deref().and_then(Path::parent).map(|dir| dir.join("Game covers"));
+        self.loading = Some((
+            path,
+            std::thread::spawn(move || {
+                if stem.is_empty() {
+                    thumbnail(&file, cache.as_deref())
+                } else {
+                    metadata::online_image(&file, &stem, shot, offline)
+                }
+            }),
+        ));
+        ctx.request_repaint();
     }
-    fn paint_cover(&mut self, ui: &mut Ui, i: usize, r: Rect, preview: bool) {
+
+    fn cover(&mut self, ui: &mut Ui, i: usize, r: Rect, preview: bool) {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let g = &self.db.games[i];
         let p = ui.painter();
         let title = self.index.title(i);
         let shot = preview && self.metadata.viewing(&title.key);
@@ -731,29 +772,16 @@ impl Library {
                     Color32::WHITE,
                 );
                 return;
-            } else if !self.viewer.active()
-                && self.loading.is_none()
-                && !self.covers.contains_key(path)
-            {
-                let file = path.clone();
-                let offline = self.db.offline;
-                let cache = self
-                    .path
-                    .as_deref()
-                    .and_then(Path::parent)
-                    .map(|dir| dir.join("Game covers"));
-                self.loading = Some((
-                    path.clone(),
-                    std::thread::spawn(move || match online {
-                        Some((_, stem, screenshot)) if !stem.is_empty() => {
-                            metadata::online_image(&file, &stem, screenshot, offline)
-                        }
-                        _ => thumbnail(&file, cache.as_deref()),
-                    }),
-                ));
-                ui.ctx().request_repaint();
+            } else if !self.viewer.active() && !self.metadata.editing() && self.loading.is_none() {
+                if let Some(file) = local {
+                    self.request_cover(ui.ctx(), file.clone(), String::new(), false);
+                } else if let Some((file, stem, shot)) = online {
+                    self.request_cover(ui.ctx(), file, stem, shot);
+                }
             }
         }
+        let g = &self.db.games[i];
+        let title = self.index.title(i);
         let hash = g
             .title
             .bytes()
@@ -780,7 +808,10 @@ impl Library {
         .iter()
         .enumerate()
         {
-            let a = r.left_top() + vec2(w * (0.58 + 0.085 * k as f32), w * 0.06);
+            let top = if !preview && self.db.shelf.has_icons(title.fav, self.freezer.can_resume(i, self.frozen)) {
+                26.
+            } else { w * 0.06 };
+            let a = r.left_top() + vec2(w * (0.58 + 0.085 * k as f32), top);
             p.line_segment(
                 [a + vec2(0., w * 0.1), a + vec2(w * 0.05, 0.)],
                 Stroke::new(w * 0.067, *c),
@@ -799,13 +830,15 @@ impl Library {
             Glyph::Game,
             Color32::WHITE,
         );
-        p.text(
-            r.center_bottom() - vec2(0., 8.),
-            Align2::CENTER_BOTTOM,
-            g.format(),
-            semibold(13.),
-            Color32::WHITE,
-        );
+        if preview || !self.db.shelf.footer() {
+            p.text(
+                r.center_bottom() - vec2(0., 8.),
+                Align2::CENTER_BOTTOM,
+                g.format(),
+                semibold(13.),
+                Color32::WHITE,
+            );
+        }
     }
 
     fn scan(&mut self, p: PathBuf) {
@@ -813,7 +846,7 @@ impl Library {
         self.stop = Some(stop.clone());
         self.status = format!("Scanning {}", p.display());
         self.job = Some(std::thread::spawn(move || {
-            scan(p, &stop).map(|(v, n)| Reply::Scan(v, n))
+            scan(p.clone(), &stop).map(|(v, n)| Reply::Scan(p, v, n))
         }));
     }
     fn show(&mut self, ui: &mut Ui, targets: &[UltimateTarget], folder: &Path) -> Option<Command> {
@@ -847,7 +880,7 @@ impl Library {
         let mut cmd = None;
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.;
-            if disconnected {
+            if disconnected && self.source_manager.is_none() {
                 if ui.link("Disconnected · Connect Ultimate…")
                     .on_hover_text("Connect to play or load saved games.").clicked()
                 {
@@ -881,10 +914,16 @@ impl Library {
             ui.colored_label(RED, &self.error);
             return None;
         }
+        if self.source_manager.is_some() {
+            self.show_sources(ui);
+            return None;
+        }
         let mut cmd = None;
         let mut dirty = false;
         self.states.refresh_cart(ui.ctx(), self.db.action_replay.as_deref());
-        self.target = self.target.min(targets.len().saturating_sub(1));
+        self.focus_search(ui);
+        self.resolve_destination(targets);
+        let mut shelf_changed = false;
         if self.metadata.poll(ui.ctx(), &mut self.db, &self.index) {
             self.covers.retain(|_, img| img.is_some());
         }
@@ -917,6 +956,14 @@ impl Library {
                 }
                 toolbar_menu(ui, "Manage", Glyph::Gear, |ui| {
                     ui.set_min_width(170.);
+                    if ui.add_enabled(self.job.is_none() && !self.states.busy(),
+                        egui::Button::new("Library Sources…"))
+                        .on_disabled_hover_text("Wait for the current library operation to finish.")
+                        .clicked()
+                    {
+                        self.source_manager = Some(sources::Manager::open(self));
+                        ui.close();
+                    }
                     self.metadata.artwork_button(ui);
                     if ui.button("Library settings…").clicked() {
                         self.settings_open = true;
@@ -970,10 +1017,13 @@ impl Library {
                 });
                 ui.spacing_mut().item_spacing.x = 6.;
                 ui.add_space(4.);
-                if let Some(device) = targets.get(self.target) {
+                if !targets.is_empty() {
+                    let device = targets.get(self.target);
                     let compact = toolbar_size.x < 840.;
-                    let name = elide_with_suffix(ui.painter(), &device.name, &regular(14.),
-                        if compact { 43. } else { 92. }, "…");
+                    let name = device.map_or_else(|| "Offline".to_owned(), |device| {
+                        elide_with_suffix(ui.painter(), &device.name, &regular(14.),
+                            if compact { 43. } else { 92. }, "…")
+                    });
                     egui::ComboBox::from_id_salt("device")
                         .width(if compact { 88. } else { 140. })
                         .selected_text(name)
@@ -981,8 +1031,10 @@ impl Library {
                             for (i, t) in targets.iter().enumerate() {
                                 ui.selectable_value(&mut self.target, i, ultimate::target_label(t));
                             }
-                        }).response.on_hover_text(&device.name);
-                    if !compact {
+                        }).response.on_hover_text(device.map_or_else(
+                            || format!("{} is offline. Choose a C64 or reconnect it.", self.active_device.as_deref().unwrap_or("Ultimate")),
+                            |device| device.name.clone()));
+                    if !compact && device.is_some() {
                         ui.colored_label(TEAL, "●").on_hover_text("Connected Ultimate");
                     }
                 }
@@ -1014,6 +1066,9 @@ impl Library {
             });
         });
         let target = targets.get(self.target);
+        if let Some(t) = target {
+            self.active_device = Some(states::device(t));
+        }
         let ready = target.filter(|_|self.job.is_none() && !self.states.busy());
 
         ui.separator();
@@ -1087,6 +1142,10 @@ impl Library {
             self.selected = ids[0];
             self.disk = 0;
             self.tab = 0;
+            self.game_dialog = None;
+        }
+        if !ids.is_empty() {
+            self.disk = self.disk.min(self.db.games[self.selected].files.len().saturating_sub(1));
         }
         let detail = self.db.inspector;
         let w = ui.available_width();
@@ -1109,10 +1168,19 @@ impl Library {
             ui.horizontal_top(|ui| {
                 if rail {
                     inset_panel(ui, 188., h, |ui| {
+                        let height = (ui.available_height() - 69.).max(64.);
                         egui::ScrollArea::vertical()
                             .id_salt("shelf-filters")
+                            .max_height(height)
                             .auto_shrink([false, false])
-                            .show(ui, |ui| self.filters(ui, true));
+                            .show(ui, |ui| {
+                                if height < 432. {
+                                    ui.spacing_mut().item_spacing.y = 2.;
+                                }
+                                self.filters(ui, true);
+                            });
+                        ui.separator();
+                        shelf_changed |= self.db.shelf.slider(ui);
                     });
                 }
                 let panel_width = (w * 0.35).clamp(424., 520.);
@@ -1126,27 +1194,24 @@ impl Library {
                     let columns = if detail {
                         1
                     } else {
-                        ((width / 177.) as usize).max(1)
+                        ((width / self.db.shelf.width()) as usize).max(1)
                     };
                     let cell = (width - 12.) / columns as f32;
+                    let fields = inspector::Columns::new(width);
                     if detail {
-                        ui.horizontal(|ui| {
-                            ui.strong("Game");
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.small(if width > 470. {
-                                    "Source       Format       Last played"
-                                } else {
-                                    "Format"
-                                });
-                            });
-                        });
+                        fields.header(ui, cell);
                     }
                     let rh = if detail { 44. } else { cell * 1.08 + 52. };
-                    egui::ScrollArea::vertical()
-                        .id_salt(("games", detail, self.filter, &self.query, self.sort))
+                    let (key, offset) = self.navigate_games(ui, &ids, columns, rh);
+                    if let Some(shortcut) = key {
+                        self.game_shortcut(shortcut, target, &mut dirty, &mut cmd);
+                    }
+                    let mut area = egui::ScrollArea::vertical()
+                        .id_salt(self.games_scroll_key())
                         .max_height(ui.available_height())
-                        .auto_shrink([false, false])
-                        .show_rows(ui, rh, ids.len().div_ceil(columns), |ui, range| {
+                        .auto_shrink([false, false]);
+                    if let Some(y) = offset { area = area.vertical_scroll_offset(y); }
+                    area.show_rows(ui, rh, ids.len().div_ceil(columns), |ui, range| {
                             for row in range {
                                 let (line, _) =
                                     ui.allocate_exact_size(vec2(width - 12., rh), Sense::hover());
@@ -1161,7 +1226,9 @@ impl Library {
                                     .shrink(4.);
                                     let resp =
                                         ui.interact(rect, ui.scope_id().with(i), Sense::click());
-                                    if resp.clicked() {
+                                    if (resp.clicked() || resp.secondary_clicked())
+                                        && self.index.owner[self.selected] != self.index.owner[i]
+                                    {
                                         self.selected = i;
                                         self.tab = 0;
                                         self.disk = 0;
@@ -1171,6 +1238,12 @@ impl Library {
                                     }
                                     let active =
                                         self.index.owner[self.selected] == self.index.owner[i];
+                                    let shown = if active { self.selected } else { i };
+                                    self.media.check(&self.db.games[shown]);
+                                    if active {
+                                        self.game_popup(&resp, key == Some(navigation::Shortcut::Menu),
+                                            targets, folder, &mut dirty, &mut cmd);
+                                    }
                                     if active || resp.hovered() {
                                         ui.painter().rect_filled(
                                             rect,
@@ -1190,20 +1263,21 @@ impl Library {
                                     if !detail {
                                         let mut art = text;
                                         art.max.y -= 36.;
-                                        self.cover(ui, i, art, false);
+                                        self.cover(ui, shown, art, false);
+                                        self.draw_badges(ui, shown, art);
                                         text.min.y = art.bottom() + 3.;
                                     } else {
                                         let thumb = Rect::from_center_size(
                                             rect.left_center() + vec2(19., 0.),
                                             vec2(25., 31.),
                                         );
-                                        self.cover(ui, i, thumb, false);
+                                        self.cover(ui, shown, thumb, false);
                                         text.min.x += 32.;
                                     }
-                                    let g = &self.db.games[i];
+                                    let g = &self.db.games[shown];
                                     let t = self.index.title(i);
                                     let title = &t.name;
-                                    if t.fav {
+                                    if t.fav && detail {
                                         icons::glyph(
                                             ui.painter(),
                                             Rect::from_center_size(
@@ -1215,31 +1289,9 @@ impl Library {
                                         );
                                         text.min.x += 18.;
                                     }
-                                    let meta = if detail {
-                                        format!(
-                                            "{}    {}    {}",
-                                            FILTERS[g.source()],
-                                            g.format(),
-                                            Game::date(t.last)
-                                        )
-                                    } else {
-                                        if t.members.len() == 1 {
-                                            format!("{}  ·  {}", FILTERS[g.source()], g.format())
-                                        } else {
-                                            t.summary.clone()
-                                        }
-                                    };
-                                    let meta = if !detail
-                                        && let Some(d) = self.metadata.details(&t.key)
-                                        && !d.year.is_empty()
-                                    {
-                                        format!("{} · {}", d.year, t.summary)
-                                    } else {
-                                        meta
-                                    };
                                     let mut label = text;
                                     if detail {
-                                        label.max.x -= if width > 470. { 224. } else { 80. };
+                                        label.max.x -= fields.width();
                                     } else {
                                         label.max.y = label.top() + 17.;
                                     }
@@ -1248,7 +1300,7 @@ impl Library {
                                         .text(
                                             label.left_center(),
                                             Align2::LEFT_CENTER,
-                                            title,
+                                            elide_with_suffix(ui.painter(), title, &semibold(14.), label.width().max(0.), "…"),
                                             semibold(14.),
                                             if active {
                                                 BLUE()
@@ -1256,31 +1308,31 @@ impl Library {
                                                 ui.visuals().text_color()
                                             },
                                         );
-                                    ui.painter()
-                                        .with_clip_rect(ui.clip_rect().intersect(text))
-                                        .text(
-                                            if detail {
-                                                text.right_center()
-                                            } else {
-                                                text.left_bottom()
-                                            },
-                                            if detail {
-                                                Align2::RIGHT_CENTER
-                                            } else {
-                                                Align2::LEFT_BOTTOM
-                                            },
-                                            if detail && width <= 470. {
-                                                g.format()
-                                            } else {
-                                                meta
-                                            },
-                                            regular(12.),
-                                            TEXT_SOFT(),
-                                        );
+                                    let source = self.source_names.label(g);
+                                    if detail {
+                                        fields.fields(ui.painter(), text.right_center(), &source, &g.format(), &Game::date(t.last));
+                                    } else {
+                                        let meta = if let Some(d) = self.metadata.details(&t.key)
+                                            && !d.year.is_empty()
+                                        {
+                                            format!("{} · {}", d.year, t.summary)
+                                        } else if t.members.len() > 1 {
+                                            t.summary.clone()
+                                        } else if self.db.shelf.show_format() {
+                                            if t.last == 0 { "Never played".to_owned() }
+                                            else { format!("Played {}", Game::date(t.last)) }
+                                        } else {
+                                            format!("{}  ·  {}", source, g.format())
+                                        };
+                                        ui.painter()
+                                            .with_clip_rect(ui.clip_rect().intersect(text))
+                                            .text(text.left_bottom(), Align2::LEFT_BOTTOM, meta,
+                                                regular(12.), TEXT_SOFT());
+                                    }
                                     resp.on_hover_text(format!(
-                                        "{}\n{}\nDouble-click or press F3 to enlarge artwork",
-                                        g.title,
-                                        g.files[0].display()
+                                        "{}  ·  {}\n{}\nRight-click for actions · Double-click or press F3 to enlarge artwork",
+                                        t.name, source,
+                                        g.files[if active {self.disk} else {0}].display()
                                     ));
                                 }
                             }
@@ -1310,7 +1362,7 @@ impl Library {
                             .inner_margin(egui::Margin::symmetric(12, 8))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.controls(ui, target, &mut dirty, &mut cmd);
+                                self.controls(ui, targets, folder, &mut dirty, &mut cmd);
                             });
                     });
             }
@@ -1318,7 +1370,8 @@ impl Library {
         }
         // View and filter preferences do not alter title membership. Rebuilding
         // here would discard the preview links, including pending cache results.
-        let view_changed = previous_view != self.db.inspector || self.db.category != self.filter;
+        self.show_game_dialog(ui, target, &mut dirty, &mut cmd);
+        let view_changed = shelf_changed || previous_view != self.db.inspector || self.db.category != self.filter;
         self.db.category = self.filter;
         if dirty {
             self.save();
@@ -1384,13 +1437,16 @@ impl Library {
                 Ok(Reply::Played(i, false, t, true, Some(event), None))
             }));
         }
+        self.media.poll(ui.ctx());
+        self.show_entry_actions(ui.ctx());
         cmd
     }
     fn filters(&mut self, ui: &mut Ui, rail: bool) {
+        let condensed = rail && ui.spacing().item_spacing.y <= 2.;
         for i in [0,1,2,CONTINUE,SAVED,3,4,5,6] {
             let name=match i{CONTINUE=>&"Continue playing",SAVED=>&"Saved games",_=>&FILTERS[i]};
             if rail && (i == 0 || i == 3) {
-                ui.add_space(9.);
+                if !condensed { ui.add_space(9.); }
                 ui.small(if i == 0 { "LIBRARY" } else { "SOURCES" });
             }
             let count=match i{CONTINUE=>self.freezer.continue_count(self.frozen),SAVED=>self.freezer.saved_count(),_=>self.index.counts[i]};
@@ -1399,7 +1455,7 @@ impl Library {
             } else { count.to_string() };
             let clicked = if rail {
                 let (r, resp) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), if condensed { 26. } else { 34. }), Sense::click());
                 if resp.hovered() || self.filter == i {
                     ui.painter().rect_filled(
                         r,
@@ -1472,7 +1528,6 @@ impl Library {
         };
         let mut switch = None;
         let mut freeze_changed = false;
-        let ready = target.filter(|_| self.job.is_none() && !self.states.busy());
         self.states
             .select(self.path.as_deref().and_then(|p| states::folder(p, g)));
         self.states.prg = ext(&g.files[0]) == "PRG" && g.files.len() == 1;
@@ -1480,6 +1535,7 @@ impl Library {
         self.states.check_selection(ui.ctx(), g);
         let mut port_change = None;
         let mut lighting_change = None;
+        let mut play_request = None;
         let mut launch_buttons = |ui: &mut Ui| {
             let disk_picker = |ui: &mut Ui, disk: &mut usize| {
                 if g.files.len() > 1 {
@@ -1512,16 +1568,7 @@ impl Library {
                 if !run && !d64 {
                     continue;
                 }
-                let just_mount = mount && (!d64 || !run);
-                let caption = if g.music() {
-                    "Play soundtrack"
-                } else if just_mount {
-                    "Mount in A"
-                } else if d64 {
-                    "Mount & run"
-                } else {
-                    "Play"
-                };
+                let (caption, just_mount) = actions::play_label(g, self.disk, run);
                 let key = &self.index.title(i).key;
                 let mut mode_saved = self.db.joystick_ports.get(key).copied();
                 let show_ports = run && !just_mount && !g.music();
@@ -1544,18 +1591,16 @@ impl Library {
                     if d64 { ((room - 122.) / 2.).max(90.) } else { room.max(58.) }
                 };
                 button = button.min_size(vec2(button_width, 38.));
-                let indexing = g.release.is_none() && self.freezer.indexing(path);
+                let reason = actions::blocked(g, self.disk, available, &self.freezer, &self.media,
+                    self.frozen, self.job.is_some() || self.states.busy());
                 let play = ui
-                    .add_enabled(
-                        !indexing && !self.frozen && available.is_some() && self.job.is_none() && !self.states.busy(),
-                        button,
-                    )
-                    .on_disabled_hover_text(if self.frozen {"Resume the paused game first."} else if indexing {"Checking this PRG version…"} else {"Connect the matching Ultimate first."})
+                    .add_enabled(reason.is_none(), button)
+                    .on_disabled_hover_text(reason.unwrap_or_default())
                     .on_hover_text(
                         "Right-click Play to choose lighting and joystick settings. Review linked profiles separately.",
                     );
                 if shelf && run && !g.music() {
-                    self.freezer.continue_button(ui, i, ready, &mut self.states, cmd, self.frozen);
+                    self.freezer.continue_button(ui, i, available.filter(|_| reason.is_none()), &mut self.states, cmd, self.frozen);
                 }
                 if show_ports && joystick::selector(ui, &mut mode_saved) {
                     port_change = Some((key.clone(), mode_saved));
@@ -1588,25 +1633,8 @@ impl Library {
                         }
                     });
                 }
-                if play.clicked()
-                    && let Some(t) = available
-                {
-                    if mode == Some(freezer::Mode::Always) && path == current {
-                        *cmd=Some(Command::Tool(t.clone(),FreezeTool::Game(Some(path.clone()))));
-                        continue;
-                    }
-                    let t = t.clone();
-                    let game = g.clone();
-                    let disk = self.disk;
-                    let lights = if just_mount || game.music() { None } else { self.db.lighting.selected(key) };
-                    let ports = (!just_mount && !game.music()).then(|| joystick::Preference {key:key.clone(),mode:mode_saved});
-                    self.status = format!("Opening {}", g.title);
-                    self.job = Some(std::thread::spawn(move || {
-                        launch(&game, disk, &t, run)?;
-                        let event = ports.map(|p| p.apply(&t));
-                        let warning = lighting::apply(&t, lights);
-                        Ok(Reply::Played(i, just_mount, t, false, event, warning))
-                    }));
+                if play.clicked() {
+                    play_request = Some(run);
                 }
             }
             if !shelf {freeze_toggle(ui,&self.freezer,&mut freeze_changed);}
@@ -1624,7 +1652,7 @@ impl Library {
             });
             let mut summary = self.metadata.summary(&t.key);
             if summary.is_empty() {
-                summary = format!("{} · {}", g.format(), FILTERS[g.source()]);
+                summary = format!("{} · {}", g.format(), self.source_names.label(g));
                 if t.plays > 0 { summary.push_str(&format!(" · {} plays",t.plays)); }
             }
             ui.add(egui::Label::new(RichText::new(summary).small().color(TEXT_SOFT())).truncate())
@@ -1663,7 +1691,7 @@ impl Library {
                 format!(
                     "{} · {} · {} launches",
                     g.format(),
-                    FILTERS[g.source()],
+                    self.source_names.label(g),
                     t.plays
                 )
             } else {
@@ -1686,6 +1714,9 @@ impl Library {
             }
             *dirty = true;
         }
+        if let Some(run) = play_request {
+            self.play_selected(target, run, cmd);
+        }
         if let Some(j) = switch {
             self.selected = j;
             self.disk = 0;
@@ -1698,13 +1729,8 @@ impl Library {
         {
             self.status = format!("Could not save Monkey Freeze preference · {e}");
         }
-        if let Some((key, choice)) = lighting_change
-            && let Err(error) = self.edit_lighting(|p| {
-                if let Some(name) = choice { p.titles.insert(key, name); }
-                else { p.titles.remove(&key); }
-            })
-        {
-            self.status = error;
+        if let Some((key, choice)) = lighting_change {
+            self.set_title_lighting(key, choice);
         }
         if let Some((key, choice)) = port_change
             && let Err(error) = self.set_ports(key, choice)
@@ -1770,12 +1796,11 @@ impl Library {
         };
         let mut remove_button = |ui: &mut Ui| {
             if ui
-                .add_enabled(self.job.is_none(), egui::Button::new("Remove"))
+                .add_enabled(self.job.is_none() && !self.states.busy(), egui::Button::new("Remove"))
                 .on_hover_text("Remove selected location or disk set from the library. Original files are kept.")
                 .clicked()
             {
                 remove = true;
-                self.disk = 0;
             }
         };
         let effective = selectors(ui);
@@ -1783,18 +1808,9 @@ impl Library {
             review(ui, effective);
             ui.with_layout(Layout::right_to_left(Align::Center), &mut remove_button);
         });
-        if base != t.base {
-            for &j in &t.members {
-                self.db.games[j].base = base.clone();
-            }
-            *dirty = true;
-        }
+        *dirty |= t.set_base(&mut self.db, base);
         if remove {
-            *dirty = true;
-            self.db.games.remove(i);
-            self.rebuild();
-            self.detect_copies();
-            self.reselect = true;
+            self.request_remove(i);
         }
     }
 }
@@ -1987,7 +2003,7 @@ mod tests {
     fn library_toolbar_menus_expose_secondary_actions() {
         for (menu, items) in [
             ("Add games", &["Add folder…", "Assembly64…"][..]),
-            ("Manage", &["Artwork & data…", "Library settings…", "Connect Ultimate…"][..]),
+            ("Manage", &["Library Sources…", "Artwork & data…", "Library settings…", "Connect Ultimate…"][..]),
         ] {
             let ctx = egui::Context::default();
             theme::apply(&ctx, &Default::default());
@@ -2184,6 +2200,7 @@ impl MonkeyCommanderApp {
         let active = self.linked_game_id().map(str::to_owned);
         self.games.freezer.active_game(active);
         let lib = &mut self.games;
+        lib.source_names = versions::SourceNames::new(&self.settings.connections, &targets);
         if lib.reviewing && self.ultimate_config.is_none() {
             lib.refresh_profiles();
             lib.reviewing = false;
@@ -2226,6 +2243,10 @@ impl MonkeyCommanderApp {
         if !keep {
             lib.viewer.close();
             lib.settings_open = false;
+            lib.source_manager = None;
+            lib.entry_actions = Default::default();
+            lib.game_dialog = None;
+            lib.menu_position = None;
             lib.states.dismiss();
         }
         match cmd {

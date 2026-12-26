@@ -14,38 +14,55 @@ impl Presets {
     }
 
     pub(super) fn menu(&self, ui: &mut Ui, key: &str) -> Option<Option<String>> {
-        let mut change = None;
         let active = self.titles.get(key);
         ui.menu_button(
             format!("Lighting · {}", active.map_or("Unchanged", String::as_str)),
             |ui| {
-                if ui
-                    .selectable_label(active.is_none(), "Leave unchanged")
-                    .clicked()
-                {
-                    change = Some(None);
-                    ui.close();
-                }
-                if self.names.is_empty() {
-                    ui.weak("Save a preset in C64 → Lighting first.");
-                }
                 egui::ScrollArea::vertical()
                     .max_height(280.)
-                    .show(ui, |ui| {
-                        for name in self.names.keys() {
-                            if ui.selectable_label(active == Some(name), name).clicked() {
-                                change = Some(Some(name.clone()));
-                                ui.close();
-                            }
-                        }
-                    });
+                    .show(ui, |ui| self.choices(ui, key))
+                    .inner
             },
-        );
-        change
+        )
+        .inner
+        .flatten()
+    }
+
+    pub(super) fn choices(&self, ui: &mut Ui, key: &str) -> Option<Option<String>> {
+        let active = self.titles.get(key);
+        if ui
+            .selectable_label(active.is_none(), "Leave unchanged")
+            .clicked()
+        {
+            ui.close();
+            return Some(None);
+        }
+        if self.names.is_empty() {
+            ui.weak("Save a preset in C64 → Lighting first.");
+        }
+        for name in self.names.keys() {
+            if ui.selectable_label(active == Some(name), name).clicked() {
+                ui.close();
+                return Some(Some(name.clone()));
+            }
+        }
+        None
     }
 }
 
 impl Library {
+    pub(super) fn set_title_lighting(&mut self, key: String, choice: Option<String>) {
+        if let Err(error) = self.edit_lighting(|presets| {
+            if let Some(name) = choice {
+                presets.titles.insert(key, name);
+            } else {
+                presets.titles.remove(&key);
+            }
+        }) {
+            self.status = error;
+        }
+    }
+
     pub(in crate::app) fn lighting_presets(&mut self) -> &Presets {
         self.init();
         &self.db.lighting

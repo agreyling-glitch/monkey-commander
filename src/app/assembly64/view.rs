@@ -1,25 +1,6 @@
 //! Assembly64 search, catalogue and release views.
 use super::*;
 
-const REPOS: &[(&str, &str)] = &[
-    ("CSDb", "csdb"),
-    ("HVSC", "hvsc"),
-    ("OneLoad64", "oneload"),
-    ("GameBase64", "gamebase"),
-    ("C64.com", "c64com"),
-    ("SEUCK", "seuck"),
-    ("Mayhem", "mayhem"),
-];
-const TYPES: &[(&str, &str)] = &[
-    ("Games", "games"),
-    ("Demos", "demos"),
-    ("Music", "music"),
-    ("Graphics", "graphics"),
-    ("Tools", "tools"),
-    ("Intros", "intros"),
-    ("EasyFlash", "easyflash"),
-    ("C128", "c128"),
-];
 const RATINGS: &[(&str, &str)] = &[
     ("7+", "rating:>=7"),
     ("8+", "rating:>=8"),
@@ -43,6 +24,50 @@ fn extension(path: &Path) -> String {
 
 fn option<'a>(options: &[(&str, &'a str)], index: usize) -> &'a str {
     options.get(index.wrapping_sub(1)).map_or("", |item| item.1)
+}
+
+fn catalogue_filter(
+    ui: &mut Ui,
+    id: &str,
+    default: &str,
+    choices: Option<&std::collections::BTreeMap<String, String>>,
+    selected: &mut String,
+    width: f32,
+) {
+    let label = if selected.is_empty() {
+        default.to_owned()
+    } else {
+        choices
+            .and_then(|items| items.get(selected))
+            .cloned()
+            .unwrap_or_else(|| catalogue::source_name(selected))
+    };
+    let enabled = choices.is_some_and(|items| !items.is_empty()) || !selected.is_empty();
+    ui.add_enabled_ui(enabled, |ui| {
+        let height = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 56.).clamp(96., 400.);
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .height(height)
+            .truncate()
+            .selected_text(&label)
+            .show_ui(ui, |ui| {
+                // Keep longer lists readable within egui's default 400-point popup.
+                if choices.is_some_and(|items| items.len() > 10) {
+                    let spacing = ui.spacing_mut();
+                    spacing.item_spacing.y = 2.;
+                    spacing.button_padding.y = 3.;
+                    spacing.interact_size.y = 25.;
+                }
+                ui.selectable_value(selected, String::new(), default);
+                if let Some(items) = choices {
+                    for (key, name) in items {
+                        ui.selectable_value(selected, key.clone(), name);
+                    }
+                }
+            })
+            .response
+            .on_hover_text(label);
+    });
 }
 
 fn filter(
@@ -137,20 +162,22 @@ fn author(r: &Release) -> &str {
 
 impl Browser {
     fn filters(&mut self, ui: &mut Ui, w: f32) {
-        filter(
-            ui,
-            "types",
-            tr!("Все типы", "All types"),
-            TYPES,
-            &mut self.category,
-            w,
-        );
-        filter(
+        let c = &mut self.catalogue;
+        catalogue_filter(
             ui,
             "repo",
             tr!("Все архивы", "Any source"),
-            REPOS,
-            &mut self.repo,
+            Some(&c.sources),
+            &mut c.repo,
+            w,
+        );
+        c.validate_category();
+        catalogue_filter(
+            ui,
+            "types",
+            tr!("Все типы", "All types"),
+            c.groups.get(&c.repo),
+            &mut c.category,
             w,
         );
         filter(
@@ -198,8 +225,8 @@ impl Browser {
     fn build_query(&self) -> String {
         let mut q = api::query(
             &self.term,
-            option(REPOS, self.repo),
-            option(TYPES, self.category),
+            &self.catalogue.repo,
+            &self.catalogue.category,
             match self.sort {
                 1 => "updated",
                 2 => "rating",
@@ -224,8 +251,7 @@ impl Browser {
     }
     fn reset_filters(&mut self) {
         self.term.clear();
-        self.repo = 0;
-        self.category = 0;
+        self.catalogue.reset();
         self.rating = 0;
         self.period = 0;
         self.sort = 0;
@@ -440,6 +466,7 @@ impl MonkeyCommanderApp {
         let list_h = (height - 38.).max(70.);
         let mut selection = None;
         if results.is_empty() {
+            let mut shortcut = None;
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), list_h),
                 Layout::top_down(Align::Center),
@@ -470,15 +497,17 @@ impl MonkeyCommanderApp {
                             vec2(4. * w + 3. * ui.spacing().item_spacing.x, 78.),
                             Layout::left_to_right(Align::Center),
                             |ui| {
-                                for (i, (name, glyph, color)) in [
-                                    ("CSDb", Glyph::Game, BLUE()),
-                                    ("HVSC", Glyph::Music, PURPLE),
-                                    ("OneLoad64", Glyph::Microchip, TEAL),
-                                    ("GameBase64", Glyph::Drive, ORANGE),
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                {
+                                for (repo, glyph, color) in [
+                                    ("csdb", Glyph::Game, BLUE()),
+                                    ("hvsc", Glyph::Music, PURPLE),
+                                    ("oneload", Glyph::Microchip, TEAL),
+                                    ("gamebase", Glyph::Drive, ORANGE),
+                                ] {
+                                    if !b.catalogue.sources.is_empty()
+                                        && !b.catalogue.sources.contains_key(repo)
+                                    {
+                                        continue;
+                                    }
                                     let (rect, response) =
                                         ui.allocate_exact_size(vec2(w, 76.), Sense::click());
                                     ui.painter().rect_filled(
@@ -502,7 +531,7 @@ impl MonkeyCommanderApp {
                                     ui.painter().text(
                                         rect.center() + vec2(0., 16.),
                                         Align2::CENTER_CENTER,
-                                        name,
+                                        catalogue::source_name(repo),
                                         semibold(13.),
                                         TEXT(),
                                     );
@@ -510,7 +539,7 @@ impl MonkeyCommanderApp {
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                                         .clicked()
                                     {
-                                        selection = Some(i);
+                                        shortcut = Some(repo);
                                     }
                                 }
                             },
@@ -518,9 +547,9 @@ impl MonkeyCommanderApp {
                     }
                 },
             );
-            if let Some(i) = selection {
+            if let Some(repo) = shortcut {
                 b.reset_filters();
-                b.repo = i + 1;
+                b.catalogue.repo = repo.into();
                 b.sort = 1;
                 b.search(&ctx, b.build_query(), 0);
             }
@@ -568,7 +597,7 @@ impl MonkeyCommanderApp {
                 0.65,
                 &r.map_or_else(
                     || tr!("Источник", "Source").to_owned(),
-                    |r| source(r.category),
+                    |r| b.catalogue.source(r.category),
                 ),
                 false,
             );
@@ -658,7 +687,7 @@ impl MonkeyCommanderApp {
                     true,
                     fav.is_some(),
                 );
-                let id = format!("{}   ·   ID {}", source(r.category), r.id);
+                let id = format!("{}   ·   ID {}", b.catalogue.source(r.category), r.id);
                 let max = (ui.available_width() * 0.45).min(370.);
                 ui.allocate_ui_with_layout(
                     vec2(max, 26.),
@@ -1101,6 +1130,21 @@ impl MonkeyCommanderApp {
                 });
             });
             ui.horizontal(|ui| {
+                if b.catalogue.loading() {
+                    ui.spinner()
+                        .on_hover_text(tr!("Загрузка фильтров…", "Loading sources and types…"));
+                } else if let Some(error) = &b.catalogue.error {
+                    let message = if b.catalogue.sources.is_empty() {
+                        tr!("Фильтры недоступны", "Filters unavailable")
+                    } else {
+                        tr!("Предыдущие фильтры", "Using previous filters")
+                    };
+                    ui.colored_label(ORANGE, message).on_hover_text(error);
+                    if ui.button(tr!("Повторить", "Retry")).clicked() {
+                        b.catalogue.refresh(ctx);
+                    }
+                    ui.separator();
+                }
                 if b.pending.is_some() {
                     ui.spinner();
                     if ui.button(tr!("Отмена", "Cancel")).clicked() { b.finish_request(); }
@@ -1228,13 +1272,13 @@ mod tests {
     #[test]
     fn saved_query_replays_filters_without_adding_duplicate_terms() {
         let mut b = Browser {
-            category: 2,
-            repo: 1,
             rating: 2,
             period: 2,
             sort: 2,
             ..Default::default()
         };
+        b.catalogue.repo = "csdb".into();
+        b.catalogue.category = "demos".into();
         let query = b.build_query();
         assert_eq!(
             query,

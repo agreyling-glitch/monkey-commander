@@ -18,7 +18,7 @@ The ports above are defaults. Use the values supplied by the server owner. Choos
 
 ## Save and reuse a profile
 
-Enter a recognizable **Name**, the server address and any sign-in details. A blank name displays the address. **Save** keeps the profile without signing in. **Connect** opens the server in the active pane.
+Enter a recognizable **Name**, the server address and any sign-in details. An unnamed Ultimate shows its host, for example **C64 Ultimate · 192.168.1.64**. Other unnamed servers show their address. **Save** keeps the profile without signing in. **Connect** opens the server in the active pane.
 
 For a one-time login, start with **+ New**, leave password saving off and connect without saving. If you edit a saved row or ask to remember a password, a successful **Connect** also saves your changes.
 
@@ -33,6 +33,33 @@ Drag the divider to make room for long names. Monkey Commander remembers the wid
 Saving the same protocol, account and address again can update an existing profile, even with a new name. For an Ultimate, the HTTP port and Wi-Fi address also count. If a connection already exists, select its row and edit it there.
 
 **Delete** asks for confirmation. **Delete connection** removes the shortcut and its saved credential if no other profile needs it. Server files stay in place. To end a login without removing the profile, use **Disconnect**.
+
+## Give each C64 a name and colour
+
+1. **Open the profile**
+   Press **Ctrl+K** and select a C64 under **Saved servers**. You can also right-click its sidebar shortcut and choose **Edit connection…**. The colour controls appear for **C64 Ultimate** profiles.
+2. **Choose a name**
+   Enter a short, distinctive **Name** such as **Studio** or **Den**. The tab shows the machine and the current folder. The window title follows the active pane.
+3. **Pick an accent**
+   Under **Accent colour**, click one of the six circles or open the square at the right to mix a custom colour. A check mark shows your choice. **Auto** picks a colour from the machine’s address.
+4. **Save**
+   Click **Save**. Open tabs update immediately. The sidebar chip, tab, path bar and **C64** button use the same accent. This setting changes the file manager’s appearance and leaves the C64’s lights alone.
+
+![Studio uses blue and Den uses orange. The sample addresses belong to the demonstration PC.](../images/connection-accent.jpg "1402 242 190 918 258 | 467 250 Select the saved machine. | 698 283 Give it a short name. | 782 226 Pick a preset or Auto. | 1093 278 Open the square for a custom colour.")
+
+### Check the machine and the FTP address
+
+The small green dot means **Connected**. Hover over the tab or the machine name in the path bar to check the connection status, address, FTP port, username and current folder. Paired Ethernet and Wi-Fi addresses share a profile. The tooltip identifies the address in use.
+
+![Connection details for the Studio SD folder](../images/pair-address.jpg "1402 221 54 374 265 | 484 160 Check the connection status. | 439 189 Read the address in use. | 478 250 Confirm the FTP account.")
+
+### Copy or edit the FTP address
+
+Press **Ctrl+L** or click the last folder in the path bar. The actual FTP URL is selected. Press **Ctrl+C** to copy it, then **Esc** to return, or edit the path and press **Enter**.
+
+![Den’s FTP address selected in the right pane](../images/pair-address.jpg "1402 817 55 581 97 | 990 80 Check the machine name. | 1214 120 Copy the address with Ctrl+C.")
+
+Keep the URL when specifying a transfer destination. The friendly name is a display label. Two C64s can both have a folder called `/SD/Games`. The address after `@` tells Monkey Commander which one to use.
 
 ## Keep two C64s separate
 
@@ -72,13 +99,11 @@ Try this with any small file and a writable SD card or USB drive on Den. The fil
 
 Enable **FTP File Service** and **Web Remote Control Service** on both C64s. See [Choose the services you need](#chapter-01) in chapter 01. This exercise uses manual addresses. Ethernet and Wi-Fi both work. You can skip the Live View firewall rules.
 
-Press **Ctrl+K** and choose **+ New**. Select **C64 Ultimate** under **Protocol**. Name it `Studio` and enter the first machine’s address under **Ethernet** or **Wi-Fi**. Enter its **Device password** if set.
+Press **Ctrl+K** and choose **+ New**. Select **C64 Ultimate** under **Protocol**. Name it `Studio`, select blue and enter the first machine’s address under **Ethernet** or **Wi-Fi**. Enter its **Device password** if set.
 
 Choose **Test connections** and look for **Online**. This checks web access. Click **Save**. Opening a folder in the next step checks FTP.
 
-Choose **+ New** again. Repeat with the second C64’s address and the name `Den`. Save and close the dialog. If you already have two saved profiles, check the names and addresses before continuing.
-
-![Studio and Den in Saved servers with Studio’s Ethernet and Wi-Fi addresses together on the right](../images/connect-ultimate.jpg "1402 247 211 909 211 | 489 275 Each C64 gets its own row. | 744 347 Both addresses here belong to Studio.")
+Choose **+ New** again. Repeat with the second C64’s address and the name `Den`. Select orange. Save and close the dialog. If you already have two saved profiles, check the names and addresses before continuing.
 
 ### 2 · Open one C64 in each pane
 
@@ -86,13 +111,13 @@ If only one pane shows, press **F12**. Close any **Quick view** preview with **C
 
 Click in the left pane. Choose **Studio** under **Connections** and wait for its folders to appear. Open **SD**. Press **Tab** to activate the right pane, then click **Den** in the sidebar.
 
-![Studio is connected and its SD folder is open. Den is ready to connect.](../images/pair-profile.jpg "1402 4 173 372 154 | 157 218 Studio’s green dot shows a connection. | 152 278 Select Den with the right pane active.")
+![Studio is connected. Den is ready to connect in the right pane.](../images/pair-named-profile.jpg "1402 5 492 213 157 | 168 539 Studio is connected. | 158 597 Select Den with the right pane active.")
 
 Open **SD** on Den. Both profiles should now say **Connected**. Look for a **C64** button beside Refresh in each pane.
 
-![Two SD tabs with Studio’s program on the left and Den’s Incoming folder on the right](../images/pair-connected.jpg "1402 221 51 1179 313 | 367 87 Studio’s SD card holds the original. | 957 87 Den’s SD card will receive the copy. | 1181 258 Open Incoming on Den.")
+![Two SD folders with distinct tabs, paths and control buttons](../images/pair-named.jpg "1402 220 51 1179 313 | 397 82 Studio holds the original. | 980 82 Den will receive the copy. | 1178 257 Open Incoming on Den.")
 
-**Both tabs say SD.** Press **Tab** and watch the highlighted profile in the sidebar change. Read the address in the window title for each pane. If both point to Studio, activate the right pane and select Den again.
+**Check both names.** Look for **Studio · SD** on the left and **Den · SD** on the right. Press **Tab** and watch the window title and sidebar highlight change together. If both tabs show Studio, activate the right pane and select Den again.
 
 ### 3 · Prepare the two folders
 
@@ -100,7 +125,7 @@ On **Den**, press **F7** to create `Incoming`, or use an existing empty folder. 
 
 On **Studio**, click `COUNT.PRG` once. If other files are marked, press **Esc** to clear the marks and select just the program.
 
-![Studio active with COUNT.PRG selected on its SD card](../images/pair-source.jpg "1402 4 62 803 309 | 155 218 Studio is the active machine. | 531 314 The highlighted file will be copied.")
+![Studio is active and COUNT.PRG is selected on its SD card](../images/pair-named-source.jpg "1402 5 0 803 358 | 233 17 Check the active machine in the title bar. | 544 315 Copy the highlighted program.")
 
 ### 4 · Check the address and copy
 
@@ -121,7 +146,7 @@ Use **F5** for files on the Ultimates. The Windows file clipboard commands **Ctr
 
 Wait for **Copied: 1 item**. If Den’s listing looks stale, activate it and press **Ctrl+R**. Compare the name and size with Studio. In this example, both files are 59 bytes long.
 
-![Den’s Incoming folder now contains a 59-byte copy of COUNT.PRG](../images/pair-result.jpg "1402 816 57 583 224 | 1185 122 Confirm the open folder on Den. | 960 230 Look for the new program. | 1166 230 Compare its size with the original.")
+![Den’s Incoming folder now contains a 59-byte copy of COUNT.PRG](../images/pair-named-result.jpg "1402 816 57 583 224 | 1190 123 Confirm the open folder on Den. | 962 230 Look for the new program. | 1165 230 Compare its size with the original.")
 
 If the queue reports a skipped file, you may be looking at an older copy. Try an empty folder.
 

@@ -49,6 +49,7 @@ impl Viewer {
         server.set_nonblocking(true).unwrap();
         let port = server.local_addr().unwrap().port();
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),
@@ -152,6 +153,7 @@ impl Viewer {
                     length = value.trim().parse::<usize>().unwrap();
                 }
             }
+            let mut reader = reader.take(length as u64);
             let route = request
                 .split_whitespace()
                 .nth(1)
@@ -327,6 +329,10 @@ impl Viewer {
             } else {
                 r#"{"errors":[],"drives":[],"version":"test","product":"Mock","C64 and Cartridge Settings":{"Cartridge":{"current":"None"}}}"#
             };
+            // Windows can reset the connection if the mock closes while the
+            // client is still sending an upload, e.g. a disk image to mount.
+            std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+            assert_eq!(reader.limit(), 0, "incomplete body for {route}");
             write!(
                 socket,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",

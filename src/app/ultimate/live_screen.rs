@@ -645,6 +645,7 @@ mod tests {
         );
         ctx.set_fonts(fonts);
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),

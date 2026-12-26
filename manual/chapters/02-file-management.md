@@ -17,7 +17,9 @@ Both panes can also show remote folders. For a worked example with two SD cards,
 
 ## Move around
 
-Double-click a folder or press **Enter**. Click a folder name in the path bar to jump back several levels. Double-click the bar or press **Ctrl+L** to type a path, then press **Enter**.
+Double-click a folder or press **Enter**. Click a folder name in the path bar to jump back several levels. Press **Ctrl+L** to type a path, then press **Enter**.
+
+In a C64 Ultimate pane, click the machine name to return to its root. Click **…** to see hidden parent folders on a long path. Click the current folder or the empty part of the bar to select the FTP URL. **Ctrl+C** copies it and **Esc** returns to the folder view. For other locations, double-click the empty part of the bar to edit the path.
 
 **Backspace** or the `..` row goes up one level. **Alt+←** and **Alt+→** retrace your visits. The mouse side buttons use the history of the pane under the pointer.
 
@@ -25,7 +27,7 @@ Double-click a folder or press **Enter**. Click a folder name in the path bar to
 
 ## Keep folders open
 
-**Ctrl+T** duplicates the current tab. Navigate elsewhere in the new tab and click back to the original when you need it. Use **All tabs** to find tabs that no longer fit.
+**Ctrl+T** duplicates the current tab. Navigate elsewhere in the new tab and click back to the original when you need it. Use **All tabs** to find tabs that no longer fit. A C64 tab pairs the machine name with the current folder. Hover over the chip to check the address and full path.
 
 Right-click a tab to open its location in the other pane. This replaces the folder in the other pane’s current tab. To keep that destination open too, duplicate its tab first.
 

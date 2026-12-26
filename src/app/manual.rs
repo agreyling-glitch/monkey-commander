@@ -73,7 +73,7 @@ fn seed(root: &Path) -> io::Result<()> {
         match fs::File::create_new(root.join(name)) {
             Ok(mut f) => f.write_all(data)?,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                // 0.14.0 seeded editable drafts. Only replace a byte-for-byte
+                // Prior releases seeded editable chapters. Only replace a byte-for-byte
                 // match for that chapter (allow Windows checkout line endings).
                 if let Some(file) = name.strip_prefix("chapters/")
                     && let Some(path) = local_file(root, "chapters", file)
@@ -94,6 +94,7 @@ fn is_original_chapter(name: &str, source: &str) -> bool {
     let entry = format!("{digest:x}  {name}");
     include_str!("../../manual/0.14.0.sha256")
         .lines()
+        .chain(include_str!("../../manual/0.15.0.sha256").lines())
         .any(|line| line == entry)
 }
 

@@ -1357,6 +1357,7 @@ mod tests {
         let state = client.configuration().unwrap();
         server.join().unwrap();
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),

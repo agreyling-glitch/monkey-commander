@@ -687,6 +687,7 @@ mod tests {
     fn local_card_offers_a_verified_copy_or_temporary_upload() {
         let ctx = egui::Context::default();
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),

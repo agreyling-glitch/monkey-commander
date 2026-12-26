@@ -608,6 +608,7 @@ mod tests {
     #[test]
     fn play_uses_the_checked_library_version() {
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: url::Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),

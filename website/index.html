@@ -55,7 +55,7 @@
         "description": "Manage files on Windows and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Windows",
-        "softwareVersion": "0.15.0",
+        "softwareVersion": "0.16.0",
         "publisher": {
           "@type": "Organization",
           "name": "Monkey Tactics"
@@ -117,7 +117,7 @@
               <a class="button secondary" href="downloads/monkey-commander-windows-x64.zip" download>Portable ZIP</a>
             </div>
           </div>
-          <p class="meta">Version 0.15.0 <b>·</b> Windows x64 <b>·</b> Free (MIT)</p>
+          <p class="meta">Version 0.16.0 <b>·</b> Windows x64 <b>·</b> Free (MIT)</p>
           <div class="hero-links">
             <a href="#two-ultimates">See two C64s in action <span aria-hidden="true">↓</span></a>
             <a href="downloads/Monkey-Commander-User-Guide.pdf">User Guide (PDF) <span aria-hidden="true">↗</span></a>
@@ -147,7 +147,7 @@
       <div class="wrap">
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Features</p>
         <h2>Explore the workspace<span>.</span></h2>
-        <p class="tour-note"><strong>New in 0.15.0</strong> · <a href="#whats-new">Multiple Live Views, saved disk sets and Quick Commands</a> · <a href="changelog.html">Full release notes</a></p>
+        <p class="tour-note"><strong>New in 0.16.0</strong> · <a href="#whats-new">Collection upgrades, game menus and colour-coded C64s</a> · <a href="changelog.html">Full release notes</a></p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#two-ultimates" class="tour-choice"><svg width="21" height="20" viewBox="0 0 22 20" aria-hidden="true"><path d="M2 6h18l-5-5M20 14H2l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>Two C64 Ultimates</a>
@@ -164,13 +164,13 @@
           </div>
           <article class="preview" id="two-ultimates">
             <a class="tour-shot" data-title="Studio to Den · Dark Sunset" href="assets/two-ultimates.jpg">
-              <img src="assets/two-ultimates.jpg" width="1402" height="892" alt="Studio in the left pane and Den in the right. COUNT.PRG appears on both sides after a successful copy.">
+              <img src="assets/two-ultimates.jpg" width="1402" height="892" alt="Studio has a blue tab on the left and Den has an orange tab on the right. Both panes show the same 59-byte COUNT.PRG.">
               <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
             </a>
             <h3>One C64 in each pane</h3>
             <p>Keep your collection on Studio and send a game to Den. Open one Ultimate in each pane, select the game on the left and press <kbd>F5</kbd>. Monkey Commander copies it through your PC. The original stays on Studio.</p>
-            <p>This example uses the Dark Sunset theme and two local test addresses. Give each C64 its own profile with its actual network address.</p>
-            <p><a href="#transfer">Try the transfer</a> · <a href="downloads/Monkey-Commander-User-Guide.pdf#page=66">Illustrated tutorial (PDF)</a></p>
+            <p>In this Dark Sunset example, Studio is blue and Den is orange. Both use test addresses. <a href="downloads/Monkey-Commander-User-Guide.pdf#page=64">Give each C64 a name and colour</a> in its connection profile. Hover over a tab to check the address, or press <kbd>Ctrl+L</kbd> to copy or edit the FTP path.</p>
+            <p><a href="#transfer">Try the transfer</a> · <a href="downloads/Monkey-Commander-User-Guide.pdf#page=71">Illustrated tutorial (PDF)</a></p>
           </article>
           <article class="preview" id="file-panes">
             <a class="tour-shot" data-title="Dual-pane workspace" href="assets/dual-pane-workspace.jpg">
@@ -189,8 +189,8 @@
             </a>
             <h3>Find one game across several formats</h3>
             <p>Open <strong>Tools → Game Library</strong> to bring together folders from your PC, the Ultimate SD card and releases from Assembly64. Each title has one cover, with a version selector for its different files.</p>
-            <p>Switch to <strong>Library inspector</strong> to compare editions, find a soundtrack or give one version a different settings profile. Your favourites and play history follow you between views.</p>
-            <p><a href="#library-start">Build your shelf</a> · <a href="#inspector">Compare versions</a> · <a href="#artwork">View artwork</a> · <a href="#matching">Find missing details</a></p>
+            <p>Right-click a cover or a row in <strong>Library inspector</strong> to choose a C64, compare versions or change the artwork. Open <strong>Game settings…</strong> to set joystick ports, link a lighting preset or choose a hardware profile.</p>
+            <p><a href="#library-start">Build your shelf</a> · <a href="#library-sources">Update a collection</a> · <a href="#inspector">Compare versions</a> · <a href="#artwork">View artwork</a> · <a href="#matching">Find missing details</a></p>
           </article>
           <article class="preview" id="configuration">
             <figure class="demo" aria-label="Example comparison with a saved profile">
@@ -314,10 +314,10 @@
               <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
             </a>
             <h3>Find a release and play it on your C64</h3>
-            <p>Open <strong>Tools → Assembly64…</strong> to search by title or try <code>year:1987 category:games</code>. Narrow the results by source, rating or date. Save a search to run it again, or star individual releases.</p>
+            <p>Open <strong>Tools → Assembly64…</strong> to search by title or try <code>year:1987 category:games</code>. The catalogue supplies the latest sources and categories. Choose a source to see its available types, then filter by rating or date. Save a search or star individual releases.</p>
             <p>Open a release and press <kbd>F3</kbd> to preview a file. Press <kbd>F5</kbd> to download it. With an Ultimate connected you can also run a program, start a cartridge, play a SID or mount a disk directly from the catalogue.</p>
             <p>Choose <strong>Add to Game Library</strong> to keep a release on your <a href="#game-library">Cover shelf</a>.</p>
-            <p>Click <strong>Ultimate disconnected</strong> to connect without losing your place. The main window opens an FTP tab with the purple <strong>C64</strong> menu and keeps your previous tab available.</p>
+            <p>Click <strong>Ultimate disconnected</strong> to connect without losing your place. The main window opens an FTP tab with the <strong>C64</strong> menu in your chosen colour and keeps your previous tab available.</p>
             <p><a href="#media-formats">Run P00 programs, play MOD music and mount G81 disks</a> directly from Assembly64.</p>
             <p><a href="#run-disk">Launch a program from a disk image</a> or <a href="#sid-lengths">check SID subtune lengths</a>.</p>
           </article>
@@ -377,15 +377,15 @@
     </section>
     <section id="whats-new" class="release-highlights" aria-labelledby="release-heading">
       <div class="wrap">
-        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Version 0.15.0</p>
+        <p class="eyebrow"><span class="bars" aria-hidden="true"></span> Version 0.16.0</p>
         <h2 id="release-heading">What’s new<span>.</span></h2>
         <div class="release-grid">
-          <a href="#live-profiles"><h3>Two windows, two C64s</h3><p>Watch both machines at once. Click a window to give that C64 the keyboard and joystick.</p></a>
-          <a href="#disk-sets"><h3>Saved disk sets</h3><p>Group numbered sides in order and flip to the next disk without leaving full screen.</p></a>
-          <a href="#quick-commands"><h3>Quick Commands</h3><p>Send a line of BASIC or save a sequence of keystrokes and pauses for next time.</p></a>
-          <a href="#lighting"><h3>Lighting presets</h3><p>Pair a game with a favourite colour scheme for the keyboard and case LEDs.</p></a>
-          <a href="#tray"><h3>Windows tray controls</h3><p>Wake an Ultimate, check its drives or return to a recent game from the Windows taskbar.</p></a>
-          <a href="#user-guide"><h3>Illustrated User Guide</h3><p>Follow 15 chapters from your first connection to disk transfers, recordings and SID Studio.</p></a>
+          <a href="#library-sources"><h3>Upgrade a collection</h3><p>Preview a move from OneLoad64 v5 to v6. Keep favourites and play history, and see which older copies your saves need.</p></a>
+          <a href="#missing-games"><h3>Find missing games</h3><p>Check local folders for missing files. Review the list and remove stale entries in one batch.</p></a>
+          <a href="#game-library"><h3>Right-click a game</h3><p>Choose which C64 to play on, open saved games or change joystick and lighting settings from the cover shelf.</p></a>
+          <a href="#artwork"><h3>Choose a cover</h3><p>Browse the artwork gallery and compare covers and screenshots before picking one for your game.</p></a>
+          <a href="#two-ultimates"><h3>Tell your C64s apart</h3><p>Give each machine a name and colour. Check the tabs and folder paths before copying between two SD cards.</p></a>
+          <a href="#assembly64"><h3>Filter Assembly64</h3><p>Pick a source and see the categories it offers. Try HVSC for music or OneLoad64 for games.</p></a>
         </div>
         <a class="release-log" href="changelog.html">Read the full changelog <span aria-hidden="true">→</span></a>
       </div>
@@ -397,10 +397,11 @@
         <aside id="user-guide">
           <h3>Monkey Commander User Guide</h3>
           <p>Choose a chapter, or open <strong>Help → User guide</strong> in the app to read offline.</p>
-          <a class="button primary" href="downloads/Monkey-Commander-User-Guide.pdf">Open the guide <span>PDF · 404 pages</span></a>
+          <a class="button primary" href="downloads/Monkey-Commander-User-Guide.pdf">Open the guide <span>PDF · 450 pages</span></a>
           <a href="downloads/Monkey-Commander-User-Guide.pdf#page=8">C64 network services ↗</a>
-          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=66">Copy between two Ultimates ↗</a>
-          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=156">Native SID music ↗</a>
+          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=71">Copy between two Ultimates ↗</a>
+          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=177">Upgrade OneLoad64 v5 to v6 ↗</a>
+          <a href="downloads/Monkey-Commander-User-Guide.pdf#page=160">Native SID music ↗</a>
         </aside>
       </div>
       <div class="guide-steps" id="topics">
@@ -421,7 +422,7 @@
           <p>Open <strong>Network Services &amp; Timezone</strong>. Enable <strong>FTP File Service</strong> for files and <strong>Web Remote Control Service</strong> for controls. Add <strong>Ultimate Ident Service</strong> for automatic discovery. Save and restart the C64 if you changed Ident.</p>
           <img class="services-shot" src="assets/c64u-services.png" loading="lazy" alt="C64 Ultimate Services menu with all five services enabled for this example.">
           <p>The example shows all five services enabled. Telnet supports REU and GeoRAM backups. Loading or clearing that memory also needs Ultimate DMA.</p>
-          <p>Select a pane, press <kbd>Ctrl K</kbd> and click <strong>+ New</strong>. Set <strong>Protocol</strong> to <strong>C64 Ultimate</strong>. Name the machine and enter its Ethernet or Wi-Fi address, or choose <strong>Find Ultimate devices</strong>. Choose <strong>Test connections</strong> and look for <strong>Online</strong> for web access. Choose <strong>Save</strong>, then <strong>Connect</strong>. Open <strong>SD</strong> to check FTP.</p>
+          <p>Select a pane, press <kbd>Ctrl K</kbd> and click <strong>+ New</strong>. Set <strong>Protocol</strong> to <strong>C64 Ultimate</strong>. Name the machine and enter its Ethernet or Wi-Fi address, or choose <strong>Find Ultimate devices</strong>. For <strong>Accent colour</strong>, choose a preset, mix your own colour or leave <strong>Auto</strong> selected. Choose <strong>Test connections</strong> and look for <strong>Online</strong> for web access. Choose <strong>Save</strong>, then <strong>Connect</strong>. Open <strong>SD</strong> to check FTP.</p>
           <p>For <a href="#live-profiles">Live View</a>, use Ethernet. For the SID voice display, see <a href="#sid-studio">Native SID setup</a>.</p>
         </details>
         <details id="transfer">
@@ -434,7 +435,7 @@
             <span>Enlarge screenshot <span aria-hidden="true">↗</span></span>
           </a>
           <p>Choose <strong>Copy</strong>. Wait for the copy to finish. Compare the file name and byte count on both sides before copying more.</p>
-          <p><a href="#two-ultimates">See the finished copy</a> · <a href="downloads/Monkey-Commander-User-Guide.pdf#page=66">Step-by-step tutorial (PDF)</a></p>
+          <p><a href="#two-ultimates">See the finished copy</a> · <a href="downloads/Monkey-Commander-User-Guide.pdf#page=71">Step-by-step tutorial (PDF)</a></p>
         </details>
         <details id="live-profiles">
           <summary>Set up Live View and Windows Firewall</summary>
@@ -471,16 +472,27 @@
         <details id="library-start">
           <summary>Build your Cover shelf</summary>
           <p>In <strong>Tools → Game Library</strong>, choose <strong>Add folder…</strong> to scan your PC, including subfolders. For the Ultimate, open a folder under <code>/SD</code> in its FTP pane, then choose <strong>Scan SD folder</strong>. Without a matching open folder, the scan starts at <code>/SD</code>.</p>
-          <p>In Assembly64 select a file and choose <strong>Add to Game Library</strong>. You can browse the catalogue offline. Launching an Assembly64 entry downloads its file on demand.</p>
+          <p>In Assembly64 select a file and choose <strong>Add to Game Library</strong>. You can browse your saved library offline. Launching an Assembly64 entry downloads its file on demand.</p>
           <p>Choose a title and a connected Ultimate. <strong>Play</strong> starts a program or cartridge. For a D64, <strong>Mount in A</strong> leaves you in control of loading. <strong>Mount &amp; run</strong> resets the C64 and starts the first readable PRG on the read-only disk.</p>
+        </details>
+        <details id="library-sources">
+          <summary>Update a collection in the Game Library</summary>
+          <p>Open <strong>Game Library → Manage → Library Sources…</strong>. To upgrade OneLoad64, keep both folders available. Choose <strong>Replace collection…</strong> beside v5, select the v6 folder and click <strong>Preview changes</strong>. Check the matches and any copies needed for saves before confirming.</p>
+          <p><a href="downloads/Monkey-Commander-User-Guide.pdf#page=177">Replace OneLoad64 v5 with v6 (PDF)</a></p>
+        </details>
+        <details id="missing-games">
+          <summary>Locate a moved game or remove missing files</summary>
+          <p>For a single moved game, right-click its cover and choose <strong>Locate replacement…</strong>. If you deleted several games from your PC, choose <strong>Manage → Library Sources… → Find missing files…</strong> in the Game Library. Review the selection before removing entries. The scan skips Ultimate SD cards and network shares.</p>
+          <p><a href="downloads/Monkey-Commander-User-Guide.pdf#page=186">Review missing files (PDF)</a></p>
         </details>
         <details id="inspector">
           <summary>Compare versions in Library inspector</summary>
-          <p>Open <strong>Versions</strong> to check formats and locations. Choose <strong>Version</strong> and mark it <strong>Preferred</strong> to remember a particular copy. <strong>Library settings → Format priority</strong> sets the order for other titles. Use <strong>Manage…</strong> to split or merge titles without moving files.</p>
+          <p>Open <strong>Versions</strong> to check formats and locations. The <strong>Source</strong> column identifies the C64 that holds each SD copy. Choose <strong>Version</strong> and mark it <strong>Preferred</strong> to remember a particular copy. <strong>Library settings → Format priority</strong> sets the order for other titles. Use <strong>Manage…</strong> to split or merge titles without moving files.</p>
           <p>Open <strong>Music</strong> for linked SID or MOD tracks. In <strong>Configuration</strong>, set a game’s <strong>Profile</strong> or use <strong>Override</strong> for one version. Choose <strong>Review…</strong> and confirm the changes before playing. Launching alone uses the current device settings.</p>
         </details>
         <details id="artwork">
-          <summary>Enlarge artwork or restore the original cover</summary>
+          <summary>Choose artwork or restore the original cover</summary>
+          <p>Right-click a game and choose <strong>Game details…</strong>. Select a cover or screenshot in the gallery and check the larger preview. If you linked a custom cover, it stays on the shelf unless you select <strong>Replace local cover link on save</strong>.</p>
           <p>Select a game and press <kbd>F3</kbd> for the Artwork Viewer. In <strong>Library inspector → Overview</strong>, switch between <strong>Cover</strong> and <strong>Screenshot</strong> when both are available.</p>
           <p>Click <strong>Choose custom cover…</strong> to link a PNG, JPEG or WebP. <strong>Restore cover</strong> returns all versions to the matched artwork and leaves your local image on disk. If no match exists, the shelf shows a placeholder.</p>
         </details>

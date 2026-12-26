@@ -1,5 +1,6 @@
 //! Optional, PC-only artwork and metadata. Matching never changes a launch target.
 use super::*;
+mod editor;
 mod providers;
 use monkey_commander_infra::game_metadata::{self as provider, Artwork, Details};
 pub(super) use providers::Preferences;
@@ -29,6 +30,7 @@ pub(super) struct Correction {
 #[derive(Default)]
 struct Catalog {
     art: Vec<Artwork>,
+    art_keys: Vec<String>,
     info: Vec<Details>,
     snap_only: HashSet<String>,
     images: HashMap<String, usize>,
@@ -47,9 +49,18 @@ impl Catalog {
         info.sort_by_cached_key(|d| d.title.to_lowercase());
         let mut images = HashMap::new();
         let mut facts = HashMap::new();
+        let mut art_keys = Vec::with_capacity(art.len());
         for (i, a) in art.iter().enumerate() {
-            images.entry(key(stem_title(&a.stem))).or_insert(i);
-            images.insert(key(&a.stem), i);
+            let name = key(stem_title(&a.stem));
+            let mut search = key(&a.stem);
+            images.insert(search.clone(), i);
+            // Match the shelf's leading "The" as well as the catalogue's trailing ", The".
+            if !search.starts_with(&name) {
+                search.push(' ');
+                search.push_str(&name);
+            }
+            images.entry(name).or_insert(i);
+            art_keys.push(search);
         }
         for (i, d) in info.iter().enumerate() {
             // Never silently choose between two games with the same name.
@@ -64,6 +75,7 @@ impl Catalog {
             .map(|a| a.stem.clone())
             .collect();
         Self {
+            art_keys,
             art,
             info,
             images,
@@ -152,6 +164,8 @@ struct Editor {
     details: Details,
     modified: bool,
     use_online: bool,
+    page: usize,
+    search_ready: f64,
 }
 #[derive(Default)]
 pub(super) struct Metadata {
@@ -169,6 +183,22 @@ pub(super) struct Metadata {
     pub genre: String,
 }
 impl Metadata {
+    pub(super) fn start_edit(&mut self, title: &versions::Title, db: &Collection) {
+        self.editor = Some(Editor {
+            id: title.key.clone(),
+            name: title.name.clone(),
+            search: title.name.clone(),
+            choice: db.corrections.get(&title.key).cloned().unwrap_or_default(),
+            details: self.details(&title.key).cloned().unwrap_or_default(),
+            modified: false,
+            use_online: false,
+            page: 0,
+            search_ready: 0.,
+        });
+    }
+    pub(super) fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
     pub fn needs_init(&self) -> bool {
         self.dir.as_os_str().is_empty()
     }
@@ -251,19 +281,13 @@ impl Metadata {
     pub fn details(&self, id: &str) -> Option<&Details> {
         self.matched.get(id)?.info.as_ref()
     }
-    fn asset(&self, id: &str, shot: bool) -> Option<(PathBuf, String, bool)> {
-        let stem = self
-            .matched
-            .get(id)?
-            .art
-            .as_ref()
-            .filter(|s| !s.is_empty())?;
+    fn stem_asset(&self, stem: &str, shot: bool) -> (PathBuf, String, bool) {
         let shot = shot || self.catalog.snap_only.contains(stem);
         let kind = if shot { "snap" } else { "box" };
         let path = self
             .dir
             .join(format!("{kind}-{:x}.png", Sha256::digest(stem.as_bytes())));
-        Some((path, stem.clone(), shot))
+        (path, stem.to_owned(), shot)
     }
     pub fn poll(
         &mut self,
@@ -430,16 +454,7 @@ impl Library {
                 .on_hover_text("Match artwork, correct metadata or enter your own details")
                 .clicked()
             {
-                let current = self.metadata.details(id).cloned().unwrap_or_default();
-                self.metadata.editor = Some(Editor {
-                    id: id.clone(),
-                    name: t.name.clone(),
-                    search: t.name.clone(),
-                    choice: self.db.corrections.get(id).cloned().unwrap_or_default(),
-                    details: current,
-                    modified: false,
-                    use_online: false,
-                });
+                self.metadata.start_edit(t, &self.db);
             }
             if ui.button("Enlarge · F3").clicked() {
                 self.viewer.open(id, self.metadata.viewing(id));
@@ -542,175 +557,6 @@ impl Library {
             }
         }
     }
-    pub(super) fn edit_metadata(&mut self, ui: &mut Ui) {
-        let Some(edit) = &mut self.metadata.editor else {
-            return;
-        };
-        let mut save = false;
-        let mut close = false;
-        let cat = &self.metadata.catalog;
-        let modal = egui::Modal::new(Id::unique("game-metadata-editor")).show(ui.ctx(), |ui| {
-            ui.set_width(510.);
-            ui.heading(format!("Game details · {}", edit.name));
-            ui.horizontal(|ui| {
-                ui.label("Find a match");
-                ui.add(
-                    egui::TextEdit::singleline(&mut edit.search)
-                        .desired_width(265.)
-                        .char_limit(100),
-                );
-                if ui
-                    .button("Reset")
-                    .on_hover_text("Return to automatic matching when saved")
-                    .clicked()
-                {
-                    edit.choice = Default::default();
-                    edit.details = cat.lookup(&edit.name, None).info.unwrap_or_default();
-                    edit.modified = false;
-                    edit.use_online = false;
-                }
-            });
-            egui::ScrollArea::vertical()
-                .max_height((ui.ctx().content_rect().height() - 180.).max(210.))
-                .show(ui, |ui| {
-                    let query = key(&edit.search);
-                    ui.separator();
-                    ui.strong("Artwork");
-                    let current = edit
-                        .choice
-                        .art
-                        .as_ref()
-                        .map(|s| if s.is_empty() { "None" } else { s.as_str() })
-                        .unwrap_or("Automatic");
-                    egui::ComboBox::from_id_salt("choose-art")
-                        .width(470.)
-                        .selected_text(current)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut edit.choice.art, None, "Automatic");
-                            ui.selectable_value(
-                                &mut edit.choice.art,
-                                Some(String::new()),
-                                "No online artwork",
-                            );
-                            for item in cat
-                                .art
-                                .iter()
-                                .filter(|a| key(&a.stem).contains(&query))
-                                .take(80)
-                            {
-                                let label = if item.cover {
-                                    item.stem.clone()
-                                } else {
-                                    format!("{} · screenshot only", item.stem)
-                                };
-                                ui.selectable_value(
-                                    &mut edit.choice.art,
-                                    Some(item.stem.clone()),
-                                    label,
-                                );
-                            }
-                        });
-                    if self
-                        .index
-                        .titles
-                        .iter()
-                        .any(|t| t.key == edit.id && t.art.is_some())
-                    {
-                        ui.checkbox(
-                            &mut edit.use_online,
-                            "Replace my local cover link with the online match",
-                        );
-                    }
-                    ui.separator();
-                    ui.strong("Wikidata match");
-                    egui::ComboBox::from_id_salt("choose-info")
-                        .width(470.)
-                        .selected_text(if edit.details.title.is_empty() {
-                            "Manual entry"
-                        } else {
-                            &edit.details.title
-                        })
-                        .show_ui(ui, |ui| {
-                            if ui.button("Clear details").clicked() {
-                                edit.details = Details::default();
-                                edit.modified = true;
-                                ui.close();
-                            }
-                            for d in cat
-                                .info
-                                .iter()
-                                .filter(|d| key(&d.title).contains(&query))
-                                .take(80)
-                            {
-                                if ui
-                                    .selectable_label(
-                                        edit.details.id == d.id,
-                                        format!(
-                                            "{} · {} · {} · {}",
-                                            d.title, d.year, d.publisher, d.id
-                                        ),
-                                    )
-                                    .clicked()
-                                {
-                                    edit.details = d.clone();
-                                    edit.modified = true;
-                                }
-                            }
-                        });
-                    for (label, field) in [
-                        ("Year", &mut edit.details.year),
-                        ("Genre", &mut edit.details.genre),
-                        ("Publisher", &mut edit.details.publisher),
-                        ("Developer", &mut edit.details.developer),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([84., 23.], egui::Label::new(label));
-                            edit.modified |= ui
-                                .add(
-                                    egui::TextEdit::singleline(field)
-                                        .desired_width(378.)
-                                        .char_limit(130),
-                                )
-                                .changed();
-                        });
-                    }
-                    ui.label("Description");
-                    edit.modified |= ui
-                        .add(
-                            egui::TextEdit::multiline(&mut edit.details.description)
-                                .desired_width(470.)
-                                .desired_rows(3)
-                                .char_limit(3000),
-                        )
-                        .changed();
-                });
-            ui.separator();
-            ui.horizontal(|ui| {
-                save = ui.button("Save details").clicked();
-                close = ui.button("Cancel").clicked();
-            });
-        });
-        if save {
-            let mut e = self.metadata.editor.take().unwrap();
-            if e.modified {
-                e.choice.info = Some(e.details);
-            }
-            if e.use_online
-                && let Some(title) = self.index.titles.iter().find(|t| t.key == e.id)
-            {
-                self.db.set_local_cover(title, None);
-            }
-            if e.choice.art.is_none() && e.choice.info.is_none() {
-                self.db.corrections.remove(&e.id);
-            } else {
-                self.db.corrections.insert(e.id, e.choice);
-            }
-            self.metadata.shot = None;
-            self.save();
-        } else if close || modal.should_close() {
-            self.metadata.editor = None;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -719,6 +565,7 @@ mod tests {
     #[test]
     fn toolbar_fits_one_row_with_genres_and_optional_device() {
         let device = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: url::Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),
@@ -783,7 +630,7 @@ mod tests {
         );
         lib.db.set_local_cover(title, Some("personal.jpg".into()));
         lib.rebuild();
-        let original = lib.metadata.asset(&id, false).unwrap();
+        let original = lib.metadata.pick_asset(&lib.db, &id, false, |_| true).unwrap();
         assert_eq!(
             lib.index.title(0).art.as_deref(),
             Some(Path::new("personal.jpg"))
@@ -897,6 +744,8 @@ mod tests {
             },
             modified: true,
             use_online: false,
+            page: 0,
+            search_ready: 0.,
         });
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx, &Default::default());

@@ -35,6 +35,7 @@ mod tests {
     fn test_panel(current: Option<QuickCommand>) -> Panel {
         Panel::new(
             UltimateTarget {
+                accent: None,
                 name: "Desk".into(),
                 site: Site::parse_url("ftp://anonymous@127.0.0.1").unwrap(),
                 http_port: 80,

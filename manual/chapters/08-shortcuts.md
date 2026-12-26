@@ -49,7 +49,7 @@ If a command is disabled, check the active pane, folder type and selection. For 
 | Tab | Switch panes |
 | Ctrl+T | Duplicate current tab |
 | Ctrl+W | Close current tab |
-| Ctrl+L | Enter a path |
+| Ctrl+L | Enter a path or select the current C64 FTP URL |
 | Ctrl+D | Add to favorites |
 | Ctrl+R | Refresh listings |
 | Ctrl+K | Manage connections |
@@ -170,7 +170,23 @@ To use **F9** for quick load during play, release keyboard capture with **Esc** 
 
 ## Library and catalog
 
-In **Game Library**, **F3** enlarges available artwork. Use **←** and **→** to browse and **Esc** to close the viewer.
+### Game Library
+
+Use these keys with the cover shelf or inspector selected. Click a game to leave a text field. Check the selected C64, version and disk before pressing **Enter**.
+
+| Key | Action |
+|---|---|
+| Ctrl+F | Focus the search box and select the current search text. |
+| ← and → | Move one title at a time in the filtered list. |
+| ↑ and ↓ | Move one row on the shelf or one title in the inspector. |
+| Shift+F10 | Open the same menu as right-click or **•••**. |
+| Enter | Use the first launch command for the current file. A D64 mounts and runs. Other disk formats mount in A. |
+| Ctrl+D | Add the title to Favourites or remove its star. |
+| F2 | Rename the title across versions. Press Enter to apply the name. |
+| F3 | Enlarge available artwork. Use ← and → to browse and Esc to close. |
+| Delete | Review **Remove from library**. You can cancel before changing the catalogue. |
+
+### Continue playing and Saved Games
 
 In **Continue playing** and **Saved Games**, leave the search field before using these controls. Check the connected C64 and the selected game before loading.
 
@@ -181,6 +197,8 @@ In **Continue playing** and **Saved Games**, leave the search field before using
 | Enter or A | Continue or request a load when available |
 | Controller Y | Browse saves from Continue playing |
 | ← and → | Browse enlarged save screenshots |
+
+### Assembly64
 
 In **Assembly64**, open a release. **F7** toggles the release as a favorite. With a file selected, **F3** toggles its preview and **F5** downloads it. **Enter** can run, play or mount the file on the selected Ultimate. Check the target before pressing it.
 

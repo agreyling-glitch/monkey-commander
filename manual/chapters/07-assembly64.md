@@ -2,7 +2,7 @@
 
 Open **Tools → Assembly64…** or **Game Library → + → Assembly64…**. You need internet access to browse this catalogue. You can search, preview and download before connecting a C64.
 
-![Assembly64 search results with the source menu open, page controls and download folder button](../images/assembly64.png "985 14 47 957 788 | 531 120 Enter a title or an AQL query. | 300 260 Narrow the search to a source. | 765 228 Page through matching releases. | 225 770 Choose a folder for PC downloads.")
+![Assembly64 in Dark Sunset with the source list open and six Commodore apps in the results](../images/assembly64-sources.jpg "1402 26 49 1350 492 | 356 122 Enter a title or an AQL query, or leave the box blank. | 553 262 Choose a source such as Commodore. | 598 122 Pick a category available from that source. | 1129 157 Click Search to apply the filters.")
 
 A **release** is one edition from a collection. It can include a program, several disk sides, instructions and pictures. Open the release to choose an individual file.
 
@@ -10,19 +10,23 @@ A **release** is one edition from a collection. It can include a program, severa
 
 Type part of a title and press **Enter** in the search box. For recent additions, leave the search blank or click **Latest**. **Latest** clears your filters and searches by most recently updated. The collection tiles open recent releases from a single source.
 
-Choose a type, source, minimum rating, time period and sort order, then click **Search**. For example, choose **Music** and **HVSC** to find a soundtrack. Try **Games** and **OneLoad64** for cartridge editions. Use **Reset search** to clear the fields before a different search.
+Choose a source first. The **All types** menu lists just the categories available from that source. For example, choose **Commodore**, then **Apps** and click **Search**. Try **HVSC** and **Music** for soundtracks or **OneLoad64** and **Games** for cartridges.
+
+Switching sources keeps the selected type if available. Otherwise the menu returns to **All types**. Choose **Any source** to see every category, or **Reset search** to clear all filters.
 
 ### Search filters
 
 | Field | Available choices |
 | --- | --- |
-| All types | Games, Demos, Music, Graphics, Tools, Intros, EasyFlash or C128 |
-| Any source | CSDb, HVSC, OneLoad64, GameBase64, C64.com, SEUCK or Mayhem |
+| Any source | Collections currently listed by Assembly64 |
+| All types | Categories for the selected source, such as Games, Demos or Music |
 | Any rating | 7+, 8+, 9+ or exactly 10 |
 | Any time | Past week or Past month |
 | Default order | Latest first, Top rated or Newest year |
 
-The filters work together. A source can have few releases of a particular type, and an unrated title may vanish behind a minimum rating. For a broader search, return to **Any rating** and **Any time** before removing the source filter.
+Assembly64 refreshes these lists each time you open the browser. If that fails, click **Retry**. The last successful list stays available during this session. You can still type a title or AQL query while the filters load.
+
+An unrated title may vanish behind a minimum rating. For a broader search, return to **Any rating** and **Any time** before removing the source filter.
 
 **Latest first** sorts by catalogue update. **Newest year** sorts by release year. An older game can head the first list if its record was recently updated.
 

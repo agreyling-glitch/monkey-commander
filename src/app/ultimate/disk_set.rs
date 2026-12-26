@@ -816,6 +816,7 @@ mod tests {
         let active = client();
         let other = client();
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),

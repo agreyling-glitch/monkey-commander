@@ -233,7 +233,7 @@ pub fn BLUE() -> Color32 {
     preset().accent(is_dark())
 }
 
-fn relative_luminance(color: Color32) -> f32 {
+pub(crate) fn relative_luminance(color: Color32) -> f32 {
     let rgb = egui::Rgba::from(color);
     0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
 }

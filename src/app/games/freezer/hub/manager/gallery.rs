@@ -72,6 +72,10 @@ impl Browser {
         }
     }
 
+    pub(in crate::app::games) fn can_resume(&self, i: usize, frozen: bool) -> bool {
+        self.latest(i, frozen).is_some()
+    }
+
     pub(in crate::app::games) fn continue_button(
         &self,
         ui: &mut Ui,
@@ -81,18 +85,24 @@ impl Browser {
         cmd: &mut Option<Command>,
         frozen: bool,
     ) {
-        if let Some(row) = self.latest(i, frozen)
-            && ui
-                .add_enabled(
-                    target.is_some(),
-                    egui::Button::new("Continue").min_size(vec2(100., 38.)),
-                )
-                .on_hover_text(format!(
-                    "Review latest playable save · {}",
-                    self.caption(row)
-                ))
-                .on_disabled_hover_text("Connect an Ultimate and finish any current transfer.")
-                .clicked()
+        let Some(row) = self.latest(i, frozen) else { return };
+        let hint = "Connect an Ultimate and finish any current transfer.";
+        let button = if egui::containers::menu::is_in_menu(ui) {
+            let response = menubar::context_item_sized(
+                ui, Glyph::FastForward, "Continue", "", target.is_some(), false, ui.spacing().interact_size.y,
+            );
+            if target.is_none() {
+                response.on_hover_text(hint);
+                return;
+            }
+            response
+        } else {
+            ui.add_enabled(
+                target.is_some(),
+                egui::Button::new("Continue").min_size(vec2(100., 38.)),
+            ).on_disabled_hover_text(hint)
+        };
+        if button.on_hover_text(format!("Review latest playable save · {}", self.caption(row))).clicked()
             && let Some(t) = target
         {
             self.load(row, t, states, cmd);

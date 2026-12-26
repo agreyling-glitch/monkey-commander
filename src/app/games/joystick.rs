@@ -265,6 +265,7 @@ mod tests {
     #[test]
     fn joystick_follows_title_across_versions_and_only_learns_from_active_device() {
         let target = |host: &str| UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse(Protocol::Ftp, &format!("anonymous@{host}")).unwrap(),

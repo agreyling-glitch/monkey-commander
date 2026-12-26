@@ -61,10 +61,12 @@ impl Library {
     pub(super) fn controls(
         &mut self,
         ui: &mut Ui,
-        target: Option<&UltimateTarget>,
+        targets: &[UltimateTarget],
+        folder: &Path,
         dirty: &mut bool,
         cmd: &mut Option<Command>,
     ) {
+        let target = targets.get(self.target);
         let width = ui.available_width();
         let music = self.db.games[self.selected].music();
         let stacked = width < STACK && ui.ctx().content_rect().height() >= 680.;
@@ -111,16 +113,19 @@ impl Library {
                 "Current settings",
                 Some(field),
             );
-            if base != title.base {
-                for &j in &title.members {
-                    self.db.games[j].base = base.clone();
-                }
-                *dirty = true;
-            }
+            *dirty |= title.set_base(&mut self.db, base);
             toolbar_menu(ui, "Game settings", Glyph::Gear, |ui| {
                 ui.set_width(232.);
-                ui.strong("Game settings");
-                ui.small("Review and apply a linked hardware profile before playing.");
+                if self.db.games[self.selected].music() {
+                    ui.strong("Game settings");
+                } else {
+                    if menubar::context_item(ui, Glyph::Gear, "Game settings…", "", true, false).clicked() {
+                        self.game_dialog = Some(actions::GameDialog::Settings);
+                        ui.close();
+                    }
+                    ui.separator();
+                }
+                ui.small("Apply profiles before playing.");
                 let game = &mut self.db.games[self.selected];
                 ui.label("Version override");
                 let before = game.profile.clone();
@@ -154,53 +159,7 @@ impl Library {
                 }
             });
             let more = ui.menu_button(RichText::new("•••").strong(), |ui| {
-                ui.set_min_width(195.);
-                self.metadata_line(ui);
-                self.cover_button(ui, dirty);
-                if self.freezer.has_saves(self.selected)
-                    && ui
-                        .button("Use saved screenshot…")
-                        .on_hover_text("Enlarge a screenshot and choose Use as cover.")
-                        .clicked()
-                {
-                    self.freezer.version(self.selected);
-                    ui.close();
-                }
-                ui.separator();
-                let game = &self.db.games[self.selected];
-                let folder = game
-                    .files
-                    .first()
-                    .filter(|p| game.release.is_none() && !is_remote(p))
-                    .and_then(|p| p.parent());
-                if ui
-                    .add_enabled(
-                        folder.is_some(),
-                        egui::Button::new("Open containing folder"),
-                    )
-                    .on_disabled_hover_text("Available for local files.")
-                    .clicked()
-                    && let Some(path) = folder
-                {
-                    if let Err(e) = fsops::open_external(path) {
-                        self.status = e.to_string();
-                    }
-                    ui.close();
-                }
-                ui.separator();
-                if ui
-                    .add_enabled(self.job.is_none(), egui::Button::new("Remove from library"))
-                    .on_hover_text("Remove this location or disk set. Files and saves are kept.")
-                    .clicked()
-                {
-                    self.db.games.remove(self.selected);
-                    self.disk = 0;
-                    self.rebuild();
-                    self.detect_copies();
-                    self.reselect = true;
-                    *dirty = true;
-                    ui.close();
-                }
+                self.game_actions(ui, targets, folder, dirty, cmd);
             });
             more.response.on_hover_text("More actions");
         });

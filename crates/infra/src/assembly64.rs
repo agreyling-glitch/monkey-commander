@@ -6,6 +6,19 @@ use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 pub const PAGE: usize = 50;
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 
+/// AQL uses the repository type and grouping name. The API's "name" field
+/// identifies a particular collection, e.g. "hvscdemos" groups under Music.
+#[derive(Debug, Deserialize)]
+pub struct Category {
+    pub id: u16,
+    #[serde(rename = "type")]
+    pub repo: String,
+    #[serde(rename = "groupingName")]
+    pub group: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Release {
     pub id: String,
@@ -140,6 +153,37 @@ fn json<T: serde::de::DeserializeOwned>(route: &str) -> Result<T, String> {
         .map_err(|e| format!("Assembly64 response: {e}"))
 }
 
+fn parse_categories(bytes: &[u8]) -> Result<Vec<Category>, String> {
+    let mut rows: Vec<Category> =
+        serde_json::from_slice(bytes).map_err(|e| format!("Assembly64 categories: {e}"))?;
+    // These values are interpolated into AQL, so accept only single tokens.
+    fn token(s: &str) -> bool {
+        (1..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    }
+    rows.retain_mut(|row| {
+        row.repo = row.repo.trim().to_ascii_lowercase();
+        row.group = row.group.trim().to_owned();
+        row.description = row
+            .description
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect();
+        token(&row.repo) && token(&row.group)
+    });
+    if rows.is_empty() {
+        return Err("Assembly64 returned no usable categories".into());
+    }
+    Ok(rows)
+}
+
+pub fn categories() -> Result<Vec<Category>, String> {
+    parse_categories(&get("categories", 1024 * 1024)?)
+}
+
 pub fn search(query: &str, offset: usize) -> Result<Vec<Release>, String> {
     let mut encoded = String::new();
     for b in query.bytes() {
@@ -174,6 +218,28 @@ pub fn download(release: &Release, file: &File) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalogue_tokens_are_safe_and_use_grouping_name() {
+        let rows = parse_categories(br#"[
+            {"id":20,"type":" HVSC ","name":"hvscdemos","groupingName":"Music","description":"HVSC demos"},
+            {"id":41,"type":"extra-2","groupingName":"New_type"},
+            {"id":42,"type":"csdb order:asc","groupingName":"Games"},
+            {"id":43,"type":"normal","groupingName":"invalid:query"}
+        ]"#).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].repo, "hvsc");
+        assert_eq!(rows[0].group, "Music");
+        assert_eq!(rows[0].description, "HVSC demos");
+        assert_eq!(rows[1].repo, "extra-2");
+        for bad in [
+            r#"[]"#,
+            r#"{}"#,
+            r#"[{"id":2,"type":"","groupingName":"Games"}]"#,
+        ] {
+            assert!(parse_categories(bad.as_bytes()).is_err());
+        }
+    }
 
     #[test]
     fn builds_search_and_accepts_aql() {

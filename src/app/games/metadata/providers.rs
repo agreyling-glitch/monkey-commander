@@ -3,7 +3,7 @@ use super::*;
 use provider::sources::{self, Record};
 use versions::Title;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(in crate::app::games) struct Preferences {
     gb: HashMap<String, Record>,
@@ -12,6 +12,11 @@ pub(in crate::app::games) struct Preferences {
     lib_first: bool,
     wiki_first: bool,
     scene_first: bool,
+}
+impl Preferences {
+    pub(in crate::app::games) fn has_choice(&self, id: &str) -> bool {
+        self.gb.contains_key(id) || self.scene.contains_key(id) || self.ignore.contains(id)
+    }
 }
 enum ResultSet {
     Imported(Vec<Record>),
@@ -218,7 +223,7 @@ impl Sources {
         self.message.clear();
     }
 }
-type Asset = (PathBuf, String, bool);
+pub(super) type Asset = (PathBuf, String, bool);
 impl Metadata {
     pub(in crate::app::games) fn pick_asset(
         &self,
@@ -227,14 +232,28 @@ impl Metadata {
         shot: bool,
         ok: impl Fn(&Path) -> bool,
     ) -> Option<Asset> {
-        let explicit = db.corrections.get(id).and_then(|c| c.art.as_ref());
-        if explicit.is_some_and(String::is_empty) {
+        let explicit = db.corrections.get(id).and_then(|c| c.art.as_deref());
+        let stem = self.matched.get(id).and_then(|c| c.art.as_deref());
+        self.choose_asset(db, id, shot, (stem, explicit), ok)
+    }
+
+    // Let Game details preview a draft using the same provider order as the shelf.
+    pub(super) fn choose_asset(
+        &self,
+        db: &Collection,
+        id: &str,
+        shot: bool,
+        (matched, explicit): (Option<&str>, Option<&str>),
+        ok: impl Fn(&Path) -> bool,
+    ) -> Option<Asset> {
+        if explicit == Some("") {
             return None;
         }
         let gb = self.sources.games.get(id);
         let scene = self.sources.scene.get(id);
         let local = |p: &PathBuf| (p.clone(), String::new(), shot);
-        let lib = self.asset(id, shot);
+        let stem = explicit.or(matched);
+        let lib = stem.map(|s| self.stem_asset(s, shot));
         let mut choices = Vec::with_capacity(6);
         if explicit.is_some() {
             choices.push(lib.clone())
@@ -264,7 +283,7 @@ impl Metadata {
         }
         choices.push(gb.and_then(|r| r.snap.as_ref()).map(local));
         choices.push(gb.and_then(remote));
-        choices.push(self.asset(id, true));
+        choices.push(stem.map(|s| self.stem_asset(s, true)));
         if !db.sources.scene_first {
             choices.push(scene.and_then(remote))
         }

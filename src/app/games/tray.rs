@@ -38,7 +38,7 @@ pub(in crate::app) fn recent_games() -> Result<Vec<(String, String)>, String> {
 }
 
 impl Library {
-    pub(in crate::app) fn tray_open(&mut self, device: usize, key: Option<String>) {
+    pub(in crate::app) fn tray_open(&mut self, device: &UltimateTarget, key: Option<String>) {
         self.open_for_device(device);
         if let Some(key) = key {
             self.filter = 2;

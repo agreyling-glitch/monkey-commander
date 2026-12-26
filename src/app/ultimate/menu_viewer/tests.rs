@@ -63,6 +63,7 @@ fn menu_viewer_routes_clicks_keys_and_local_search() {
     let ctx = egui::Context::default();
     theme::apply(&ctx, &Default::default());
     let target = UltimateTarget {
+        accent: None,
         site: Site::parse_url("ftp://anonymous@localhost").unwrap(),
         live: Default::default(),
         wake: None,

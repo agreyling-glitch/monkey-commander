@@ -6,10 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-26
+
+### Added
+
+- Right-click a Game Library cover or inspector row, use the shelf’s **•••** menu or press Shift+F10 for game actions. **Play on…** selects a connected Ultimate for one launch or sets a default. The library remembers the selected machine across reconnections and checks SD ownership.
+- Game Library now confirms single-copy and whole-title removals, reconnects moved files and disk sets with **Locate replacement…**, and offers Undo after either change. Customizable cover badges, a cover size slider and keyboard shortcuts are documented in the illustrated User Guide.
+- Game Library → Manage → Library Sources → Find missing files… checks local folders and lets you review and remove missing entries in bulk. The scan protects possible saves by default, separates incomplete disk sets and unavailable folders, and rechecks selections before backing up the catalogue. The User Guide includes an illustrated cleanup tutorial.
+- Game Library → Manage → Library Sources lists collections and previews folder imports, replacements and removals. Replacements compare editions across folder layouts, carry forward history and settings, and retain original locations for saved games. Automatic catalogue backups support rollback. The User Guide includes an illustrated OneLoad64 v5 to v6 walkthrough.
+
 ### Changed
 
+- C64 Ultimate tabs, breadcrumbs and the active window title now use the connection name. Each profile has an automatic, preset or custom accent colour, a chip icon and a green connection indicator. Hover for FTP details or press Ctrl+L to copy or edit the URL. The illustrated User Guide shows two colour-coded C64s and a transfer between them.
+- **Game settings…** now shows the cover, selected file and source alongside illustrated joystick choices, lighting presets and hardware profiles. The window distinguishes settings shared by all versions from a single copy’s override and identifies the Ultimate for configuration review. Open it from the game menu or the gear beside **Profile**.
+- The Game Library’s right-click and **•••** menus show the selected cover, file format, disk, source and launch destination. Grouped commands, icons, shortcut keycaps and a compact layout make the same actions easier to find on the shelf and in the inspector.
+- The Game Library’s **Source** columns in the inspector and Manage versions, version picker and game menu now identify the C64 Ultimate that holds each SD copy. Saved Ethernet and Wi-Fi addresses work offline. Unrecognised or ambiguous connections show the host.
+- **Game details…** now shows a large preview and a gallery of selectable covers and screenshots beside editable game information. Search, compare regional editions and save a choice without replacing a linked local cover unless you choose to.
+- Game Library’s **Manage versions…** now opens a dedicated window with cover art, colour-coded formats, source folders, play counts and copyable paths. Pick a preferred location from the table and review splits and merges before applying them.
+- Assembly64 loads source and category choices from the catalogue when opened. Choosing a source narrows the available types. A failed refresh keeps the most recent list for the session and offers Retry.
 - Adopted the shared MonkeyTactics footer on all three website pages. Monkey Commander’s guide, changelog, notices, attribution and checksums stay together above it.
-
 - Recaptured the two-C64 feature preview and the Quick start copy dialog in the Dark Sunset theme. The dual-pane preview now shows example Library and Backups folders.
 
 ## [0.15.0] — 2026-12-25

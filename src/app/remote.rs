@@ -9,6 +9,7 @@ use monkey_commander_infra::net::{self, ConnectError, Login};
 use monkey_commander_infra::ssh_term;
 use std::sync::mpsc::{self, Receiver};
 
+mod accent;
 mod routes;
 use routes::{check_interfaces, connect_profile};
 
@@ -22,6 +23,16 @@ pub(super) fn wake_label(profile: &Connection) -> &'static str {
     } else {
         tr!("Разбудить и подключить", "Wake & Connect")
     }
+}
+
+/// FTP paths carry no HTTP port. Prefer ordinary FTP, or a single unambiguous
+/// Ultimate profile. Display and reconnect must resolve the same offline entry.
+pub(super) fn file_profile<'a>(saved: &'a [Connection], site: &Site) -> Option<(usize, &'a Connection)> {
+    let mut matches = saved.iter().enumerate().filter(|(_, c)| routes::matches_site(c, site));
+    matches.clone().find(|(_, c)| c.ultimate_http_port.is_none()).or_else(|| {
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    })
 }
 
 /// Resolve the actual session, including a Wi-Fi fallback, without probing the network.
@@ -55,7 +66,7 @@ pub(super) fn connection_shortcuts(
     let mut action = None;
     for (index, profile) in saved.iter().enumerate() {
         let ultimate = profile.ultimate_http_port.is_some();
-        let title = profile.title();
+        let title = identity::profile_name(profile);
         let initial = title.trim().chars().next().unwrap_or('?').to_uppercase().to_string();
         let protocol = if ultimate { "C64 Ultimate" } else {
             Site::parse_url(&profile.url).map_or("", |site| site.protocol.label())
@@ -64,7 +75,11 @@ pub(super) fn connection_shortcuts(
         let selected = session.as_ref().is_some_and(|site| {
             if site.protocol == Protocol::Smb { on_server(current, site) } else { active.as_ref() == Some(site) }
         });
-        let glyph = if ultimate { Glyph::Microchip } else { Glyph::Cloud };
+        let look = if ultimate {
+            Look { tint: Some(identity::profile_accent(profile)), ..Look::glyph(Glyph::Microchip) }
+        } else {
+            Look::glyph(Glyph::Cloud)
+        };
         let login = pending.filter(|login| login.profile == *profile);
         let verb = match login {
             Some(login) if login.form.waking.is_some() => tr!("Пробуждение…", "Waking…"),
@@ -74,8 +89,8 @@ pub(super) fn connection_shortcuts(
         };
         let subtitle = format!("{protocol} · {verb}");
         let tip = format!("{verb} · {title}");
-        let response = side_btn(ui, Look::glyph(glyph), selected,
-            if labels { title } else { &tip }, labels, width,
+        let response = side_btn(ui, look, selected,
+            if labels { &title } else { &tip }, labels, width,
             Some(if labels { &subtitle } else { &initial }));
         let mut tooltip = format!("{tip}\n{}", profile.url);
         if login.is_some() {
@@ -85,7 +100,7 @@ pub(super) fn connection_shortcuts(
                 response.rect.center() - vec2(6., 2.)
             };
             ui.painter().circle_filled(center, 15., BG());
-            egui::Spinner::new().color(BLUE()).paint_at(ui, Rect::from_center_size(center, vec2(26., 26.)));
+            egui::Spinner::new().color(look.tint.unwrap_or_else(BLUE)).paint_at(ui, Rect::from_center_size(center, vec2(26., 26.)));
             response.on_hover_text(tooltip);
             continue;
         }
@@ -100,7 +115,9 @@ pub(super) fn connection_shortcuts(
                 response.rect.left_top() + vec2(9., 9.)
             };
             ui.painter().circle(center, 4.5, GREEN, Stroke::new(1.5, BG()));
-            tooltip.push_str(&format!("\n{} · {}", tr!("Подключено", "Connected"), site.host));
+            if !ultimate {
+                tooltip.push_str(&format!("\n{} · {}", tr!("Подключено", "Connected"), site.host));
+            }
             response.context_menu(|ui| {
                 menu_style(ui, if ultimate { 248. } else { 184. });
                 menu_scroll(ui, |ui| {
@@ -143,7 +160,18 @@ pub(super) fn connection_shortcuts(
                 }
             });
         }
-        if response.on_hover_text(tooltip).clicked() {
+        let response = if ultimate && let Some(site) = session.clone().or_else(|| Site::parse_url(&profile.url)) {
+            let device = identity::Machine {
+                name: title,
+                site,
+                connected: session.is_some(),
+                accent: identity::profile_accent(profile),
+            };
+            device.hover(response, None)
+        } else {
+            response.on_hover_text(tooltip)
+        };
+        if response.clicked() {
             action = Some(Action::ConnectSaved { index, wake: false });
         }
     }
@@ -194,6 +222,7 @@ pub(super) struct UltimateTarget {
     pub live: LiveRoute,
     pub wake: Option<WakeTarget>,
     pub name: String,
+    pub accent: Option<[u8; 3]>,
     pub http_port: u16,
     pub client: Arc<UltimateClient>,
 }
@@ -226,6 +255,7 @@ pub(super) struct ConnectDialog {
     /// The saved connection being edited; `None` — a new one.
     selected: Option<usize>,
     name: String,
+    accent: Option<[u8; 3]>,
     protocol: Protocol,
     ultimate: bool,
     http_port: String,
@@ -289,6 +319,7 @@ impl ConnectDialog {
         ConnectDialog {
             selected: None,
             name: String::new(),
+            accent: None,
             protocol: Protocol::Sftp,
             ultimate: false,
             discovery: None,
@@ -346,7 +377,11 @@ impl ConnectDialog {
         let proto = if ultimate { "Ultimate" } else { site.as_ref().map_or("?", |s| s.protocol.label()) };
         let host = site.as_ref().map_or(c.url.as_str(), |s| s.host.as_str());
         let icon = Rect::from_center_size(pos2(rect.left() + 18., rect.center().y), vec2(19., 19.));
-        icons::glyph(p, icon, if ultimate { Glyph::Desktop } else { Glyph::Cloud }, if on { TEXT() } else { BLUE() });
+        if ultimate {
+            icons::glyph(p, icon, Glyph::Microchip, identity::ink(identity::profile_accent(c)));
+        } else {
+            icons::glyph(p, icon, Glyph::Cloud, if on { TEXT() } else { BLUE() });
+        }
         if connected {
             p.circle_filled(icon.right_bottom(), 5., BG());
             p.circle_filled(icon.right_bottom(), 3.6, GREEN);
@@ -355,7 +390,7 @@ impl ConnectDialog {
         let left = rect.left() + 36.;
         let width = rect.right() - left - 6. - if hovered { buttons_w } else { 0. };
         for (text, font, color, dy) in [
-            (c.title().to_string(), semibold(13.5), if busy { MUTED() } else { TEXT() }, -10.),
+            (identity::profile_name(c), semibold(13.5), if busy { MUTED() } else { TEXT() }, -10.),
             (format!("{proto} · {host}"), regular(12.), TEXT_SOFT(), 10.),
         ] {
             let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
@@ -410,14 +445,7 @@ impl ConnectDialog {
                 d.host = address;
             }
         } else if let Some(site) = site_for(path) {
-            let mut matches = saved.iter().enumerate().filter(|(_, c)| routes::matches_site(c, &site));
-            // An FTP tab URL carries no HTTP port. Prefer its ordinary file login, or
-            // use an Ultimate profile only when the URL resolves to exactly one device.
-            let profile = matches.clone().find(|(_, c)| c.ultimate_http_port.is_none()).or_else(|| {
-                let first = matches.next()?;
-                matches.next().is_none().then_some(first)
-            });
-            if let Some((i, c)) = profile {
+            if let Some((i, c)) = file_profile(saved, &site) {
                 d.load(i, c);
                 d.auto_start = !d.secret.is_empty() || (d.use_key && !c.save_password);
             } else {
@@ -473,6 +501,7 @@ impl ConnectDialog {
         if let Some(port) = c.ultimate_http_port.filter(|_| self.protocol == Protocol::Ftp) {
             self.ultimate = true;
             self.http_port = port.to_string();
+            self.accent = c.ultimate_accent;
             self.wifi = c.ultimate_wifi.clone();
             self.wake_mac.clone_from(&c.wake_mac);
             if self.wifi == self.host { self.host.clear(); }
@@ -562,6 +591,7 @@ impl ConnectDialog {
             key_file: if use_key { self.key_file.trim().to_string() } else { String::new() },
             save_password: self.remember,
             ultimate_http_port,
+            ultimate_accent: if self.ultimate { self.accent } else { None },
         })
     }
 
@@ -950,7 +980,7 @@ impl ConnectDialog {
             let mut outcome = Outcome::Open;
             dialog(ctx, "confirm-delete-connection", 430.0, |ui| {
                 dialog_header(ui, Glyph::Trash, RED, tr!("Удалить подключение?", "Delete saved connection?"), None);
-                ui.strong(profile.title());
+                ui.strong(identity::profile_name(profile));
                 if !profile.name.is_empty() { ui.label(&profile.url); }
                 if !profile.ultimate_wifi.is_empty() { ui.label(format!("Wi-Fi · {}", profile.ultimate_wifi)); }
                 ui.add_space(12.0);
@@ -984,8 +1014,11 @@ impl ConnectDialog {
             }
         }
         let busy = self.busy.is_some() || self.testing.is_some() || self.waking.is_some();
-        let mut submit = enter && !busy;
-        let mut cancel = esc;
+        // Keyboard input inside the colour picker must not connect to a device
+        // or close the underlying form.
+        let popup = self.ultimate && egui::Popup::is_any_open(ctx);
+        let mut submit = enter && !busy && !popup;
+        let mut cancel = esc && !(popup && ctx.input(|i| i.key_pressed(Key::Escape)));
         let mut trust = false;
         let mut outcome = Outcome::Open;
 
@@ -1077,7 +1110,15 @@ impl ConnectDialog {
             });
 
             ui.scope_builder(egui::UiBuilder::new().max_rect(editor.shrink(12.)), |ui| {
-                ui.label(RichText::new(tr!("Параметры подключения", "Connection details")).font(semibold(15.)).color(TEXT()));
+                let heading = RichText::new(tr!("Параметры подключения", "Connection details")).font(semibold(15.)).color(TEXT());
+                if self.ultimate {
+                    let host = if self.host.trim().is_empty() { &self.wifi } else { &self.host };
+                    if accent::header(ui, heading, &mut self.accent, identity::automatic(host.trim()), !busy) {
+                        submit = false;
+                    }
+                } else {
+                    ui.label(heading);
+                }
                 ui.add_space(4.);
                 ui.add_enabled_ui(!busy, |ui| {
                     egui::ScrollArea::vertical().id_salt("connection-form")
@@ -1579,6 +1620,13 @@ impl MonkeyCommanderApp {
                 list.len() - 1
             }
         };
+        for target in &mut self.ultimate_sessions {
+            if matches_ultimate(&list[index], target) {
+                let name = list[index].name.trim();
+                target.name = if name.is_empty() { target.site.host.clone() } else { name.to_owned() };
+                target.accent = list[index].ultimate_accent;
+            }
+        }
         self.save_settings();
         Ok(index)
     }
@@ -1615,7 +1663,7 @@ impl MonkeyCommanderApp {
                     }
                     self.settings.connections.remove(i);
                     self.save_settings();
-                    self.toast(trf!("Подключение «{}» удалено", "Connection “{}” deleted", c.title()), false);
+                    self.toast(trf!("Подключение «{}» удалено", "Connection “{}” deleted", identity::profile_name(&c)), false);
                 }
                 d.removed(i);
                 true
@@ -1636,6 +1684,7 @@ impl MonkeyCommanderApp {
                 lease, closing: None,
             });
         }
+        let mut display_name = None;
         if let Ok(profile) = d.profile() {
             if let Some(http_port) = profile.ultimate_http_port {
                 let client = UltimateClient::new(&site.host, http_port, d.secret())
@@ -1649,6 +1698,7 @@ impl MonkeyCommanderApp {
                     }
                 };
                 let wake = WakeTarget::from_profile(&profile);
+                display_name = Some(identity::profile_name(&profile));
                 let name = if profile.name.is_empty() { site.host.clone() } else { profile.name };
                 if let Some(root)=crate::config::config_root(){
                     let ctx=ctx.clone();
@@ -1656,7 +1706,7 @@ impl MonkeyCommanderApp {
                 }
                 self.ultimate_watches.insert(site.clone(), SessionWatch::start(site.clone(), http_port, waker(ctx), std::time::Duration::from_secs(4)));
                 self.ultimate_sessions.push(UltimateTarget {
-                    site: site.clone(), name, http_port, client, live: d.live.clone(), wake,
+                    site: site.clone(), name, accent: profile.ultimate_accent, http_port, client, live: d.live.clone(), wake,
                 });
                 self.restore_disk_sets(ctx);
             }
@@ -1685,7 +1735,8 @@ impl MonkeyCommanderApp {
             };
             self.report(r);
         }
-        self.toast(trf!("Подключено: {}", "Connected: {}", site.url()), false);
+        let display_name = display_name.unwrap_or_else(|| site.url());
+        self.toast(trf!("Подключено: {display_name}", "Connected: {display_name}"), false);
         if let AfterConnect::UltimateControls(file) = std::mem::take(&mut d.after_connect) {
             if d.ultimate {
                 self.open_ultimate(file);
@@ -1824,7 +1875,8 @@ pub(super) fn site_for(path: &Path) -> Option<Site> {
 
 /// Address-bar segments of a remote folder: `sftp://user@host`, then each folder.
 pub(super) fn crumbs(path: &std::path::Path) -> Option<Vec<(String, PathBuf)>> {
-    let disk = remote::d64_parts(path);
+    use monkey_commander_domain::paths;
+    let disk = remote::d64_parts(path).or_else(|| paths::tapecart_parts(path));
     let backing = disk.as_ref().map_or(path, |(image, _)| image.as_path());
     let (site, p) = remote::split(backing)?;
     let mut out = vec![(site.url(), site.path("/"))];
@@ -1834,7 +1886,7 @@ pub(super) fn crumbs(path: &std::path::Path) -> Option<Vec<(String, PathBuf)>> {
         out.push((seg.to_string(), site.path(&cur)));
     }
     if let Some((image, member)) = disk {
-        let view = remote::d64_view(&image)?;
+        let view = if paths::is_tapecart(&image) { paths::tapecart_view(&image) } else { remote::d64_view(&image)? };
         out.last_mut()?.1 = view.clone();
         if !member.as_os_str().is_empty() {
             out.push((member.to_string_lossy().into_owned(), view.join(member)));
@@ -2100,6 +2152,40 @@ mod tests {
     }
 
     #[test]
+    fn accent_round_trips_for_both_interfaces_and_stays_out_of_ordinary_ftp() {
+        let mut form = ConnectDialog::new();
+        form.set_ultimate();
+        form.host = "wired".into();
+        form.wifi = "wireless".into();
+        form.accent = Some([56, 104, 199]);
+        let saved = [form.profile().unwrap()];
+        for host in ["wired", "wireless"] {
+            let path = PathBuf::from(format!("ftp://anonymous@{host}/SD"));
+            let mut restored = ConnectDialog::for_path(&path, &saved);
+            assert_eq!(restored.accent, Some([56, 104, 199]));
+            assert_eq!(restored.profile().unwrap(), saved[0]);
+            restored.set_protocol(Protocol::Ftp);
+            assert_eq!(restored.profile().unwrap().ultimate_accent, None);
+            restored.reset();
+            assert_eq!(restored.accent, None);
+        }
+    }
+
+    #[test]
+    fn tapecart_breadcrumbs_keep_each_destination_navigable() {
+        let site = Site::parse_url("ftp://anonymous@studio:2121").unwrap();
+        let image = site.path("/SD/Games/Quest.tcrt");
+        let view = monkey_commander_domain::paths::tapecart_view(&image);
+        let file = view.join("Quest.prg");
+        let parts = crumbs(&file).unwrap();
+        assert_eq!(parts[0].1, site.path("/"));
+        assert_eq!(parts[2].1, site.path("/SD/Games"));
+        assert_eq!(parts[3].1, view);
+        assert_eq!(parts[4].1, file);
+        assert_eq!(site_for(&file), Some(site));
+    }
+
+    #[test]
     fn ultimate_profiles_restore_both_services_without_reusing_generic_ftp_secrets() {
         let mut d = ConnectDialog::new();
         d.set_ultimate();
@@ -2232,7 +2318,7 @@ mod tests {
         let ftp = Connection { name: "Files".into(), url: "ftp://anonymous@files".into(), ..Default::default() };
         let wifi = Site::parse_url("ftp://anonymous@wireless").unwrap();
         let target = UltimateTarget {
-            site: wifi.clone(), http_port: 80, name: "Studio".into(),
+            site: wifi.clone(), http_port: 80, name: "Studio".into(), accent: None,
             live: Default::default(), wake: None,
             client: Arc::new(UltimateClient::new("127.0.0.1", 80, "").unwrap()),
         };

@@ -230,7 +230,7 @@ impl Device {
             "Game Library".into(),
             vec![
                 button("Open Game Library…", move || {
-                    d.open(|app, _, i| app.games.tray_open(i, None))
+                    d.open(|app, _, i| app.games.tray_open(&app.ultimate_sessions[i], None))
                 }),
                 button("Recently played…", move || {
                     popup::background(move || {
@@ -240,7 +240,7 @@ impl Device {
                         for (name, key) in games::recent_games()? {
                             let d = recent.clone();
                             rows.push(button(name, move || {
-                                d.open(move |app, _, i| app.games.tray_open(i, Some(key)))
+                                d.open(move |app, _, i| app.games.tray_open(&app.ultimate_sessions[i], Some(key)))
                             }));
                         }
                         if rows.len() == 1 {
@@ -485,7 +485,7 @@ impl Device {
         let mut rows = vec![
             Item::Heading(tr!("Игры и носители", "Games & media").into()),
             button("Game Library…", move || {
-                library.open(|app, _, i| app.games.tray_open(i, None))
+                library.open(|app, _, i| app.games.tray_open(&app.ultimate_sessions[i], None))
             }),
             self.window(tr!("Наборы дисков…", "Disk sets…"), DiskSets),
             self.disk_set_item(),
@@ -679,6 +679,7 @@ fn saved_ultimates_are_available_offline_and_wifi_fallback_is_not_duplicated() {
     }
     assert_ne!(remote::wake_label(&first), remote::wake_label(&second));
     let online = [UltimateTarget {
+        accent: None,
         site: Site::parse_url("ftp://anonymous@wireless").unwrap(),
         http_port: 80,
         name: first.name.clone(),

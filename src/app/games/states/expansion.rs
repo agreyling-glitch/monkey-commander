@@ -283,6 +283,7 @@ mod tests {
         net::connect(&site, net::Login::default(), None).map_err(|e| e.to_string())?;
         let client = ftp::register_ultimate(&site, client).map_err(|e| e.to_string())?;
         let t = UltimateTarget {
+            accent: None,
             client,
             site,
             live: Default::default(),

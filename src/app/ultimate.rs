@@ -1408,6 +1408,7 @@ mod tests {
     #[test]
     fn restart_and_power_off_require_confirmation_while_the_menu_button_sends_once() {
         let target = UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse_url("ftp://anonymous@ultimate").unwrap(),
@@ -1530,6 +1531,7 @@ mod tests {
     #[test]
     fn multiple_ultimates_wait_for_an_explicit_choice() {
         let target = |host: &str| UltimateTarget {
+            accent: None,
             live: Default::default(),
             wake: None,
             site: Site::parse(Protocol::Ftp, &format!("anonymous@{host}")).unwrap(),

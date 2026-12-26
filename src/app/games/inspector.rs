@@ -1,6 +1,73 @@
 //! Keep the selected game and launch controls in view while browsing details.
 use super::*;
 
+// The same right edge and column widths are used by the header and every row.
+// The title gets the spare space, even for machines with very long names.
+pub(super) struct Columns {
+    source: f32,
+    played: f32,
+}
+impl Columns {
+    pub(super) fn new(width: f32) -> Self {
+        Self {
+            source: if width >= 380. {
+                (width * 0.30).clamp(124., 182.)
+            } else {
+                0.
+            },
+            played: if width > 470. { 86. } else { 0. },
+        }
+    }
+
+    pub(super) fn width(&self) -> f32 {
+        self.source + 66. + self.played
+    }
+
+    pub(super) fn header(&self, ui: &mut Ui, cell: f32) {
+        let (r, _) = ui.allocate_exact_size(vec2(cell, 25.), Sense::hover());
+        let p = ui.painter();
+        p.text(
+            r.left_center() + vec2(10., 0.),
+            Align2::LEFT_CENTER,
+            "Game",
+            semibold(14.),
+            TEXT(),
+        );
+        self.fields(
+            p,
+            r.right_center() - vec2(11., 0.),
+            "Source",
+            "Format",
+            "Last played",
+        );
+    }
+
+    pub(super) fn fields(
+        &self,
+        p: &egui::Painter,
+        right: egui::Pos2,
+        source: &str,
+        format: &str,
+        last: &str,
+    ) {
+        let mut x = right.x - self.width();
+        for (s, width) in [(source, self.source), (format, 66.), (last, self.played)] {
+            if width > 0. {
+                let font = regular(12.);
+                let value = elide_with_suffix(p, s, &font, width - 9., "…");
+                p.text(
+                    pos2(x + 4., right.y),
+                    Align2::LEFT_CENTER,
+                    value,
+                    font,
+                    TEXT_SOFT(),
+                );
+                x += width;
+            }
+        }
+    }
+}
+
 impl Library {
     pub(super) fn use_saved_cover(
         &mut self,
@@ -54,8 +121,14 @@ impl Library {
 
     pub(super) fn cover_button(&mut self, ui: &mut Ui, dirty: &mut bool) {
         let title = self.index.title(self.selected);
-        if ui
-            .button("Choose custom cover…")
+        let button = |ui: &mut Ui, icon, text: &str| {
+            if egui::containers::menu::is_in_menu(ui) {
+                menubar::context_item(ui, icon, text, "", true, false)
+            } else {
+                ui.button(text)
+            }
+        };
+        if button(ui, Glyph::Folder, "Choose custom cover…")
             .on_hover_text("Choose a local cover for this game")
             .clicked()
             && let Some(path) = pick::game_cover()
@@ -66,8 +139,7 @@ impl Library {
             *dirty = true;
         }
         if title.art.is_some()
-            && ui
-                .button("Restore cover")
+            && button(ui, Glyph::Refresh, "Restore cover")
                 .on_hover_text("Use downloaded artwork for all versions. The local file is kept.")
                 .clicked()
         {
@@ -171,7 +243,7 @@ impl Library {
                             .on_hover_text(&path);
                         ui.small(format!(
                             "{}  ·  {}  ·  {} launches",
-                            FILTERS[game.source()],
+                            self.source_names.label(game),
                             game.format(),
                             title.plays
                         ));

@@ -148,8 +148,9 @@ impl Viewer {
 impl Library {
     pub(super) fn artwork_viewer(&mut self, ui: &mut Ui, ids: &[usize]) {
         let ctx = ui.ctx();
+        let allowed = self.shortcuts_allowed(ui);
         let v = &mut self.viewer;
-        if !v.active()
+        if !v.active() && allowed
             && !ids.is_empty()
             && self.selected < self.index.owner.len()
             && ctx.memory(|m| m.top_modal_layer().is_none())
@@ -319,6 +320,7 @@ mod tests {
     #[test]
     fn viewer_keys_follow_filtered_order_and_keep_selection() {
         let mut l = Library::default();
+        l.visible = true;
         for title in ["Alpha", "Beta", "Gamma"] {
             l.db.games.push(Game {
                 title: title.into(),

@@ -229,6 +229,8 @@ pub struct Connection {
     pub save_password: bool,
     /// An explicitly configured Ultimate uses FTP for files and HTTP for device controls.
     pub ultimate_http_port: Option<u16>,
+    /// Display-only sRGB colour. None lets the app choose a device accent.
+    pub ultimate_accent: Option<[u8; 3]>,
     /// URL holds Ethernet when present, otherwise the sole Wi-Fi endpoint.
     pub ultimate_wifi: String,
     pub wake_mac: String,
@@ -450,7 +452,8 @@ impl Settings {
         let mut places = Vec::new();
         let mut saw_places = false;
         let mut recognized = false;
-        for line in text.trim_start_matches('\u{feff}').lines() {
+        let mut lines = text.trim_start_matches('\u{feff}').lines().peekable();
+        while let Some(line) = lines.next() {
             let parts: Vec<&str> = line.split('\t').collect();
             let flag = |v: &str| v == "1";
             match parts.as_slice() {
@@ -636,9 +639,18 @@ impl Settings {
                         },
                         _ => continue,
                     };
+                    // Older readers only accept specific connection field counts. Keep
+                    // their row intact and associate the optional colour with it by adjacency.
+                    let ultimate_accent = if ultimate_http_port.is_some() {
+                        lines.next_if(|line| line.starts_with("ultimate_accent\t"))
+                            .and_then(|line| line.strip_prefix("ultimate_accent\t"))
+                            .and_then(color_from_hex)
+                    } else {
+                        None
+                    };
                     s.connections.push(Connection {
                         name: unesc(name), url: unesc(url), key_file: unesc(key),
-                        save_password: *save == "1", ultimate_http_port,
+                        save_password: *save == "1", ultimate_http_port, ultimate_accent,
                         ultimate_wifi: extras.get(1).map(|s| unesc(s)).unwrap_or_default(),
                         wake_mac: extras.get(4).map(|s| unesc(s)).unwrap_or_default(),
                         prefer_wifi: extras.get(2) == Some(&"1"),
@@ -837,6 +849,9 @@ language	{}
                 }
             }
             out.push('\n');
+            if let Some(rgb) = c.ultimate_accent.filter(|_| c.ultimate_http_port.is_some()) {
+                out.push_str(&format!("ultimate_accent\t{}\n", color_to_hex(rgb)));
+            }
         }
         for m in &self.find_masks {
             out.push_str(&format!("find_mask\t{}\n", esc(m)));
@@ -960,6 +975,26 @@ mod tests {
         assert_eq!(Settings::from_text("live_joysticks\tmouse:11\tmouse:5\n").live_joysticks, [Off, Off]);
         assert_eq!(Settings::from_text("live_joysticks\txinput5\tkeys\n").live_joysticks, [Off, Keys]);
         assert_eq!(Settings::from_text("live_joysticks\txinput1\txinput1\n").live_joysticks, [Pad(0), Off]);
+    }
+
+    #[test]
+    fn ultimate_accents_are_optional_and_do_not_change_connection_identity() {
+        let original = "connection\tDesk\tftp://anonymous@wired\t\t0\t80\twifi\t1\t1\n";
+        let saved = Settings::from_text(original).connections.pop().unwrap();
+        assert_eq!(saved.ultimate_accent, None);
+        let mut display = saved.clone();
+        display.ultimate_accent = Some([29, 255, 13]);
+        assert!(saved.same_profile(&display));
+        assert_eq!(saved.credential_target(), display.credential_target());
+        let mut settings = Settings::default();
+        settings.connections.push(display);
+        let text = settings.to_text();
+        assert!(text.contains(&format!("{original}ultimate_accent\t#1dff0d\n")));
+        assert_eq!(Settings::from_text(&text).connections, settings.connections);
+        let broken = format!("{original}ultimate_accent\t#gggggg\nconnection\tFTP\tftp://user@host\t\t0\nultimate_accent\t#aa0000\n{original}");
+        let restored = Settings::from_text(&broken);
+        assert_eq!(restored.connections.len(), 3);
+        assert!(restored.connections.iter().all(|c| c.ultimate_accent.is_none()));
     }
 
     #[test]

@@ -1,9 +1,5 @@
 use super::*;
 
-pub(in crate::app) fn button_fill(highlighted: bool) -> Color32 {
-    if highlighted { Color32::from_rgb(84, 70, 174) } else { Color32::from_rgb(67, 56, 145) }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaneCommand {
     Eject(Drive),
@@ -31,6 +27,7 @@ pub(in crate::app) fn pane_menu(
     pane: usize,
     rect: Rect,
     target: &UltimateTarget,
+    device: &identity::Machine,
     panel: &Panel,
     sets:&[DiskSet],
 ) -> Option<Action> {
@@ -44,11 +41,16 @@ pub(in crate::app) fn pane_menu(
         .on_hover_text(trf!(
             "Действия C64 Ultimate — {}",
             "C64 Ultimate controls — {}",
-            site.host
+            device.name
         ));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "C64 Ultimate"));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let fill = button_fill(open || response.hovered());
+    let fill = if open || response.hovered() {
+        mix(device.accent, on_accent(device.accent), 0.12)
+    } else {
+        device.accent
+    };
+    let ink = on_accent(fill);
     let p = ui.painter();
     p.rect(
         rect,
@@ -56,11 +58,7 @@ pub(in crate::app) fn pane_menu(
         fill,
         Stroke::new(
             if response.has_focus() { 2.0 } else { 1.0 },
-            if response.has_focus() {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(151, 141, 220)
-            },
+            if response.has_focus() { TEXT() } else { identity::ink(device.accent) },
         ),
         egui::StrokeKind::Inside,
     );
@@ -69,13 +67,13 @@ pub(in crate::app) fn pane_menu(
         Align2::LEFT_CENTER,
         "C64",
         semibold(14.0),
-        Color32::WHITE,
+        ink,
     );
     icons::glyph(
         p,
         Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(13.0, 13.0)),
         Glyph::ChevronDown,
-        Color32::WHITE,
+        ink,
     );
 
     let mut selected = None;

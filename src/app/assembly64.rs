@@ -1,5 +1,6 @@
 //! Read-only Assembly64 catalogue browser.
 use super::*;
+mod catalogue;
 mod view;
 use monkey_commander_infra::{
     assembly64::{self as api, File, PAGE, Release},
@@ -32,8 +33,7 @@ enum Reply {
 pub(super) struct Browser {
     connection: Option<Box<remote::ConnectDialog>>,
     term: String,
-    repo: usize,
-    category: usize,
+    catalogue: catalogue::Catalogue,
     sort: usize,
     rating: usize,
     period: usize,
@@ -59,7 +59,8 @@ pub(super) struct Browser {
     pending: Option<mpsc::Receiver<Result<Reply, String>>>,
 }
 
-fn source(category: u16) -> String {
+// Favourites can reference retired collections or be opened while offline.
+fn fallback_source(category: u16) -> String {
     match category {
         0 => "CSDb Games",
         1 => "CSDb Demos",
@@ -274,6 +275,8 @@ impl MonkeyCommanderApp {
             .unwrap_or_default();
         b.focus = true;
         b.target = 0;
+        #[cfg(not(test))]
+        b.catalogue.refresh(&self.ctx);
         self.modal = Modal::Assembly64(b);
     }
 
@@ -367,6 +370,7 @@ impl MonkeyCommanderApp {
             b.finish_request();
             return false;
         }
+        b.catalogue.poll();
         if let Some(reply) = b.poll() {
             if let Err(e) = reply.and_then(|reply| self.assembly_reply(ctx, b, reply)) {
                 b.status = e;

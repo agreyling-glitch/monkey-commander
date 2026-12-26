@@ -142,7 +142,7 @@ pub fn palette_open(owner: isize) -> Option<PathBuf> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { ImportMonkey, ExportMonkey, OpenPrg, OpenNative, SaveMcReu, SaveMcGeo, OpenGeoRam, OpenExpansion, OpenReu, SaveReu, SaveGeoRam, OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover }
+enum Dialog { ImportMonkey, ExportMonkey, OpenPrg, OpenNative, SaveMcReu, SaveMcGeo, OpenGeoRam, OpenExpansion, OpenReu, SaveReu, SaveGeoRam, OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover, Game }
 
 pub fn expansion_open(mode: crate::ultimate::reu::Mode, folder: Option<&Path>) -> Option<PathBuf> {
     use crate::ultimate::reu::Mode;
@@ -194,6 +194,10 @@ pub fn checkpoint_prg_save() -> Option<PathBuf> {
     file_dialog(0, Dialog::SavePrg)
 }
 
+pub fn game_file(folder: Option<&Path>) -> Option<PathBuf> {
+    file_dialog_in(0, Dialog::Game, folder)
+}
+
 pub fn game_cover() -> Option<PathBuf> {
     file_dialog(0, Dialog::Cover)
 }
@@ -212,6 +216,7 @@ fn file_dialog_in(owner: isize, dialog: Dialog, folder: Option<&Path>) -> Option
     let reu = matches!(dialog, Dialog::SaveReu | Dialog::OpenReu);
     let disk = matches!(dialog, Dialog::OpenDisk | Dialog::SaveDisk);
     let native_save = match dialog {
+        Dialog::Game => Some(("C64 games and music\0*.prg;*.p00;*.crt;*.bin;*.sid;*.mod;*.d64;*.d71;*.d81;*.g64;*.g71;*.g81\0\0", "Locate replacement file\0", "\0", "")),
         Dialog::ImportMonkey => Some(("Monkey Freeze (*.mfreeze)\0*.mfreeze\0\0", "Import trusted Monkey Freeze save\0", "mfreeze\0", "")),
         Dialog::ExportMonkey => Some(("Monkey Freeze (*.mfreeze)\0*.mfreeze\0\0", "Export Monkey Freeze save\0", "mfreeze\0", "Game.mfreeze")),
         Dialog::OpenNative => Some(("Game checkpoints\0*.crt;*.mcreu;*.mcgeo\0\0", "Import trusted game checkpoint\0", "\0", "")),

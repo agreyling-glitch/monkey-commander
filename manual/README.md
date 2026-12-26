@@ -10,7 +10,7 @@ Use **A−** and **A+** in the toolbar to adjust chapter text from 14 to 24 px. 
 2. Save the file as UTF-8. The visible guide checks for changes every two seconds and keeps your place in the chapter.
 3. Use **Ctrl+F** to search, the arrow keys to turn pages, and Print to produce a paper copy or PDF.
 
-A debug build in this checkout reads [chapters](chapters/) directly. Installed and portable builds seed `%APPDATA%\Monkey Commander\manual\` with the bundled chapters and images on first use. Unchanged 0.14.0 draft chapters update automatically. The reader checks each filename and its [original SHA-256 digest](0.14.0.sha256) after normalizing Windows line endings. Personal edits and additional chapters stay in place. Back up that directory before changing machines. To get a new bundled copy of a chapter you edited, move the edited file outside the chapters directory and reopen the guide after restarting the app.
+A debug build in this checkout reads [chapters](chapters/) directly. Installed and portable builds seed `%APPDATA%\Monkey Commander\manual\` with the bundled chapters and images on first use. The reader checks the filename and original SHA-256 digest for [0.14.0 drafts](0.14.0.sha256) and the [0.15.0 chapters](0.15.0.sha256) on getting started, file management, connections, the Game Library, Assembly64 and keyboard shortcuts after normalizing Windows line endings. The list includes the Library Sources and missing file previews. Only unchanged copies update automatically. Personal edits and additional chapters stay in place. Back up that directory before changing machines. To get a new bundled copy of a chapter you edited, move the edited file outside the chapters directory and reopen the guide after restarting the app.
 
 ## Writing pages
 

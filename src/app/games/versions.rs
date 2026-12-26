@@ -5,6 +5,11 @@ use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 
+mod devices;
+mod manager;
+pub(super) use devices::SourceNames;
+pub(super) use manager::Manager;
+
 pub(super) const MUSIC: usize = 6;
 pub(super) const PRIORITIES: [&str; 5] = ["Cartridge", "Program", "Disk", "GCR disk", "BIN"];
 pub(super) fn normalized(raw: &str) -> String {
@@ -34,6 +39,21 @@ impl Game {
     pub(super) fn music(&self) -> bool {
         matches!(ext(&self.files[0]).as_str(), "SID" | "MOD")
     }
+    pub(super) fn format_tag(&self, p: &egui::Painter, tag: Rect) {
+        let tint = match self.rank() {
+            0 => TEAL,
+            1 => PURPLE,
+            2 | 3 => Color32::from_rgb(62, 147, 238),
+            4 => ORANGE,
+            _ => Color32::from_rgb(219, 90, 148),
+        };
+        p.rect_filled(tag, 5., mix(tint, NAV_BG(), 0.82));
+        let ink = mix(tint, TEXT(), if theme::is_dark() { 0.36 } else { 0.62 });
+        let font = semibold(12.);
+        let label = elide_with_suffix(p, &self.format(), &font, tag.width() - 6., "…");
+        p.text(tag.center(), Align2::CENTER_CENTER, label, font, ink);
+    }
+
     fn rank(&self) -> usize {
         match ext(&self.files[0]).as_str() {
             "CRT" => 0,
@@ -45,6 +65,9 @@ impl Game {
         }
     }
     pub(super) fn description(&self) -> String {
+        self.description_with_source(FILTERS[self.source()])
+    }
+    fn description_with_source(&self, source: &str) -> String {
         let path = &self.files[0];
         let context = if let Some((_, file)) = &self.release {
             file.path.clone()
@@ -55,12 +78,12 @@ impl Game {
                 .to_string_lossy()
                 .into_owned()
         };
-        format!(
-            "{} · {} · {}",
-            self.format(),
-            FILTERS[self.source()],
-            context
-        )
+        format!("{} · {} · {}", self.format(), source, context)
+    }
+    pub(super) fn media_path(&self, disk: usize) -> &Path {
+        self.release
+            .as_ref()
+            .map_or(self.files[disk].as_path(), |(_, file)| Path::new(&file.path))
     }
     pub(super) fn location(&self) -> String {
         if let Some((r, f)) = &self.release {
@@ -85,6 +108,32 @@ pub(super) struct Title {
     pub base: Option<PathBuf>,
 }
 impl Title {
+    pub(super) fn set_base(&self, db: &mut Collection, base: Option<PathBuf>) -> bool {
+        if self.base == base {
+            return false;
+        }
+        for &j in &self.members {
+            db.games[j].base = base.clone();
+        }
+        true
+    }
+
+    pub(super) fn toggle_preferred(&self, db: &mut Collection, selected: usize) {
+        let enabled = !db.games[selected].preferred;
+        let audio = db.games[selected].music();
+        for &j in &self.members {
+            if db.games[j].music() == audio {
+                db.games[j].preferred = j == selected && enabled;
+            }
+        }
+    }
+
+    pub(super) fn rename(&self, db: &mut Collection, name: &str) {
+        for &j in &self.members {
+            db.games[j].alias = Some(name.trim().to_owned());
+        }
+    }
+
     fn group_copies(&mut self, db: &Collection) {
         self.versions.clear();
         let mut seen = HashMap::<(String, [u8; 32]), usize>::new();
@@ -210,7 +259,7 @@ impl Index {
         &self.titles[self.owner[i]]
     }
 }
-fn hash(files: &[PathBuf], cancel: &AtomicBool) -> Option<[u8; 32]> {
+pub(super) fn hash(files: &[PathBuf], cancel: &AtomicBool) -> Option<[u8; 32]> {
     let mut sha = Sha256::new();
     let mut buf = [0u8; 32768];
     for p in files {
@@ -282,11 +331,8 @@ impl Library {
         let count = t.versions.len() - music;
         let mut pick = None;
         let mut prefer = false;
-        let mut check = false;
-        let mut split = false;
-        let mut merge = None;
-        let mut rename = false;
-        if db.inspector {
+        let mut open = false;
+        if db.inspector && !manage {
             if self.tab == 3 {
                 ui.strong("Launch settings");
                 ui.small("A version profile takes priority over the game profile. Review opens the effective profile in Configuration.");
@@ -307,7 +353,7 @@ impl Library {
                     let label = format!(
                         "{}{}{}",
                         if game.preferred { "Preferred · " } else { "" },
-                        game.description(),
+                        self.source_names.description(game),
                         if v.len() > 1 {
                             format!(" · {} copies", v.len())
                         } else {
@@ -339,7 +385,7 @@ impl Library {
                     egui::ComboBox::from_id_salt("game-version")
                         .width(width)
                         .truncate()
-                        .selected_text(g.description())
+                        .selected_text(self.source_names.description(g))
                         .show_ui(ui, |ui| {
                             for v in &t.versions {
                                 let j = v[0];
@@ -353,7 +399,7 @@ impl Library {
                                     } else {
                                         ""
                                     },
-                                    game.description(),
+                                    self.source_names.description(game),
                                     if v.len() > 1 {
                                         format!(" · {} copies", v.len())
                                     } else {
@@ -373,7 +419,7 @@ impl Library {
             }
             if t.versions.len() == 1 {
                 ui.label(if audio { "Music" } else { "Version" });
-                ui.strong(format!("{} · {}", g.format(), FILTERS[g.source()])).on_hover_text(g.location());
+                ui.strong(format!("{} · {}", g.format(), self.source_names.label(g))).on_hover_text(g.location());
             }
             if ids.len() > 1 && ui.selectable_label(g.preferred, "Preferred")
                 .on_hover_text("Remember this version and location for this title").clicked() {
@@ -403,83 +449,15 @@ impl Library {
             {
                 pick = ids.iter().find(|&&j| db.games[j].music() != audio).copied();
             }
-            ui.menu_button(if manage {"Manage versions"} else {"Manage…"}, |ui| {
-                ui.set_width(280.);
-                ui.strong(&t.name);
-                ui.small(format!("{count} versions · {music} soundtracks"));
-                ui.add(egui::Label::new(g.location()).wrap());
-                if ids.len()>1 && ui.add_enabled(self.hashing.is_none()&&self.job.is_none(), egui::Button::new("Check copies across sources…")).on_hover_text("Reads all versions of this title, including Assembly64 downloads and connected SD files.").clicked(){
-                    check=true;ui.close();
-                }
-                ui.separator();
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.rename)
-                        .hint_text("New title")
-                        .char_limit(100),
-                );
-                if ui
-                    .add_enabled(
-                        !self.rename.trim().is_empty(),
-                        egui::Button::new("Rename title"),
-                    )
-                    .clicked()
-                {
-                    rename = true;
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(
-                        ids.len() > 1,
-                        egui::Button::new("Split selected file or disk set"),
-                    )
-                    .clicked()
-                {
-                    split = true;
-                    ui.close();
-                }
-                ui.separator();
-                ui.label("Merge this title into");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.merge_query)
-                        .hint_text("Find another title…"),
-                );
-                let term = self.merge_query.trim().to_lowercase();
-                if !term.is_empty() {
-                    for other in self
-                        .index
-                        .titles
-                        .iter()
-                        .filter(|o| o.key != t.key && o.search.contains(&term))
-                        .take(6)
-                    {
-                        let first = &db.games[other.members[0]];
-                        if ui
-                            .button(format!("{} · {}", other.name, first.format()))
-                            .on_hover_text(first.location())
-                            .clicked()
-                        {
-                            merge = Some(other);
-                            ui.close();
-                        }
-                    }
-                }
-            });
+            if ui.button(if manage { "Manage versions…" } else { "Manage…" })
+                .on_hover_text("Compare locations and organise the versions of this title")
+                .clicked()
+            {
+                open = true;
+                if manage { ui.close(); }
+            }
         };
         if manage { controls(ui); } else { ui.horizontal_wrapped(controls); }
-        if check {
-            let entries = ids
-                .iter()
-                .map(|&j| (j, db.games[j].clone()))
-                .collect::<Vec<_>>();
-            self.status = "Checking this title across sources…".into();
-            self.job = Some(std::thread::spawn(move || {
-                let mut results = Vec::new();
-                for (i, g) in entries {
-                    results.push((i, content_hash(&g)));
-                }
-                Ok(Reply::Checked(results))
-            }));
-        }
         if let Some(j) = pick {
             self.selected = j;
             self.disk = 0;
@@ -488,56 +466,61 @@ impl Library {
             }
         }
         if prefer {
-            let enabled = !db.games[selected].preferred;
-            for &j in ids {
-                if db.games[j].music() == audio {
-                    db.games[j].preferred = j == selected && enabled;
-                }
+            t.toggle_preferred(db, selected);
+            *dirty = true;
+        }
+        if open {
+            self.open_versions();
+        }
+    }
+
+    pub(super) fn open_versions(&mut self) {
+        self.game_dialog = Some(actions::GameDialog::Versions(Manager::default()));
+    }
+
+    fn check_title_copies(&mut self) {
+        let entries: Vec<_> = self.index.title(self.selected).members.iter()
+            .map(|&j| (j, self.db.games[j].clone())).collect();
+        self.status = "Checking this title across sources…".into();
+        self.job = Some(std::thread::spawn(move || {
+            let results = entries.into_iter().map(|(i, g)| (i, content_hash(&g))).collect();
+            Ok(Reply::Checked(results))
+        }));
+    }
+
+    fn split_version(&mut self) {
+        let t = self.index.title(self.selected);
+        let item = &mut self.db.games[self.selected];
+        item.group = Some(format!(
+            "split:{}:{}", self.selected,
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        item.alias = Some(format!("{} ({})", t.name, item.format()));
+        item.art = t.art.clone();
+        item.base = t.base.clone();
+        item.favourite = t.fav;
+        self.query.clear();
+        self.filter = if item.music() { MUSIC } else { 0 };
+    }
+
+    fn merge_title(&mut self, destination: usize) {
+        let t = self.index.title(self.selected);
+        let other = &self.index.titles[destination];
+        for &j in &t.members {
+            let item = &mut self.db.games[j];
+            if item.profile.is_none() && t.base != other.base {
+                item.profile = t.base.clone();
             }
-            *dirty = true;
-        }
-        if rename {
-            for &j in ids {
-                db.games[j].alias = Some(self.rename.trim().to_owned());
+            item.group = Some(other.key.clone());
+            item.alias = Some(other.name.clone());
+            item.base = other.base.clone();
+            item.preferred = false;
+            if let Some(a) = &other.art {
+                item.art = Some(a.clone());
             }
-            self.rename.clear();
-            self.query.clear();
-            *dirty = true;
         }
-        if split {
-            let item = &mut db.games[selected];
-            item.group = Some(format!(
-                "split:{}:{selected}",
-                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
-            ));
-            item.alias = Some(format!("{} ({})", t.name, item.format()));
-            item.art = t.art.clone();
-            item.base = t.base.clone();
-            item.favourite = t.fav;
-            self.query.clear();
-            self.filter = if audio { MUSIC } else { 0 };
-            *dirty = true;
-        }
-        if let Some(other) = merge {
-            let dest = other.key.clone();
-            for &j in ids {
-                let item = &mut db.games[j];
-                if item.profile.is_none() && t.base != other.base {
-                    item.profile = t.base.clone();
-                }
-                item.group = Some(dest.clone());
-                item.alias = Some(other.name.clone());
-                item.base = other.base.clone();
-                item.preferred = false;
-                if let Some(a) = &other.art {
-                    item.art = Some(a.clone());
-                }
-            }
-            self.merge_query.clear();
-            self.query.clear();
-            self.filter = if audio { MUSIC } else { 0 };
-            *dirty = true;
-        }
+        self.query.clear();
+        self.filter = if self.db.games[self.selected].music() { MUSIC } else { 0 };
     }
 
     pub(super) fn rebuild(&mut self) {
@@ -546,6 +529,7 @@ impl Library {
         self.metadata.sync(&self.db, &self.index);
     }
     pub(super) fn detect_copies(&mut self) {
+        self.media.invalidate();
         if let Some((stop, _)) = self.hashing.take() {
             stop.store(true, Ordering::Relaxed);
         }

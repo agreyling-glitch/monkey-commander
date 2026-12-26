@@ -1,5 +1,53 @@
-//! Common layout for the library's two management windows.
+//! Shared layout for library dialogs and management windows.
 use super::*;
+
+pub(super) fn title_header(
+    ui: &mut Ui,
+    lib: &mut Library,
+    caption: &str,
+    subtitle: &str,
+    tooltip: &str,
+) -> bool {
+    let i = lib.selected;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 15.;
+        let (art, _) = ui.allocate_exact_size(vec2(68., 82.), Sense::hover());
+        lib.cover(ui, i, art, false);
+        let t = lib.index.title(i);
+        let width = ui.available_width() - 44.;
+        ui.vertical(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 3.;
+            ui.label(RichText::new(caption).font(semibold(14.)).color(BLUE()));
+            ui.add(egui::Label::new(RichText::new(&t.name).font(semibold(24.))).truncate())
+                .on_hover_text(&t.name);
+            let detail = RichText::new(subtitle).font(regular(13.)).color(TEXT_SOFT());
+            ui.add(egui::Label::new(detail).truncate()).on_hover_text(tooltip);
+        });
+        icon_btn(ui, Glyph::Close, TEXT_SOFT(), "Close").clicked()
+    })
+    .inner
+}
+
+pub(super) fn primary(ui: &mut Ui, label: &str) -> bool {
+    ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .font(semibold(14.))
+                .color(on_accent(BLUE())),
+        )
+        .fill(BLUE())
+        .min_size(vec2(94., 34.)),
+    )
+    .clicked()
+}
+
+pub(super) fn surface() -> egui::Frame {
+    egui::Frame::new()
+        .fill(NAV_BG())
+        .corner_radius(9.)
+        .stroke(Stroke::new(1., BORDER()))
+}
 
 pub(super) fn header(ui: &mut Ui, icon: Glyph, title: &str, subtitle: &str) -> bool {
     // The default egui area height is smaller than either panel on a desktop.
@@ -27,11 +75,7 @@ pub(super) fn header(ui: &mut Ui, icon: Glyph, title: &str, subtitle: &str) -> b
 }
 
 pub(super) fn section(ui: &mut Ui, icon: Glyph, title: &str, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(NAV_BG())
-        .stroke(Stroke::new(1., theme::BORDER()))
-        .corner_radius(9.)
-        .inner_margin(12)
+    surface().inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 6.;
@@ -51,6 +95,7 @@ impl Library {
         }
         let mut command = None;
         let mut changed = false;
+        let mut shelf_changed = false;
         let modal = egui::Modal::new(Id::unique("library-settings")).show(ui.ctx(), |ui| {
             let bounds = ui.ctx().content_rect();
             ui.set_width((bounds.width()-64.).clamp(300., 610.));
@@ -67,6 +112,7 @@ impl Library {
                         }
                     });
                 });
+                shelf_changed = self.db.shelf.settings(ui);
                 ui.collapsing("Monkey Freeze",|ui|{
                     let prefs=&mut self.db.freeze_options;
                     if ui.checkbox(&mut prefs.remember,"Remember launch preference per game version").changed(){
@@ -135,6 +181,8 @@ impl Library {
         if changed {
             self.reselect = true;
             self.save();
+        } else if shelf_changed && let Some(path) = &self.path && let Err(e) = self.db.save(path) {
+            self.status = format!("Could not save shelf settings · {e}");
         }
         command
     }

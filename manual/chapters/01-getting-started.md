@@ -68,17 +68,25 @@ Press **RUN/STOP** to return to the main menu and again to exit. Press **Y** if 
 
 Start Monkey Commander from the installed shortcut or extract the portable ZIP and run `monkey-commander.exe`. Select the pane where the C64 should appear. Press **Ctrl+K** or choose **Tools → Connect to a server…**.
 
-The example shows two machines and three addresses. Substitute the addresses you wrote down. A single address is enough to get started.
+One address is enough to get started. Use the addresses you wrote down.
+
+### Name each C64
+
+Keep both network addresses of one C64 together. In this example Studio has two ways to connect and Den has one.
 
 | Profile | Addresses for this machine |
 |---|---|
 | Studio | Ethernet 192.168.1.64 and Wi-Fi 192.168.1.84 |
 | Den | Ethernet 192.168.1.65 only |
 
-![Example connection for Studio, with Den saved as a separate Ultimate. Use your own addresses.](../images/connect-ultimate.jpg "1402 223 124 954 674 | 481 271 One entry per C64. Studio is selected. | 1033 275 Choose C64 Ultimate for both services. | 730 344 Use the wired address for Live View. | 823 559 Test web access before connecting.")
+Give each profile a short name and its own colour. When you open the same folder on both machines, the tab names and colours tell you which is which.
+
+The pictures use test servers on the PC. An address starting with `127.` leads back to the PC. Enter your C64’s Ethernet or Wi-Fi address instead.
+
+![Studio and Den in the connection editor. The 127 addresses belong to the test PC. Use the addresses from your C64.](../images/connection-accent.jpg "1402 219 108 965 709 | 477 257 Save one entry per C64. | 1041 285 Choose C64 Ultimate for both services. | 730 340 Use the wired address for Live View. | 780 227 Pick a colour for this machine. | 770 594 Test web access before connecting.")
 
 1. **Choose the protocol**
-   Click **+ New**. Enter a name like **Studio**. Set **Protocol** to **C64 Ultimate**. Choosing plain FTP here gives you file access alone.
+   Click **+ New**. Enter a name like **Studio**. Set **Protocol** to **C64 Ultimate**. Choose an **Accent colour** or leave **Auto** selected. Plain FTP gives you file access alone.
 2. **Enter the C64’s address**
    Type the wired address under **Ethernet**, for example `192.168.1.64`. Omit `http://` and folder paths. Only put a wireless address in **Wi-Fi**. Leave Ethernet blank for a wireless-only C64.
 3. **Check ports and sign-in**
@@ -98,7 +106,7 @@ With two addresses, **Preferred** chooses the first route for login. **Auto fall
 1. **Test the controls**
    Click **Test connections**. Look for **Online** on the interface you plan to use. This tests the web service. It also compares device IDs if both addresses answer.
 2. **Check the files**
-   Click **Save**, then **Connect**. Look for storage folders such as `SD` or `Temp` and a **C64** button beside Refresh. Opening a folder checks that FTP can transfer a listing.
+   Click **Save**, then **Connect**. Look for the profile name and green dot on the tab, a folder such as `SD` and a **C64** button beside Refresh. Opening a folder checks that FTP can transfer a listing.
 3. **Confirm the machine**
    Choose **C64 → Information**. Under **Firmware and versions**, check the firmware against the C64’s own screen before you run a program or change a disk.
 
