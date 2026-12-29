@@ -6,6 +6,10 @@ use super::*;
 
 const BAR_H: f32 = 30.0;
 
+pub(super) mod protection;
+use protection::safety_menu;
+
+
 mod commands;
 pub(super) use commands::{Finder, context_item, context_item_sized, context_option, group_heading};
 use commands::{Menu, CommandList};
@@ -156,6 +160,15 @@ impl MonkeyCommanderApp {
                     }
                 });
             }
+            let panes = [self.ap_ref().path.as_path(), self.sides[1 - self.active].panel().path.as_path()];
+            match safety_menu(ui, &self.ultimate_sessions, panes) {
+                Some(protection::Open::Command(action)) => chosen = Some(action),
+                #[cfg(windows)]
+                Some(protection::Open::Drives(client)) if self.idle() => {
+                    self.modal = Modal::TrayDrives(tray_controls::DrivePanel(client));
+                }
+                _ => {}
+            }
         });
         if let Some(action) = chosen {
             self.actions.push(action);
@@ -207,7 +220,11 @@ impl MonkeyCommanderApp {
                 out.group(tr!("Создание", "Create"));
                 out.item(Glyph::FolderPlus, tr!("Новая папка", "New folder"), "F7", folder_actions, Action::MkDir);
                 out.item(Glyph::Document, tr!("Новый файл", "New file"), "F9", folder_actions, Action::NewFile);
-                out.item(Glyph::Drive, tr!("Создать пустой D64…", "Create blank D64…"), "", self.can_create_blank_d64(), Action::CreateBlankD64);
+                out.item(Glyph::Drive, tr!("Создать пустой диск…", "Create blank disk…"), "", true, Action::CreateBlankDisk);
+                // Preserve the original direct Ultimate and network-folder workflow.
+                if self.can_create_blank_d64() && monkey_commander_infra::d64::editor::local_image(&self.ap_ref().path.join("blank.d64")).is_err() {
+                    out.item(Glyph::Drive, tr!("Создать пустой D64…", "Create blank D64…"), "", true, Action::CreateBlankD64);
+                }
                 out.item(Glyph::Game, tr!("Создать том Tapecart…", "Create Tapecart volume…"), "", self.can_create_blank_d64(), Action::CreateBlankTapecart);
                 out.group(tr!("Организация", "Organize"));
                 out.item(Glyph::Pencil, tr!("Переименовать", "Rename"), "F2", has_cur, Action::Rename);
@@ -288,6 +305,12 @@ impl MonkeyCommanderApp {
             Menu::Tools => {
                 out.group(tr!("C64 и игры", "C64 & games"));
                 out.item(Glyph::Game, "Game Library…", "", true, Action::GameLibrary);
+                out.item(Glyph::Music, "SID player…", "", true, Action::SidPlayer);
+                out.item(Glyph::Cloud, if monkey_commander_infra::ultimate::access::offline() { "Ultimate connections · Offline…" } else { "Ultimate connections…" }, "", true, Action::UltimateConnections);
+                out.item(Glyph::Archive, "Restore from PC…", "", true, Action::StorageRestore(None));
+                out.item(Glyph::Copy, "Repeat copy…", "", true, Action::RepeatCopy);
+                out.item(Glyph::Drive, "Disk tools…", "", true, Action::DiskTools);
+                out.item(Glyph::Columns, "Compare saved profiles…", "", true, Action::CompareProfiles);
                 out.item(Glyph::Cloud, "Assembly64…", "", true, Action::Assembly64);
                 out.item(Glyph::Music, tr!("Обновить длительности HVSC", "Update HVSC song lengths"), "", self.hvsc_update.is_none(), Action::UpdateHvsc);
                 out.group(tr!("Подключения", "Connections"));

@@ -74,6 +74,7 @@ impl UltimateClient {
         if bytes.len() != length {
             return Err(format!("Incomplete C64 memory at ${address:04X}."));
         }
+        self.record(super::access::Observed::Memory);
         Ok(bytes)
     }
 

@@ -142,7 +142,7 @@ pub fn palette_open(owner: isize) -> Option<PathBuf> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Dialog { ImportMonkey, ExportMonkey, OpenPrg, OpenNative, SaveMcReu, SaveMcGeo, OpenGeoRam, OpenExpansion, OpenReu, SaveReu, SaveGeoRam, OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover, Game }
+enum Dialog { ImportMonkey, ExportMonkey, OpenPrg, OpenNative, SaveMcReu, SaveMcGeo, OpenGeoRam, OpenExpansion, OpenReu, SaveReu, SaveGeoRam, OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover, Game, Library, Sid, Vice }
 
 pub fn expansion_open(mode: crate::ultimate::reu::Mode, folder: Option<&Path>) -> Option<PathBuf> {
     use crate::ultimate::reu::Mode;
@@ -194,12 +194,24 @@ pub fn checkpoint_prg_save() -> Option<PathBuf> {
     file_dialog(0, Dialog::SavePrg)
 }
 
+pub fn sid_file() -> Option<PathBuf> {
+    file_dialog(0, Dialog::Sid)
+}
+
 pub fn game_file(folder: Option<&Path>) -> Option<PathBuf> {
     file_dialog_in(0, Dialog::Game, folder)
 }
 
 pub fn game_cover() -> Option<PathBuf> {
     file_dialog(0, Dialog::Cover)
+}
+
+pub fn vice_application(folder: Option<&Path>) -> Option<PathBuf> {
+    file_dialog_in(0, Dialog::Vice, folder)
+}
+
+pub fn portable_library(folder: &Path) -> Option<PathBuf> {
+    file_dialog_in(0, Dialog::Library, Some(folder))
 }
 
 fn file_dialog(owner: isize, dialog: Dialog) -> Option<PathBuf> {
@@ -216,6 +228,9 @@ fn file_dialog_in(owner: isize, dialog: Dialog, folder: Option<&Path>) -> Option
     let reu = matches!(dialog, Dialog::SaveReu | Dialog::OpenReu);
     let disk = matches!(dialog, Dialog::OpenDisk | Dialog::SaveDisk);
     let native_save = match dialog {
+        Dialog::Sid => Some(("SID music (*.sid)\0*.sid\0\0", "Choose SID music\0", "sid\0", "")),
+        Dialog::Vice => Some(("VICE C64 (x64sc.exe, x64.exe)\0x64sc.exe;x64.exe\0\0", "Choose VICE\0", "exe\0", "")),
+        Dialog::Library => Some(("Portable game library (*.zip)\0*.zip\0\0", "Review portable library\0", "zip\0", "")),
         Dialog::Game => Some(("C64 games and music\0*.prg;*.p00;*.crt;*.bin;*.sid;*.mod;*.d64;*.d71;*.d81;*.g64;*.g71;*.g81\0\0", "Locate replacement file\0", "\0", "")),
         Dialog::ImportMonkey => Some(("Monkey Freeze (*.mfreeze)\0*.mfreeze\0\0", "Import trusted Monkey Freeze save\0", "mfreeze\0", "")),
         Dialog::ExportMonkey => Some(("Monkey Freeze (*.mfreeze)\0*.mfreeze\0\0", "Export Monkey Freeze save\0", "mfreeze\0", "Game.mfreeze")),

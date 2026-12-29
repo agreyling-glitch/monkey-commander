@@ -28,6 +28,19 @@ fn game(title: &str, files: &[&str]) -> Game {
 }
 
 #[test]
+fn sid_launch_reviews_the_library_source_without_playing_or_changing_history(){
+    let t=target("breadbin");
+    let mut l=Library::default();
+    let mut song=game("Tune",&["tune.sid"]);
+    song.files[0]=t.site.path("/USB1/tune.sid");
+    l.db.games.push(song);
+    let mut cmd=None;
+    l.play_selected(Some(&t),true,&mut cmd);
+    assert!(matches!(cmd,Some(Command::Sid(device,path,true)) if device.site==t.site && path==l.db.games[0].files[0]));
+    assert!(l.job.is_none());
+    assert_eq!(l.db.games[0].plays,0);
+}
+#[test]
 fn destinations_follow_device_identity_and_sd_ownership() {
     let targets = [target("goldie"), target("breadbin")];
     let mut l = Library::default();

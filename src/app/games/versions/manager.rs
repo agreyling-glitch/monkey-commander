@@ -439,7 +439,7 @@ impl Manager {
                     egui::Button::new("Check copies across sources…"),
                 )
                 .on_hover_text(
-                    "Compare all locations, including connected SD files and Assembly64 downloads.",
+                    "Compare all locations, including connected SD and USB files and Assembly64 downloads.",
                 )
                 .on_disabled_hover_text(if multiple {
                     "Wait for the current operation to finish."

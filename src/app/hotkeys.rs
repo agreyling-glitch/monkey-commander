@@ -336,6 +336,15 @@ pub fn with<R>(f: impl FnOnce(&Keymap) -> R) -> R {
     }
 }
 
+/// On Windows and Linux egui treats an unconsumed Ctrl+Q as Quit, including
+/// while a modal is loading. The application keymap owns that combination.
+pub(super) fn configure_quit(ctx: &egui::Context) {
+    if !cfg!(target_os = "macos") {
+        let quit = egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+        ctx.options_mut(|o| o.quit_shortcuts.retain(|shortcut| shortcut != &quit));
+    }
+}
+
 /// Menu text for the shortcut of `a`: the current keys of its command, or
 /// `fallback` for actions that are not reassignable (clipboard, Enter …).
 pub fn menu_key(a: &Action, fallback: &str) -> String {
@@ -688,6 +697,32 @@ mod tests {
         let map = Keymap::with_overrides(&saved);
         assert_eq!(map.action_for(&k(Key::F5)), Some(Action::Refresh));
         assert!(map.keys[map.index("copy").unwrap()].is_empty());
+    }
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn quick_view_cannot_close_the_window_during_a_modal_or_load() {
+        let ctx = egui::Context::default();
+        configure_quit(&ctx);
+        let modifiers = Modifiers::CTRL | Modifiers::COMMAND;
+        for loading in [true, false] {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers,
+                }],
+                ..Default::default()
+            };
+            let mut requested = false;
+            let mut out = ctx.run_ui(input, |_| {
+                if !loading {
+                    requested |= ctx.input_mut(|i| take_command(&mut i.events, "quick_view"));
+                }
+            });
+            out.textures_delta.clear();
+            assert_eq!(requested, !loading);
+            assert!(!out.viewport_output.values().flat_map(|v| &v.commands)
+                .any(|c| matches!(c, egui::ViewportCommand::Close)));
+        }
     }
 
     #[test]

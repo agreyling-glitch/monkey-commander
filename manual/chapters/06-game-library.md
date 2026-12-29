@@ -4,7 +4,29 @@ Open **Tools → Game Library…** to build a shelf of games and music. On a con
 
 ![Cover shelf with Saved games selected, launch controls, save thumbnails and version selector](../images/game-library.png "1146 0 31 1146 832 | 137 306 Filter the shelf to games with saves. | 856 101 Check the selected C64 above. | 426 742 Start fresh or continue a saved game. | 371 829 Pick the exact file and launch profile.")
 
-The library remembers where each file lives. You can organize it with the C64 switched off. Connect before you scan its SD card, play a game or load a save.
+The library remembers where each file lives. You can organize it and play local games in VICE with the C64 switched off. Connect before scanning an Ultimate’s storage, playing on that machine or loading a saved game.
+
+## Play a local game in VICE
+
+Set the executable once on this PC. Other games use the same path. You still review the selected file and confirm trust each time you launch. Start from **Game Library**. In the file panes, **F3** previews a file and **Enter** on a D64 opens the disk directory.
+
+1. Select a **D64** or **PRG** in the Game Library and choose **Play on…**. You can also right-click the game and choose **Play on… → VICE · This PC…**.
+2. Select **VICE** and check **Version & source**. Pick a local PC file. For an Ultimate or archive, copy the game to a local folder and add that folder to the library first. Working offline is supported.
+3. On first use, choose **Browse…** and select **x64sc.exe** or **x64.exe** from a trusted local VICE installation. Check the folder and choose **Use this executable**. This saves the path on this PC without downloading or starting anything.
+4. For a disk, **Attach only** puts the working copy in Drive 8 and waits for manual input. **Attach & start** starts its loader. A PRG uses **Start program**.
+5. Choose **Review launch…**. Verify the application, source and action. Confirm that you trust both files and choose **Open in VICE**. If either file changes, review it again.
+
+![VICE disk actions and the launch review button](../images/vice-disk.jpg "722 0 0 722 303 | 251 54 Attach only waits for your input in VICE. | 524 264 Review the executable and game before launching.")
+
+VICE runs as a separate application outside Monkey Commander’s Safe Mode. **Read only** blocks creating a working copy. The selected hardware default stays unchanged and a failed launch never falls back to an Ultimate. To play on hardware instead, select a connected machine and continue to the usual C64 review.
+
+Each launch uses a temporary copy. Save anything you need elsewhere in VICE. Close the emulator before exiting Monkey Commander so it can discard that copy.
+
+## Queue music from Game Library
+
+Select **Music**, choose a SID stored on this PC or the selected Ultimate, and use **Add to SID queue** beside Play or on its right-click menu. The player opens on that device. Adding a tune leaves the current program running and does not count as a play. **Play** opens the same subtune and target review as the file pane. After the Ultimate acknowledges playback, the library updates its play history. Closing the player returns you to the library.
+
+Use **Tools → SID player → Playlists** to save an ordered list for later. SID entries that only exist in an online catalogue keep their existing launch route. Use a local or Ultimate copy to include one in a playlist.
 
 ## Add your first games
 
@@ -13,6 +35,8 @@ Click **+** (Add games) at the top. Pick a source and check the status at the bo
 **Add folder…** scans a PC folder and its subfolders. Extract games from archives first. Start with a small folder so you can check the results before adding a collection.
 
 **Scan SD folder** searches the selected Ultimate over FTP. To limit the scan, make its SD folder the active pane before opening the library. If the folder belongs to another C64 or lies outside `/SD`, the scan starts at `/SD`. Hover over the command to check the path.
+
+**Scan USB folder…** lists the USB drives on the selected Ultimate. Open a drive such as **USB1**, then pick a folder such as **DEMOS** and click **Scan folder**. The scan includes subfolders. To scan the whole drive, click **Scan folder** at its top level. If the active pane is already inside a USB folder on this machine, the picker starts there. Use **Up** to choose another drive. If no drive appears, connect one to the Ultimate and click **Refresh folders**.
 
 **Assembly64…** opens the online catalogue. Select a supported file and choose **Add to Game Library**. The entry stays visible offline. Playing it downloads the file on demand. See **Assembly64** for how to keep a local copy.
 
@@ -117,7 +141,7 @@ Deleting a file in Windows leaves its entry on the shelf. If you moved one game,
 1. **Choose which folders to check**
    Open **Tools → Game Library… → Manage → Library Sources…**. Start from **All folders** to check the whole local library. To check just one collection, click **Choose existing folder…**, pick its folder and click **Show collection**.
 2. **Run the check**
-   Click **Find missing files…**. The scan checks local game and music entries, including every side of a disk set. It skips Ultimate SD, Assembly64, network shares and virtual locations. You can leave the C64 switched off.
+   Click **Find missing files…**. The scan checks local game and music entries, including every side of a disk set. It skips Ultimate SD and USB storage, Assembly64, network shares and virtual locations. You can leave the C64 switched off.
 3. **Read the results**
    **All** shows only entries that need attention. Click a status to filter the list or type part of a title, filename or path. Hover over a row to see all its paths.
 
@@ -130,7 +154,7 @@ Deleting a file in Windows leaves its entry on the shelf. If you moved one game,
 
 ### Select a batch
 
-![In this sample library four entries are missing and three can be selected with save protection on](../images/library-missing.jpg "1002 2 32 998 690 | 323 100 Check the folder and scan counts. | 297 201 Keep possible saves protected. | 153 259 Select eligible rows in the current results. | 572 330 Check for history or preferences. | 738 494 Identify the missing disk side. | 279 701 Review the selection count.")
+![In this sample library four entries are missing and three can be selected with save protection on](../images/library-missing.jpg "1002 2 32 998 690 | 323 100 Check the folder and totals. | 297 201 Protect possible saves. | 153 259 Select eligible rows. | 572 330 Check play history. | 738 494 Find the missing side. | 279 701 Review the selection count.")
 
 Tick individual entries or click **Select shown** to add every eligible result, including rows below the window. The count beside **Review removal…** includes earlier selections hidden by filters. **Clear selection** clears them all.
 
@@ -156,7 +180,7 @@ Use the two view icons at the top. **Cover shelf** shows box art with controls b
 
 Search by title or part of its original name, even after renaming a group. The search ignores case. Sort by **Title**, **Last played** or **Most played**. The genre menu appears as the library finds metadata. A specific genre excludes games with no genre recorded.
 
-Click the star beside a title to add it to **Favourites**. **Recently played** brings the latest launches to the top. For a particular copy, filter by **Local PC**, **Ultimate SD** or **Assembly64**. The same game can appear in all three.
+Click the star beside a title to add it to **Favourites**. **Recently played** brings the latest launches to the top. For a particular copy, filter by **Local PC**, **Ultimate SD / USB** or **Assembly64**. The same game can appear in all three. Use **Manage → Library Sources…** to narrow the list to one scanned folder.
 
 **All games** excludes standalone music. If a game disappears, clear the search, choose **All genres** and return to **All games**. For a lone SID or MOD, use **Music**.
 
@@ -178,7 +202,7 @@ Under **Cover shelf**, clear **Show cover badges** for plain covers or switch in
 | Favourites | A gold star applies to the whole title. Press **Ctrl+D** to toggle it. |
 | Saved games | Shows save and Monkey Freeze information. A play symbol means **Continue** is available for this version. |
 | Versions | **×2** means two distinct editions. Identical copies count once. A linked soundtrack does not add another game edition. |
-| Format and source | **D64 · PC** is a local disk image. **SD** means Ultimate storage and **A64** means Assembly64. |
+| Format and source | **D64 · PC** is a local disk image. **SD** and **USB** identify storage on the Ultimate. **A64** means Assembly64. |
 | Missing files | **Missing** means the local files are gone. **Incomplete** means only part of a disk set was found. |
 
 Local file checks run as you browse. An inaccessible folder can be offline. Reconnect the drive and run **Manage → Library Sources… → Find missing files…** before removing entries.
@@ -189,13 +213,14 @@ Right-click a cover or an inspector row. The game under the pointer becomes the 
 
 ![The game menu for a local copy of 10th Frame with C64 Goldie selected](../images/library-game-menu.jpg "1002 375 117 365 614 | 678 179 Check the source and destination. | 572 245 Launch the selected version. | 618 278 Pick a C64 for one launch. | 617 403 Inspect the versions. | 617 531 Enlarge or replace the cover. | 622 692 Review a library removal.")
 
-**Read the heading first.** In this example **10th Frame.crt** is on the PC. **Play** sends it to **C64 Goldie**. For an SD copy the heading names the Ultimate holding the file. For a disk set, check the disk number. Hover over the heading for the full path or release location.
+**Read the heading first.** In this example **10th Frame.crt** is on the PC. **Play** sends it to **C64 Goldie**. For an SD or USB copy the heading names the Ultimate holding the file. For a disk set, check the disk number. Hover over the heading for the full path or release location.
 
 If **Play** is dimmed, hover over it to find out why. You can still use the library and file commands. Short windows hide the section headings to make room for the commands.
 
 | To do this | Choose |
 |---|---|
 | Switch editions or compare locations | **Versions & copies**. A tick marks the current copy and a star marks the preferred one. Use **Select disk** for another side. For one file, choose **Manage versions…**. |
+| Prepare several sides for swapping | **Use as disk set** for a grouped edition on the selected Ultimate. |
 | Resume a game | **Continue** to review the latest playable save, or **Saved Games…** to browse. |
 | Adjust controls, lighting or a profile | **Game settings…**. Check the selected edition before changing a version override. |
 | Change the display name | **Rename title…** or **F2**. All editions share the new title. Filenames stay the same. |
@@ -207,45 +232,75 @@ The commands depend on the source and format. For an Assembly64 entry, use **Cop
 ## Play on the right C64
 
 1. **Select the destination**
-   Check the device at the top. If disconnected, click **Connect Ultimate…** at the bottom. An SD game needs the C64 that holds it.
+   Check the device at the top. If disconnected, click **Connect Ultimate…** at the bottom. An SD or USB game needs the C64 that holds it.
 2. **Select the edition**
    Click the title once. Check **Version**, the source and, for a disk set, the disk number. In the inspector, **Overview → Location** shows the path.
 3. **Choose how to start**
    Save any work on the target first. Starting a program or loading a save can reset that C64 and discard unsaved progress.
 
-| Button | Result |
+**Play** runs a PRG, P00, CRT or supported OneLoad64 BIN. For a PRG, **Enter** still uses **Play**. To check the destination first, choose **Play on…** from the game menu and review **Run program**. **Load only** stays unavailable until the Ultimate can confirm support.
+
+### Review a disk before playing
+
+On a larger window, the left side of the review shows the cover, the selected version and the connected Ultimates. Choose **Commands** to find a game action or recent mount, or **Queue** to check an operation. The shortcuts shown follow your keyboard settings. On smaller windows, close the review to reach the library toolbar.
+
+Switch between **Use as disk set** and **Play on…** to keep your disk order, starting side and drive while you decide how to start. Switching screens does not mount or reset anything. Changing **Version** starts a fresh review when that action is available. Check the target again. For a verified copy, the version is fixed to keep the launch tied to the files that passed verification.
+
+Select a disk and press **Enter** or click its launch button. **Play on** opens for that one side. Check the C64, file and drive before you confirm. Choose **Drive A** or **Drive B** to match the game’s instructions. Many loaders expect device 8, usually Drive A.
+
+| Action | What happens |
 | --- | --- |
-| Play | Runs a PRG, P00, CRT or supported OneLoad64 BIN. |
-| Mount & run | Mounts a D64 read-only in A, resets the C64 and runs the first readable PRG. |
-| Mount in A | Replaces the disk in A with a read-only image and leaves startup to you. |
+| **Mount only** | Inserts the image read-only. The C64 keeps running. Use this for a disk change or to type your own loading commands. |
+| **Mount & run** | Inserts the image read-only and starts the selected PRG when you confirm **Reset & run**. The reset ends the current program. |
 
-The library mounts D64, D71, D81, G64, G71 and firmware-supported G81 images. For a particular PRG on a D64, open the disk with **F3** in the file pane and choose the program there.
+A D64 opens with **Mount & run** selected when a readable program is available. Use **Mount in A** to open it with **Mount only** selected instead. Other formats default to **Mount only**. On D64, D71 and D81 images, click anywhere on a program row to select the loader. If two programs have the same name, check their PRG numbers and sizes. Monkey Commander remembers the exact directory entry you select. Read the highlighted reset warning and confirm the device, drive and program before choosing **Reset & run**.
 
-If you need to save high scores or work on a disk, use a writable copy through **C64 Ultimate…** in the file pane. A library mount always uses read-only mode, even if you previously mounted that path read/write in the pane.
+If the directory contains no readable PRG, **Mount only** is selected automatically. G64, G71 and firmware-supported G81 images also use **Mount only**. For automatic side controls, start with **Use as disk set** instead of opening one side.
+
+The drive must be enabled and either empty or holding a disk that Monkey Commander knows is read-only. Save any changes and eject writable, temporary or unknown mounts in **Drives** before continuing. If the disk or drive changes during review, check the new selection before trying again.
+
+If you need to save high scores or work on a disk, use a writable copy through **C64 Ultimate…** in the file pane. A library mount always uses read-only mode.
 
 ### Send one game to a second Ultimate
 
 Suppose the library normally plays on the living-room C64 and you want to try a game on the desk C64. Connect both machines and check their names in the device list.
 
 1. **Choose the file**
-   Right-click the game. Select a **Local PC** copy under **Versions & copies** if necessary. Reopen the menu and verify the filename. An SD entry can only run on the Ultimate holding that file.
+   Right-click the game. Select a **Local PC** copy under **Versions & copies** if necessary. Reopen the menu and verify the filename. An SD or USB entry can only run on the Ultimate holding that file.
 2. **Check the other machine**
-   Save any work on the desk C64. Point to **Play on…** and read the destinations under **Use once for this launch**. For a disk that only supports mounting, look for **Mount on…**.
+   Save any work on the desk C64. Point to **Play on…** and read the destinations under **Use once for this launch**. For a disk that defaults to **Mount only**, look for **Mount on…**.
 3. **Choose the desk C64**
-   Clicking the machine requests the action immediately. Follow any Monkey Freeze prompts. For a D64, this requests **Mount & run**. The device at the top of the library stays on the living-room C64.
+   For a PRG or disk, review the action on the desk C64 before confirming it. Other formats can start immediately. Follow any Monkey Freeze prompts. The device at the top of the library stays on the living-room C64.
 
 For a permanent preference, choose **Play on… → Set default C64** and select a machine. This selects the device without launching a game. The library uses it when you reopen from **Tools** with that device connected. Choose **No default** to clear the preference. Opening the library from a specific C64 selects that machine for the session.
 
 > [!TIP]
 > After a one-time launch, select the same C64 at the top before mounting disk 2 or loading a save. If the current device disconnects while another is connected, the selector reads **Offline**. Reconnect the original machine or choose another one explicitly.
 
+### Copy a game to another Ultimate
+
+Use **Copy to and play…** to keep a playable copy on the destination. For example, copy both sides of a game from the living-room C64 to the desk C64 while the desk C64 continues running. Your selected library version and default Ultimate stay the same.
+
+The queue’s verification bar counts files that passed SHA-256. Keep the original version selected to see its library panel beside the queue in a larger window. Use **Done** to leave the copy on the destination, or **Review launch** to check how to start it. Neither action starts the program.
+
+1. Select a PRG, a disk image or a complete disk version. Right-click the game or open **•••** and choose **Copy to and play…**. You can also press **Ctrl+P** with focus on the shelf or inspector and search for the title and destination.
+2. Check **From** and **To**. A PC or [Assembly64](#chapter-07) source needs one connected Ultimate. For a copy between two machines, connect both and select a different machine as the destination. Two addresses for the same device count as one machine.
+3. Choose **Browse…** to change the parent folder, then **Use folder**. Check **New folder** and every filename. If the folder exists, **Use new folder** suggests an unused name. You can still edit it. Existing files are never replaced.
+   If a folder name may be unreadable over FTP, choose **Use suggestion** or type a compatible name. For affected files, review **Copy as**, keep each extension and select **Use these filenames on the Ultimate**. The source names and game library entries stay unchanged.
+4. Choose **Copy & verify**. Open **File results** in the Operations Queue to follow each file. SHA-256 verification is required for every selected file, including extras. The copy never mounts a disk, starts a program or resets either C64.
+5. Choose **Done** to leave the copy on the device or **Review launch** to check the device and files again. Return with **Ctrl+J** while the completed job is still in the queue.
+
+For a set, select the starting side and drive. **Start set** mounts read-only and keeps the C64 running. **Join current** adopts a matching read-only side. For one disk, **Mount only** also leaves the current program running. To start a loader, choose **Mount & run**, select the PRG and confirm **Reset & run**. A standalone PRG has a separate **Run program** button. Save your work before using either run command.
+
+Clearing a finished entry or exiting Monkey Commander leaves the files on the Ultimate. To keep a permanent library entry, add the destination folder to your library.
+
 ### When Play is unavailable
 
 Hover over the launch button. **Checking this PRG version…** means the library is testing the local file for Monkey Freeze. Wait for that check, a pending scan or a save operation to finish. Resume a paused game before starting another.
 
-For an **Incomplete** set, a missing side cannot start. Other sides remain available. Choose **Locate replacement…** to repair the set before starting a game that will need all its disks.
+For an **Incomplete** local set, a missing side cannot start. Other sides remain available. Choose **Locate replacement…** to repair the local entry. For a grouped set on an Ultimate, use **Locate…** as described below.
 
-If both C64s have `/SD/Games/Quest.prg`, the path alone cannot tell you which copy you chose. Use **Versions** and hover over an entry to read its location. Select the matching device. To play on the other machine, use a PC copy or select a version stored on that machine.
+If both C64s have `/SD/Games/Quest.prg`, the path alone cannot tell you which copy you chose. Use **Versions** and hover over an entry to read its location. Select the matching device. To play on the other machine, use **Copy to and play…**, a PC copy or a version already on that machine.
 
 ### Change disks during play
 
@@ -253,9 +308,27 @@ Keep images of the same format in one folder. Names like `Quest (Disk 1 of 2).d6
 
 If you see two versions instead of a disk selector, check that the part before the disk label is identical, including capitalization. Put the label at the end, just before the extension. Use one or two digits, or a single letter. Disk numbers sort numerically, so disk 10 follows disk 9.
 
-Start on disk 1. When prompted, select disk 2 and click **Mount in A**. Return to the game and follow its prompt. **Mount & run** would restart the C64.
+For a PC copy, select the next disk when prompted. Open **Play on**, choose the same drive and confirm **Mount only**. Return to the game and follow its prompt.
 
-The library groups files during a scan. For drive B, custom ordering, or **Alt+Left** and **Alt+Right** swaps in Live View, create a separate set from the Ultimate FTP pane. See **C64 Ultimate → Switch disks during a game**.
+For swaps from Live View, keep the images together on one Ultimate. If the images have unrelated names, create a set from the C64 FTP pane as described in [Switch disks during a game](#chapter-04).
+
+1. **Choose one edition**
+   Select the verified C64 holding the files. In **Versions & copies**, choose its grouped edition. Open the game menu and choose **Use as disk set**. Check every side, especially if you keep copies on two machines.
+2. **Check the paths**
+   If a side is missing or repeats another image, choose **Locate…**. The list opens in that side’s folder on the same Ultimate. Click a folder to open it or use the up arrow to visit its parent. Disks marked **Already in this set** are unavailable.
+   Select the replacement image or type its full path, such as `/SD/Games/Quest/Side B.d64`. Leave out the FTP address. Click **Use disk** to recheck this set or **Cancel** to return to the disk order. Your files and the original library entry stay in place.
+3. **Set the order and drive**
+   Arrange the sides in the order the game asks for them. Choose drive A or B and the side to start on. Finish saving before replacing a disk.
+
+| If you want to… | Choose |
+| --- | --- |
+| Insert a side and keep the C64 running | **Start set**. This mounts the selected side read-only without a reset. |
+| Continue a game with a side already in the drive | Select that side, then **Join current**. The full path must match a member that Monkey Commander knows is mounted read-only. Joining leaves the drive and program alone. |
+| Start the game from a loader | **Mount & run…**. Review the ordered set in **Play on**, choose the PRG and confirm **Reset & run** when you are ready to restart the C64. |
+
+When the game asks for another disk, wait for drive activity to finish. In **Live View**, use **Previous disk** or **Next disk**, press **Alt+Left** or **Alt+Right**, or click the disk number to pick a side. If both drives have sets, the shortcuts use A first. You can also select a side from the C64 menu or that Ultimate’s Windows tray menu.
+
+The set is saved under **C64 → Disk sets…** after a successful start, join or run. Opening one disk separately and mounting it ends the active set on that drive. See [Switch disks during a game](#chapter-04) for saved sets and reconnecting.
 
 ### Play music
 
@@ -300,9 +373,9 @@ The sample library has three copies of **Agent USA.crt**. Read **Source** to tel
 
 The library compares local copies of the same title and format in the background using SHA-256. Identical copies share a version with a locations menu. All original files stay in place.
 
-In **Manage versions**, choose **Check copies across sources…** to read all versions of this title, including connected SD files and Assembly64 downloads. Use it when you need to know whether two files with the same name really are the same release.
+In **Manage versions**, choose **Check copies across sources…** to read all versions of this title, including connected SD and USB files and Assembly64 downloads. Use it when you need to know whether two files with the same name really are the same release.
 
-The comparison includes every side of a disk set in order. Different formats stay separate even if they play the same game. Empty, unreadable and oversized files stay separate too. The comparison limit is 64 MiB per local or SD file and 32 MiB per Assembly64 file.
+The comparison includes every side of a disk set in order. Different formats stay separate even if they play the same game. Empty, unreadable and oversized files stay separate too. The comparison limit is 64 MiB per local, SD or USB file and 32 MiB per Assembly64 file.
 
 Read **Checked … of … locations** above the buttons or in the status bar. Identical files appear together as **Copy 1 of 2**, **Copy 2 of 2** and so on. They count as one version. If some are unavailable, reconnect the relevant storage and run the check again. Results last for this session and a new scan clears them.
 
@@ -501,9 +574,30 @@ The library downloads public artwork and game indexes on first use. It matches g
 
 Use **Refresh indexes** to update the Libretro and Wikidata lists. A failed refresh keeps the previous entries. **Retry missing images** lets the shelf request pictures again as they come into view.
 
-Before going offline, browse the titles you want and open important pictures and synopses. Enable **Use cached artwork and data only** to stop new online lookups for artwork and details. Existing requests can finish. This setting leaves Assembly64 downloads and SD access independent.
+Before going offline, browse the titles you want and open important pictures and synopses. Enable **Use cached artwork and data only** to stop new online lookups for artwork and details. Existing requests can finish. This setting leaves Assembly64 downloads and Ultimate storage access independent.
 
 **Media cache** reports space used by downloaded images and synopses. **Clear cache… → Confirm clear** removes these files. Indexes, original pictures, saved matches and games are kept. Online browsing can download pictures again.
+
+## Take your library to another PC
+
+Open **Game Library → Manage → Portable library…** to make a verified ZIP or inspect one before importing it. This is useful when the games are already on a drive you will attach to the other PC.
+
+### Create a portable library
+
+1. Choose a local folder in **Save archive to**. The catalogue includes titles, versions, favourites, play history and links to media.
+2. Review **Artwork**. Available local covers are selected by default. **Named profiles** and **Saved games** are optional. Select individual supported standalone Monkey Freeze PRG saves. These may contain game memory and a screenshot. The sizes beside the selected items and the total above them show the uncompressed contents, including converted covers. The final ZIP size can differ.
+3. Choose **Create & verify**. Monkey Commander checks the ZIP and its SHA-256 hashes before publishing a new dated archive. Keep a separate copy of the original game files.
+
+Game media, ROMs, native and Action Replay checkpoints, expansion memory and recovery profiles stay out of the ZIP. Connections, credentials, Safe Mode and device locks stay on the original PC. Remote and Assembly64 entries travel as offline filenames.
+
+### Preview and open a separate copy
+
+1. On the receiving PC, choose **Preview import…** and select the ZIP. You can also use **Review import…** immediately after export. Only open archives from a trusted source. Hashes can detect damaged files but cannot establish who made the archive.
+2. Choose where to create the new **Imported library** folder. Use **Relink…** to point a media group at its local game folder and check the match count. **Clear** leaves a group offline. You can reconnect missing files later in **Library Sources**.
+3. Choose **Import as a copy**. Monkey Commander checks the archive again and writes to a new folder. The main library and existing files are kept. Importing does not apply a profile or start a game.
+4. Choose **Open imported copy** to switch libraries for this session. Use **Manage → Return to main library** to switch back. After restarting, use **Portable library… → Open imported folder…** and select the imported folder. Keep its catalogue, supporting files and `portable-origin.sha256` together.
+
+**Read only** allows archive preview. Creating and importing a library require permission to write new PC files.
 
 ## Back up the catalogue
 

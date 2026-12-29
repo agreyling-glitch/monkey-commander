@@ -106,7 +106,7 @@ fn inventory(lib: &Library) -> Vec<Source> {
             let remote = recorded
                 .cloned()
                 .cloned()
-                .unwrap_or_else(|| site.path(if path.starts_with("/SD/") { "/SD" } else { "/" }));
+                .unwrap_or_else(|| site.path(usb::volume(&path).unwrap_or(if path.starts_with("/SD/") { "/SD" } else { "/" })));
             Root::Ultimate(remote)
         } else {
             let direct = p.parent().unwrap_or(p);

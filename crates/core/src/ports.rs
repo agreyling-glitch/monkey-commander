@@ -43,6 +43,13 @@ pub trait FileSystem: Send + Sync + 'static {
 /// Starts background file operations (copy, move, delete, archive …).
 pub trait FileOps: Send + Sync + 'static {
     fn start(&self, spec: &OpSpec, waker: Waker) -> Job;
+
+    fn start_transfer(&self, spec: &OpSpec, waker: Waker, _verify: bool, retry: Option<crate::job::RetryPlan>) -> Job {
+        if retry.is_some() {
+            return Job::spawn(spec.title(), false, waker, |_| Err("Selective retry unavailable".into()));
+        }
+        self.start(spec, waker)
+    }
 }
 
 /// Keeps a directory watch alive; dropping it stops the watch.

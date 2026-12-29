@@ -9,6 +9,11 @@ use menu::{item, submenu};
 mod tests;
 
 pub(super) enum GameDialog {
+    Vice(Box<vice::Picker>),
+    StartSet,
+    StartCopy,
+    Disk(Box<disk_launch::Review>),
+    CopyPlay(Box<copy_play::Review>),
     Rename { title: String, focus: bool },
     Settings,
     Versions(versions::Manager),
@@ -51,7 +56,7 @@ pub(super) fn blocked(
     }
     if let Some((site, _)) = url::split(path) {
         if target.is_none_or(|t| t.site != site) {
-            return Some("Choose the Ultimate holding this SD file.");
+            return Some("Choose the Ultimate holding this file.");
         }
     } else if target.is_none() {
         return Some("Connect an Ultimate first.");
@@ -62,7 +67,7 @@ pub(super) fn blocked(
 impl Library {
     pub(super) fn resolve_destination(&mut self, targets: &[UltimateTarget]) {
         // An unavailable selection deliberately points past the list. Enter,
-        // saves and SD scans must never fall through to a different machine.
+        // saves and storage scans must never fall through to a different machine.
         self.target = self.active_device.as_ref().map_or(0, |id| {
             targets
                 .iter()
@@ -101,6 +106,14 @@ impl Library {
         let disk = self.disk;
         let game = &self.db.games[i];
         let path = &game.files[disk];
+        if game.release.is_none() && MediaAction::for_path(path)==Some(MediaAction::PlaySid) {
+            *cmd=Some(Command::Sid(t,path.clone(),true));
+            return;
+        }
+        if disk_launch::image(path) {
+            self.open_disk_review(t, false, run && ext(path) == "D64");
+            return;
+        }
         let (_, just_mount) = play_label(game, disk, run);
         let with_controls = !just_mount && !game.music();
         if with_controls
@@ -227,6 +240,8 @@ impl Library {
         let title = self.index.title(i);
         let fav = title.fav;
         let multiple = title.members.len() > 1;
+        let grouped = disk_launch::grouped(g);
+        let copy = copy_play::eligible(g);
         menu::header(ui, self, target, &location);
         if missing {
             menu::missing(ui);
@@ -242,6 +257,12 @@ impl Library {
             submenu(ui, Glyph::Microchip, route, 364., |ui| {
                 self.destination_menu(ui, targets, dirty, cmd)
             });
+        }
+        if grouped && item(ui, Glyph::Drive, "Use as disk set", "", wait) {
+            self.game_dialog = Some(GameDialog::StartSet);
+        }
+        if copy && item(ui, Glyph::Copy, "Copy to and play…", "", wait.or(self.frozen.then_some("Resume the paused game first."))) {
+            self.open_copy_play(targets, target);
         }
         if !audio {
             if self.freezer.can_resume(i, self.frozen) && !missing {
@@ -345,6 +366,13 @@ impl Library {
         dirty: &mut bool,
         cmd: &mut Option<Command>,
     ) {
+        if vice::eligible(&self.db.games[self.selected].files[self.disk]) {
+            let why = (self.job.is_some()||self.states.busy()).then_some("Wait for the current operation to finish.");
+            if item(ui,Glyph::Desktop,"VICE · This PC…","",why) {
+                self.open_vice();
+            }
+            menu_sep(ui);
+        }
         if !targets.is_empty() {
             menu_title(ui, "Use once for this launch");
             for t in targets {
@@ -354,7 +382,12 @@ impl Library {
                 if let Some(reason) = reason {
                     row.on_hover_text(format!("{label}\n{reason}"));
                 } else if row.on_hover_text(label).clicked() {
-                    self.play_selected(Some(t), true, cmd);
+                    let path = &self.db.games[self.selected].files[self.disk];
+                    if ext(path) == "PRG" || disk_launch::image(path) {
+                        self.open_disk_review(t.clone(), false, ext(path) == "D64");
+                    } else {
+                        self.play_selected(Some(t), true, cmd);
+                    }
                     ui.close();
                 }
             }
@@ -503,27 +536,65 @@ impl Library {
 
     pub(super) fn show_game_dialog(
         &mut self,
-        ui: &Ui,
-        target: Option<&UltimateTarget>,
+        ctx: &egui::Context,
+        targets: &[UltimateTarget],
         dirty: &mut bool,
         cmd: &mut Option<Command>,
     ) {
+        if matches!(self.game_dialog, Some(GameDialog::StartSet)) {
+            self.game_dialog = None;
+            self.review_grouped_disks(targets);
+        } else if matches!(self.game_dialog, Some(GameDialog::StartCopy)) {
+            self.game_dialog = None;
+            self.open_copy_play(targets, targets.get(self.target));
+        }
         let Some(mut dialog) = self.game_dialog.take() else {
             return;
         };
+        if let GameDialog::Vice(picker) = &mut dialog {
+            if !picker.show(ctx,self,targets) {
+                self.game_dialog=Some(dialog);
+            }
+            return;
+        }
         let i = self.selected;
         if i >= self.db.games.len() {
             return;
         }
         let mut close = false;
+        use workspace::{Nav, Page};
+        let page = match &dialog {
+            GameDialog::Disk(review) => Some(if review.editor { Page::Set } else { Page::Play }),
+            GameDialog::CopyPlay(_) => Some(Page::Copy),
+            _ => None,
+        };
+        let mut navigation = Nav::Stay;
         let mut modal = egui::Modal::new(Id::unique("library-title-action"));
-        if matches!(dialog, GameDialog::Versions(_) | GameDialog::Settings) {
-            modal = modal.frame(egui::Frame::popup(ui.style()).inner_margin(18));
+        if !matches!(dialog, GameDialog::Rename { .. }) {
+            modal = modal.frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18));
         }
-        let modal = modal.show(ui.ctx(), |ui| {
-            ui.set_width(425.);
+        let modal = modal.show(ctx, |ui| {
+            if let Some(page) = page.filter(|_| workspace::wide(ctx)) {
+                ui.set_width((ctx.content_rect().width() - 56.).min(954.));
+                let pinned = matches!(&dialog, GameDialog::Disk(review) if review.edition.is_some());
+                let (mut body, nav) = workspace::begin(ui, self, targets, page, pinned);
+                navigation = nav;
+                close = match &mut dialog {
+                    GameDialog::Disk(review) => review.show(&mut body, self, targets, cmd),
+                    GameDialog::CopyPlay(review) => review.show(&mut body, self, targets, cmd),
+                    _ => unreachable!(),
+                };
+                workspace::finish(ui, body, targets, page);
+                return;
+            }
+            ui.set_width(if page.is_some() {
+                (ui.ctx().content_rect().width() - 64.).clamp(300., 610.)
+            } else { 425. });
             let t = self.index.title(i);
             match &mut dialog {
+                GameDialog::StartSet | GameDialog::StartCopy | GameDialog::Vice(_) => close = true,
+                GameDialog::Disk(review) => close = review.show(ui, self, targets, cmd),
+                GameDialog::CopyPlay(review) => close = review.show(ui, self, targets, cmd),
                 GameDialog::Versions(manager) => {
                     close = manager.show(self, ui, dirty);
                 }
@@ -558,11 +629,46 @@ impl Library {
                     });
                 }
                 GameDialog::Settings => {
-                    close = settings::show(ui, self, target, dirty, cmd);
+                    close = settings::show(ui, self, targets.get(self.target), dirty, cmd);
                 }
             }
         });
         if !close && !modal.should_close() {
+            match navigation {
+                Nav::Stay => {}
+                Nav::Queue => *cmd = Some(Command::Queue),
+                Nav::Details => return,
+                Nav::Page(Page::Finder) => {
+                    *cmd = Some(Command::Finder);
+                    return;
+                }
+                Nav::Page(Page::Copy) => {
+                    self.open_copy_play(targets, targets.get(self.target));
+                    return;
+                }
+                Nav::Page(next) => {
+                    if let GameDialog::Disk(review) = &mut dialog {
+                        review.switch_page(next == Page::Set, &self.db.games[i]);
+                    }
+                }
+                Nav::Version(index) => {
+                    self.select_version(index);
+                    // Never carry a checked drive, destination or approved names to another version.
+                    if page == Some(Page::Copy) {
+                        self.open_copy_play(targets, targets.get(self.target));
+                    } else if page == Some(Page::Set) && disk_launch::grouped(&self.db.games[index]) {
+                        self.review_grouped_disks(targets);
+                    } else if let Some(selection) = finder::Selection::capture(self, targets) {
+                        let action = finder::LibraryAction::Play;
+                        if let Some(dest) = targets.get(self.target).into_iter().chain(targets)
+                            .find(|t| selection.offers(action,t))
+                            && let Err(problem) = selection.open(self,targets,action,dest) {
+                            self.status = problem;
+                        }
+                    }
+                    return;
+                }
+            }
             self.game_dialog = Some(dialog);
         }
     }

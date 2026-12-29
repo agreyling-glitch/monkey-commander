@@ -71,7 +71,7 @@ fn validate(db: &Collection) -> Result<(), String> {
     Ok(())
 }
 
-fn decode(data: &[u8]) -> Result<Collection, String> {
+pub(in crate::app::games) fn decode(data: &[u8]) -> Result<Collection, String> {
     let db = serde_json::from_slice(data).map_err(|e| format!("Cannot read library: {e}"))?;
     validate(&db)?;
     Ok(db)

@@ -761,6 +761,15 @@ impl MonkeyCommanderApp {
                 && ui.button("Add to Game Library").on_hover_text(&file.path).clicked() {
                 b.status = self.games.add_release(r.clone(),file.clone());
             }
+            if let Some(file) = b.entries.get(b.file).filter(|_| b.visible(b.file))
+                && games::delivery::playable(Path::new(&file.path))
+                && ui.button("Copy to and play…").on_hover_text("Review this edition and copy it to a new Ultimate folder.").clicked()
+            {
+                match games::delivery::Panel::from_release(&self.ultimate_sessions, target, r.clone(), file.clone()) {
+                    Ok(panel) => self.modal = Modal::Edition(Box::new(panel)),
+                    Err(error) => b.status = error,
+                }
+            }
             if ui
                 .selectable_value(&mut b.runnable, false, tr!("Все", "All"))
                 .clicked()

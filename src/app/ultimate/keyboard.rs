@@ -34,6 +34,7 @@ pub(super) struct KeyboardCapture {
     pub(super) quick_mask: u16,
     pub(super) quick_slot: Option<u8>,
     pub(super) quick_busy: bool,
+    pub(super) firewall_busy: bool,
     worker: Option<Keyboard>,
     #[cfg(windows)]
     priority: monkey_commander_infra::ultimate::live::LatencyProfile,
@@ -450,7 +451,7 @@ impl KeyboardCapture {
 
     pub(super) fn capture_keys(&mut self, raw: &mut RawInput) -> bool {
         let focused = viewer_focused(raw);
-        if self.quick_busy {
+        if self.quick_busy || self.firewall_busy {
             self.suspend_for_menu();
             self.disk_down = [false; 2];
             self.checkpoint_down = [false; 2];

@@ -17,11 +17,21 @@ use suppaftp::list::{File as ListItem, ListParser};
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, ImplFtpStream, NativeTlsConnector, NativeTlsFtpStream, Status, TlsStream, TransferStream};
 
+pub(crate) mod backup_names;
 mod listing_cache;
+mod staged;
 use listing_cache::ListingCache;
+pub(crate) use staged::publication_uncertain;
 use monkey_commander_domain::Entry;
 
 type Stream = NativeTlsFtpStream;
+
+#[derive(PartialEq, Eq)]
+enum Listing {
+    Browse,
+    Strict,
+    Backup,
+}
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -79,10 +89,32 @@ fn open_stream(site: &Site, login: &Login) -> Result<Stream, ConnectError> {
 }
 
 pub fn connect(site: &Site, login: Login) -> Result<PathBuf, ConnectError> {
+    connect_inner(site, login, None)
+}
+
+/// Register the guarded controller with the login itself. A file worker must
+/// never see a newly connected Ultimate as an ordinary writable FTP server.
+pub fn connect_ultimate(
+    site: &Site, login: Login, client: crate::ultimate::UltimateClient,
+) -> Result<(PathBuf, Arc<crate::ultimate::UltimateClient>), ConnectError> {
+    if site.protocol != Protocol::Ftp { return Err(failed("Ultimate requires FTP")); }
+    let client = Arc::new(client);
+    let home = connect_inner(site, login, Some(client.clone()))?;
+    Ok((home, client))
+}
+
+fn connect_inner(
+    site: &Site, login: Login, client: Option<Arc<crate::ultimate::UltimateClient>>,
+) -> Result<PathBuf, ConnectError> {
+    let _guard = device_activity(site, client.as_deref()).map_err(failed)?;
+    if client.is_some() { crate::ultimate::access::remember_ftp(&site.host, site.port); }
     let mut ftp = open_stream(site, &login)?;
     let home = ftp.pwd().unwrap_or_else(|_| "/".into());
     let mlsd = ftp.feat().map(|f| f.contains_key("MLST")).unwrap_or(false);
-    let conn = Conn { site: site.clone(), login, ultimate: Mutex::new(None), control: Mutex::new(Some(ftp)), listings: Mutex::default(), mlsd };
+    if let Some(client) = &client {
+        client.connected_protection().map_err(failed)?;
+    }
+    let conn = Conn { site: site.clone(), login, ultimate: Mutex::new(client), control: Mutex::new(Some(ftp)), listings: Mutex::default(), mlsd };
     registry().lock().unwrap().insert(site.clone(), Arc::new(conn));
     Ok(site.path(if home.starts_with('/') { &home } else { "/" }))
 }
@@ -90,6 +122,7 @@ pub fn connect(site: &Site, login: Login) -> Result<PathBuf, ConnectError> {
 pub fn disconnect(site: &Site) {
     let conn = registry().lock().unwrap().remove(site);
     if let Some(c) = conn {
+        let Ok(_guard) = c.activity() else { return };
         if let Some(mut ftp) = c.control.lock().unwrap().take() {
             let _ = ftp.quit();
         }
@@ -115,6 +148,8 @@ pub fn is_connected(site: &Site) -> bool {
 
 /// Give this authenticated FTP connection its explicitly selected Ultimate control endpoint.
 pub fn register_ultimate(site: &Site, client: crate::ultimate::UltimateClient) -> io::Result<Arc<crate::ultimate::UltimateClient>> {
+    let _guard = client.activity()?;
+    crate::ultimate::access::remember_ftp(&site.host, site.port);
     if site.protocol != Protocol::Ftp { return Err(io::ErrorKind::InvalidInput.into()); }
     let client = Arc::new(client);
     *session(site)?.ultimate.lock().unwrap() = Some(Arc::clone(&client));
@@ -133,12 +168,66 @@ pub(crate) fn ultimate_client(site: &Site) -> Option<Arc<crate::ultimate::Ultima
     session(site).ok()?.ultimate.lock().unwrap().clone()
 }
 
+// Retain the protocol status independently of the server's free-form text.
+#[derive(Debug)]
+struct Aborted451(String);
+
+impl std::fmt::Display for Aborted451 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Aborted451 {}
+
+pub(crate) fn is_451(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|e| e.is::<Aborted451>())
+}
+
+struct SdRead {
+    path: String,
+    backup: bool,
+}
+
+impl SdRead {
+    fn new(path: &str, ultimate: bool, backup: bool) -> Option<Self> {
+        let path = path.trim_end_matches('/');
+        let volume = path.strip_prefix('/')?.split('/').next()?;
+        (ultimate && volume.eq_ignore_ascii_case("SD"))
+            .then(|| Self { path: path.to_owned(), backup })
+    }
+
+    fn explain(error: io::Error, context: Option<&Self>) -> io::Error {
+        let Some(ctx) = context.filter(|_| is_451(&error)) else { return error };
+        let path = &ctx.path;
+        let mut message = if path.eq_ignore_ascii_case("/SD") || path.eq_ignore_ascii_case("/SD/SD") {
+            trf!("Не удалось прочитать {path}. Возможно, слот пуст, карта не читается или ещё не готова. Проверьте карту и повторите попытку.",
+                "Cannot read {path}. The SD slot may be empty, or the card may be unreadable or not ready. Check the card and try again.")
+        } else {
+            trf!("Не удалось прочитать {path}. Проверьте SD-карту и доступность этого пути, затем повторите попытку.",
+                "Cannot read {path}. Check the SD card and make sure this path is accessible, then try again.")
+        };
+        if ctx.backup {
+            message.push_str(tr!(" Чтобы сохранить только другие накопители, снимите отметку SD.",
+                " To back up only other storage, deselect SD."));
+        }
+        io::Error::other(Aborted451(format!("{message} {error}")))
+    }
+}
+
 fn to_io(e: FtpError) -> io::Error {
     match e {
         FtpError::ConnectionError(io) => io,
         FtpError::UnexpectedResponse(r) => {
             let text = String::from_utf8_lossy(&r.body).trim().to_string();
             let kind = match r.status {
+                Status::ActionAborted => {
+                    let detail = text.strip_prefix("451 ").or_else(|| text.strip_prefix("451-")).unwrap_or(&text);
+                    let message = match detail.trim() {
+                        "" | "451" => "FTP 451".to_owned(),
+                        reason => format!("FTP 451 · {reason}"),
+                    };
+                    return io::Error::other(Aborted451(message));
+                }
                 Status::FileUnavailable => io::ErrorKind::NotFound,
                 Status::BadFilename | Status::NotLoggedIn => io::ErrorKind::PermissionDenied,
                 _ => io::ErrorKind::Other,
@@ -155,7 +244,43 @@ fn broken(e: &FtpError) -> bool {
         || matches!(e, FtpError::UnexpectedResponse(r) if r.status.code() == 421)
 }
 
+type DeviceActivity = Option<crate::ultimate::access::Activity>;
+
+fn device_activity(site: &Site, client: Option<&crate::ultimate::UltimateClient>) -> io::Result<DeviceActivity> {
+    use crate::ultimate::access;
+    if let Some(client) = client {
+        return client.activity().map(Some);
+    }
+    if access::known_ftp(&site.host, site.port) { return access::begin().map(Some); }
+    Ok(None)
+}
+
+/// Drop sockets without a final QUIT after the offline boundary.
+pub fn drop_ultimate_sessions() {
+    registry().lock().unwrap().retain(|site,conn| {
+        conn.ultimate.lock().unwrap().is_none() && !crate::ultimate::access::known_ftp(&site.host,site.port)
+    });
+}
+
 impl Conn {
+    fn activity(&self) -> io::Result<DeviceActivity> {
+        device_activity(&self.site,self.ultimate.lock().unwrap().as_deref())
+    }
+    fn check_route(&self, write: bool) -> io::Result<()> {
+        if let Some(client) = self.ultimate.lock().unwrap().as_ref() {
+            client.check_route(write).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+        }
+        Ok(())
+    }
+
+    fn verify_route(&self, write: bool) -> io::Result<()> {
+        let client = self.ultimate.lock().unwrap().clone();
+        if let Some(client) = client {
+            client.check_reconnect(write).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e))?;
+        }
+        Ok(())
+    }
+
     fn invalidate_listing(self: &Arc<Self>, path: &str) {
         self.listings.lock().unwrap().invalidate(path);
         // A transfer can finish after its pane disconnected and logged back in.
@@ -165,13 +290,16 @@ impl Conn {
         }
     }
 
-    /// Do not replay an ambiguous mutation after losing its reply. The D64
-    /// transaction reconciles the staging and backup names before recovering.
+    /// Do not replay an ambiguous mutation after losing its reply. Recover
+    /// by inspecting the staging and backup names instead.
     fn once<R>(&self, f: impl FnOnce(&mut Stream) -> Result<R, FtpError>) -> io::Result<R> {
+        let _guard = self.activity()?;
         let mut control = self.control.lock().unwrap();
         if control.is_none() {
+            self.verify_route(true)?;
             *control = Some(open_stream(&self.site, &self.login).map_err(|e| io::Error::other(e.to_string()))?);
         }
+        self.check_route(true)?;
         let result = f(control.as_mut().unwrap());
         if result.as_ref().is_err_and(|e| broken(e)) {
             *control = None;
@@ -181,11 +309,14 @@ impl Conn {
     }
     /// Run `f` on the control connection, reconnecting once if it broke.
     fn with<R>(&self, mut f: impl FnMut(&mut Stream) -> Result<R, FtpError>) -> io::Result<R> {
+        let _guard = self.activity()?;
         let mut guard = self.control.lock().unwrap();
         for attempt in 0..2 {
             if guard.is_none() {
+                self.verify_route(false)?;
                 *guard = Some(open_stream(&self.site, &self.login).map_err(|e| io::Error::new(io::ErrorKind::NotConnected, e.to_string()))?);
             }
+            self.check_route(false)?;
             match f(guard.as_mut().expect("just connected")) {
                 Ok(v) => return Ok(v),
                 Err(e) if broken(&e) => {
@@ -245,17 +376,34 @@ impl Remote {
     }
 
     /// A replaced login can have a different root even for the same FTP URL.
+    pub(crate) fn check_session(&self) -> io::Result<()> {
+        if Arc::ptr_eq(&session(&self.site)?, &self.conn) {
+            Ok(())
+        } else {
+            Err(not_connected(&self.site))
+        }
+    }
+
     pub(crate) fn current_ultimate(&self) -> Option<Arc<crate::ultimate::UltimateClient>> {
         let active = registry().lock().unwrap();
         if !Arc::ptr_eq(active.get(&self.site)?, &self.conn) { return None; }
         self.conn.ultimate.lock().unwrap().clone()
     }
 
+    /// Snapshot scans cannot silently omit a directory entry the panel could not parse.
+    pub(crate) fn verified_list(&self) -> io::Result<Vec<(String, Stat)>> {
+        self.read_listing(&self.path, true)
+    }
+
     /// Reliable absence for transactions: a listing failure cannot mean a name is free.
     pub(crate) fn entry(&self) -> io::Result<Option<Stat>> {
         let (dir, name) = parent_and_name(&self.path);
-        let mut entries = self.raw_list(&dir)?.into_iter().filter(|(n, _)| n.eq_ignore_ascii_case(&name));
-        let first = entries.next().map(|(_, s)| s);
+        Self::find_entry(&self.read_listing(&dir, true)?, &name)
+    }
+
+    fn find_entry(rows: &[(String, Stat)], name: &str) -> io::Result<Option<Stat>> {
+        let mut entries = rows.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        let first = entries.next().map(|(_, s)| s.clone());
         if entries.next().is_some() { return Err(io::Error::other("Ambiguous FTP filename")); }
         Ok(first)
     }
@@ -282,6 +430,7 @@ impl Remote {
     pub(crate) fn panel_listing(
         &self, refresh: bool, cancel: &AtomicBool, fetch: impl FnOnce() -> io::Result<Vec<Entry>>,
     ) -> io::Result<Vec<Entry>> {
+        self.conn.check_route(false)?;
         let ticket = {
             let mut cache = self.conn.listings.lock().unwrap();
             if !refresh && let Some(rows) = cache.get(&self.path) {
@@ -299,19 +448,59 @@ impl Remote {
 
     /// Raw listing of `dir`: MLSD when the server has it, LIST otherwise.
     fn raw_list(&self, dir: &str) -> io::Result<Vec<(String, Stat)>> {
+        self.read_listing(dir, false)
+    }
+
+    /// Browsing can tolerate an unknown row. When publishing or recovering a
+    /// file, an unrecognised row could be the very name we need to protect.
+    fn read_listing(&self, dir: &str, strict: bool) -> io::Result<Vec<(String, Stat)>> {
         let mlsd = self.conn.mlsd;
-        let lines = self.conn.with(|ftp| if mlsd { ftp.mlsd(Some(dir)) } else { ftp.list(Some(dir)) })?;
+        let lines = self.conn.with(|ftp| if mlsd { ftp.mlsd(Some(dir)) } else { ftp.list(Some(dir)) })
+            .map_err(|e| SdRead::explain(e, self.sd_read(dir, false).as_ref()))?;
+        let mode = if strict { Listing::Strict } else { Listing::Browse };
+        let entries=Self::parse_listing(dir, mlsd, mode, lines)?;
+        if let Some(client)=self.conn.ultimate.lock().unwrap().as_ref(){
+            client.record(crate::ultimate::access::Observed::Files);
+        }
+        Ok(entries)
+    }
+
+    fn parse_listing(dir: &str, mlsd: bool, mode: Listing, lines: Vec<String>) -> io::Result<Vec<(String, Stat)>> {
+        let strict = mode != Listing::Browse;
         let mut out = Vec::new();
         for line in lines {
-            let parsed = if mlsd { ListParser::parse_mlsd(&line) } else { line.parse::<ListItem>() };
-            let Ok(item) = parsed else { continue };
-            // MLSD also reports the folder itself and its parent
-            let name = item.name().rsplit('/').next().unwrap_or("").to_string();
-            let self_or_parent = mlsd && {
-                let lower = line.to_ascii_lowercase();
-                lower.contains("type=cdir") || lower.contains("type=pdir")
+            if line.is_empty() || !mlsd && line.strip_prefix("total ").is_some_and(|n| n.parse::<u64>().is_ok()) {
+                continue;
+            }
+            let invalid = || io::Error::new(io::ErrorKind::InvalidData, trf!(
+                "Не удалось проверить список файлов FTP в {dir}.", "Cannot verify the FTP directory listing for {dir}."
+            ));
+            if mlsd {
+                let facts = line.split_once("; ").map(|(facts, _)| facts).unwrap_or("");
+                if mode == Listing::Backup && !backup_names::valid_facts(facts) { return Err(invalid()); }
+                if facts.split(';').any(|f| f.eq_ignore_ascii_case("type=cdir") || f.eq_ignore_ascii_case("type=pdir")) {
+                    continue;
+                }
+                if strict && facts.is_empty() { return Err(invalid()); }
+            }
+            let parsed = if mlsd {
+                ListParser::parse_mlsd(&line)
+            } else if mode == Listing::Backup {
+                // File::from_str also tries MLST, which accepts a malformed LIST row as a filename.
+                ListParser::parse_posix(&line).or_else(|_| ListParser::parse_dos(&line))
+            } else {
+                line.parse::<ListItem>()
             };
-            if name.is_empty() || name == "." || name == ".." || self_or_parent {
+            let Ok(item) = parsed else {
+                if strict { return Err(invalid()); }
+                continue;
+            };
+            if mode == Listing::Backup && !backup_names::exact_name(&line, mlsd, &item) {
+                return Err(invalid());
+            }
+            let name = item.name().rsplit('/').next().unwrap_or("").to_string();
+            if strict && (name.is_empty() || name.contains(char::REPLACEMENT_CHARACTER)) { return Err(invalid()); }
+            if name.is_empty() || name == "." || name == ".." {
                 continue;
             }
             out.push((name, stat_of(&item)));
@@ -340,6 +529,8 @@ impl Remote {
                     other => other,
                 })
             }
+            // An aborted parent listing cannot establish that a name is free.
+            Err(e) if is_451(&e) => Err(e),
             // the parent cannot be listed (no permission): ask about the item itself
             Err(_) if self.opens_as_dir(&self.path) => Ok(Some(Stat { is_dir: true, ..Stat::default() })),
             Err(_) => match self.conn.with(|ftp| ftp.size(&self.path)) {
@@ -370,57 +561,88 @@ impl Remote {
     }
 
     pub fn mkdir(&self) -> io::Result<()> {
-        self.changed(self.conn.with(|ftp| ftp.mkdir(&self.path)))
+        crate::safety::check_file(&self.site.path(&self.path), false).map_err(io::Error::other)?;
+        self.changed(self.conn.once(|ftp| ftp.mkdir(&self.path)))
     }
 
     pub fn remove_file(&self) -> io::Result<()> {
-        self.changed(self.conn.with(|ftp| ftp.rm(&self.path)))
+        crate::safety::check_file(&self.site.path(&self.path), true).map_err(io::Error::other)?;
+        self.changed(self.conn.once(|ftp| ftp.rm(&self.path)))
     }
 
     pub fn remove_dir(&self) -> io::Result<()> {
-        self.changed(self.conn.with(|ftp| ftp.rmdir(&self.path)))
+        crate::safety::check_file(&self.site.path(&self.path), true).map_err(io::Error::other)?;
+        self.changed(self.conn.once(|ftp| ftp.rmdir(&self.path)))
     }
 
     pub fn rename(&self, to: &Remote) -> io::Result<()> {
-        let result = self.conn.with(|ftp| ftp.rename(&self.path, &to.path));
+        crate::safety::check_file(&self.site.path(&self.path), true).map_err(io::Error::other)?;
+        let result = self.conn.once(|ftp| ftp.rename(&self.path, &to.path));
         self.conn.invalidate_listing(&self.path);
         to.changed(result)
     }
 
     pub fn create_new(&self) -> io::Result<()> {
+        crate::safety::check_file(&self.site.path(&self.path), false).map_err(io::Error::other)?;
         if self.lstat()?.is_some() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, tr!("Файл уже существует", "The file already exists")));
         }
         self.writer()?.finish()
     }
 
-    fn transfer_conn(&self) -> io::Result<Stream> {
-        open_stream(&self.site, &self.conn.login).map_err(|e| io::Error::new(io::ErrorKind::NotConnected, e.to_string()))
+    fn transfer_conn(&self, write: bool) -> io::Result<(Stream,DeviceActivity)> {
+        let guard = self.conn.activity()?;
+        self.check_session()?;
+        self.conn.verify_route(write)?;
+        open_stream(&self.site, &self.conn.login).map(|stream|(stream,guard)).map_err(|e| io::Error::new(io::ErrorKind::NotConnected, e.to_string()))
     }
 
     pub fn reader(&self) -> io::Result<Box<dyn Read + Send>> {
-        let mut ftp = self.transfer_conn()?;
-        let data = ftp.retr_as_stream(&self.path).map_err(to_io)?;
-        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp), upload: None }))
+        self.open_reader(self.transfer_conn(false)?, &self.path, false)
+    }
+
+    fn sd_read(&self, path: &str, backup: bool) -> Option<SdRead> {
+        SdRead::new(path, self.conn.ultimate.lock().unwrap().is_some(), backup)
+    }
+
+    fn open_reader(&self, (mut ftp, guard): (Stream,DeviceActivity), wire_path: &str, backup: bool) -> io::Result<Box<dyn Read + Send>> {
+        let sd = self.sd_read(&self.path, backup);
+        let data = ftp.retr_as_stream(wire_path).map_err(|e| SdRead::explain(to_io(e), sd.as_ref()))?;
+        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp), upload: None, sd, _guard:guard }))
     }
 
     pub fn writer(&self) -> io::Result<Box<dyn RemoteWriter>> {
-        let mut ftp = self.transfer_conn()?;
+        crate::safety::check_file(&self.site.path(&self.path), false).map_err(io::Error::other)?;
+        let (mut ftp, guard) = self.transfer_conn(true)?;
         let data = self.changed(ftp.put_with_stream(&self.path).map_err(to_io))?;
-        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp), upload: Some((self.conn.clone(), self.path.clone())) }))
+        Ok(Box::new(FtpFile { data: Some(data), ftp: Some(ftp), upload: Some((self.conn.clone(), self.path.clone())), sd: None, _guard:guard }))
     }
 }
 
 /// One file transfer with its own connection.
 struct FtpFile<T: TlsStream> {
+    _guard: DeviceActivity,
     data: Option<TransferStream<T>>,
     ftp: Option<ImplFtpStream<T>>,
     upload: Option<(Arc<Conn>, String)>,
+    sd: Option<SdRead>,
 }
 
 impl<T: TlsStream + Send + 'static> Read for FtpFile<T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.data.as_mut().ok_or(io::ErrorKind::BrokenPipe)?.read(buf)
+        if buf.is_empty() { return Ok(0); }
+        let Some(data) = self.data.as_mut() else { return Ok(0) };
+        let read = data.read(buf);
+        // A data socket closing does not confirm RETR. At EOF consume the
+        // server's completion reply explicitly instead of losing it in Drop.
+        // Never let a lost control reply look like a tolerated TLS data EOF.
+        if matches!(read, Ok(0)) || read.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::UnexpectedEof) {
+            self.data.take().unwrap().finish().map_err(|e| {
+                let err = to_io(e);
+                if is_451(&err) { SdRead::explain(err, self.sd.as_ref()) } else { io::Error::other(err) }
+            })?;
+        }
+        read
     }
 }
 
@@ -462,9 +684,59 @@ impl<T: TlsStream> Drop for FtpFile<T> {
 
 #[cfg(test)]
 mod tests {
+    use super::{FtpError, SdRead, Status, is_451, to_io, tr};
     use crate::net::{check_dir, read_dir, stat, tree_size};
     use std::fs;
     use std::sync::atomic::AtomicBool;
+    use suppaftp::types::Response;
+
+    fn reply(status: Status, text: &str) -> std::io::Error {
+        to_io(FtpError::UnexpectedResponse(Response::new(status, text.as_bytes().to_vec())))
+    }
+
+    #[test]
+    fn sd_root_451_preserves_server_reason_and_scopes_the_backup_hint() {
+        for path in ["/SD", "/sd/", "/SD/SD"] {
+            for backup in [false, true] {
+                let context = SdRead::new(path, true, backup);
+                let err = SdRead::explain(reply(Status::ActionAborted, "451 Unable to open directory\r\n"), context.as_ref());
+                assert!(is_451(&err));
+                let message = err.to_string();
+                assert_eq!(message.matches("451").count(), 1);
+                assert!(message.contains("Unable to open directory"));
+                assert!(message.contains(tr!("слот пуст", "slot may be empty")));
+                assert_eq!(message.contains(tr!("снимите отметку SD", "deselect SD")), backup);
+            }
+        }
+    }
+
+    #[test]
+    fn sd_child_451_identifies_the_failed_path_without_claiming_an_empty_slot() {
+        for path in ["/SD/SD/Saves", "/SD/Saves/Score.prg"] {
+            let context = SdRead::new(path, true, true);
+            let err = SdRead::explain(reply(Status::ActionAborted, ""), context.as_ref());
+            assert!(is_451(&err));
+            let message = err.to_string();
+            assert!(message.contains("FTP 451") && message.contains(path));
+            assert!(!message.contains(tr!("слот пуст", "slot may be empty")));
+        }
+    }
+
+    #[test]
+    fn ftp_451_uses_the_reply_code_and_only_ultimate_sd_paths_get_card_advice() {
+        for (path, ultimate) in [("/SD", false), ("/SD2", true), ("/USB1/SD", true), ("/", true)] {
+            let context = SdRead::new(path, ultimate, true);
+            let err = SdRead::explain(reply(Status::ActionAborted, "Device busy"), context.as_ref());
+            assert!(is_451(&err));
+            assert_eq!(err.to_string(), "FTP 451 · Device busy");
+        }
+        let context = SdRead::new("/SD", true, true);
+        let err = SdRead::explain(reply(Status::FileUnavailable, "550 Missing 451.prg"), context.as_ref());
+        assert!(!is_451(&err));
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(err.to_string(), "550 Missing 451.prg");
+        assert!(!is_451(&std::io::Error::other("451 Unable to open directory")));
+    }
 
     #[test]
     fn panes_reuse_listings_and_refresh_after_changes() {

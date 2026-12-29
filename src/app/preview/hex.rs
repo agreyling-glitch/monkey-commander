@@ -2,11 +2,12 @@ use super::*;
 use monkey_commander_domain::petscii::CharacterSet;
 use std::fmt::Write as _;
 use std::io;
+mod basic;
 
 const ROW_BYTES: usize = 16;
 pub(super) const LIMIT: usize = 512 * 1024;
 
-pub(super) fn load(path: &Path, cancel: &AtomicBool, prg: bool) -> io::Result<(Vec<u8>, String)> {
+pub(in crate::app) fn load(path: &Path, cancel: &AtomicBool, prg: bool) -> io::Result<(Vec<u8>, String)> {
     let (mut bytes, total) = if is_remote(path) {
         monkey_commander_infra::xfer::read_limited(path, LIMIT + 1)?
     } else {
@@ -51,7 +52,11 @@ fn row(offset: usize, bytes: &[u8], charset: CharacterSet) -> String {
 }
 
 #[derive(Default)]
-pub(super) struct Navigation {
+pub(in crate::app) struct Navigation {
+    basic: Option<basic::Listing>,
+    detected: bool,
+    tab: usize,
+    jump: Option<usize>,
     open: bool,
     address: bool,
     anchor: Option<usize>,
@@ -348,7 +353,103 @@ fn colored_row(
     job
 }
 
-pub(super) fn show(ui: &mut egui::Ui, bytes: &[u8], prg: bool, nav: &mut Navigation, height: f32) {
+pub(in crate::app) fn show(
+    ui: &mut egui::Ui,
+    bytes: &[u8],
+    prg: bool,
+    nav: &mut Navigation,
+    height: f32,
+) {
+    viewer(ui, bytes, prg, nav, height, false);
+}
+
+pub(in crate::app) fn show_disk(
+    ui: &mut Ui,
+    bytes: &[u8],
+    prg: bool,
+    nav: &mut Navigation,
+    height: f32,
+) {
+    viewer(ui, bytes, prg, nav, height, true);
+}
+
+fn viewer(ui: &mut Ui, bytes: &[u8], prg: bool, nav: &mut Navigation, height: f32, disk: bool) {
+    if !nav.detected {
+        nav.detected = true;
+        nav.basic = prg.then(|| basic::Listing::parse(bytes)).flatten();
+        nav.tab = usize::from(nav.basic.is_none());
+    }
+    if ui.input(|i| i.modifiers.ctrl && (i.key_pressed(Key::G) || i.key_pressed(Key::F))) {
+        nav.tab = 1;
+    }
+    if disk {
+        ui.horizontal_wrapped(|ui| {
+            egui::Frame::new()
+                .fill(INPUT_BG())
+                .corner_radius(rad(7.))
+                .inner_margin(3)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.;
+                        for (i, label) in ["BASIC V2", "Hex", "PETSCII"].into_iter().enumerate() {
+                            let enabled = i != 0 || nav.basic.is_some();
+                            if ui
+                                .add_enabled_ui(enabled, |ui| {
+                                    crate::app::disk_tools::segment(ui, nav.tab == i, label)
+                                        .on_disabled_hover_text("This entry has no recognized BASIC V2 listing. Use Hex or PETSCII.")
+                                        .clicked()
+                                })
+                                .inner
+                            {
+                                nav.tab = i;
+                            }
+                        }
+                    });
+                });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.colored_label(TEAL, "Preview only");
+                crate::app::backup::icon(ui, Glyph::Eye, TEAL);
+            });
+        });
+        if nav.tab == 2 {
+            basic::petscii(ui, bytes, height, &mut nav.search.charset);
+            return;
+        }
+        if nav.tab == 0
+            && let Some(listing) = &mut nav.basic
+        {
+            if let Some(range) = listing.disk_view(ui, height, bytes.len()) {
+                nav.jump = Some(range.start);
+                nav.selected = Some(range);
+                nav.tab = 1;
+            }
+            return;
+        }
+        if nav.basic.is_none() && prg {
+            ui.weak("No confirmed BASIC V2 listing · showing raw bytes");
+        }
+    } else if let Some(listing) = &mut nav.basic {
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut nav.tab, 0, "BASIC V2");
+            ui.selectable_value(&mut nav.tab, 1, "Hex");
+            ui.selectable_value(&mut nav.tab, 2, "PETSCII");
+            ui.weak(format!("Load $0801 · {} lines · {} bytes", listing.len(), bytes.len()));
+        });
+        if nav.tab == 0 {
+            if let Some(range) = listing.show(ui, height) {
+                nav.jump = Some(range.start);
+                nav.selected = Some(range);
+                nav.tab = 1;
+            }
+            return;
+        }
+        if nav.tab == 2 {
+            basic::petscii(ui, bytes, height, &mut nav.search.charset);
+            return;
+        }
+    } else if prg {
+        ui.weak("No confirmed BASIC V2 listing · showing raw bytes");
+    }
     let base = match bytes {
         [lo, hi, ..] if prg => Some(u16::from_le_bytes([*lo, *hi])),
         _ => None,
@@ -402,7 +503,7 @@ pub(super) fn show(ui: &mut egui::Ui, bytes: &[u8], prg: bool, nav: &mut Navigat
         nav.search.open = true;
         nav.open = false;
     }
-    let mut jump = nav.controls(ui, base, bytes.len(), goto);
+    let mut jump = nav.controls(ui, base, bytes.len(), goto).or(nav.jump.take());
     if nav.search.open {
         jump = nav
             .search

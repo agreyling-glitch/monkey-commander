@@ -3,7 +3,7 @@ use super::audio::{AudioReceiver, AudioStatus, Playback};
 use super::video::{IndexedFrame, VideoFrame, VideoReceiver};
 use super::{ReplyError, ReplyKind, UltimateClient, parse_response};
 use monkey_commander_core::Waker;
-use std::net::SocketAddrV4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -106,6 +106,7 @@ impl LiveVideo {
         waker: Waker,
         bind_audio: BindAudio,
     ) -> Result<Self, String> {
+        let session = client.activity().map_err(|e|e.to_string())?;
         let state = Arc::new(Mutex::new(State {
             profile: LatencyProfile::default(),
             status: VideoStatus::Starting,
@@ -131,6 +132,7 @@ impl LiveVideo {
             .name("ultimate-live-video".into())
             .spawn(move || {
                 let result = run(&client, &host, &shared, &waker, signal, bind_audio);
+                drop(session);
                 let mut state = shared.lock().unwrap();
                 if state.probe.busy() {
                     state.probe = freeze_probe::Status::Failed("Live View stopped during analysis.".into());
@@ -256,6 +258,16 @@ impl LiveVideo {
             .receiver
             .as_ref()
             .is_some_and(|receiver| receiver.destination().ip().is_multicast())
+    }
+
+    /// The selected Ultimate after it acknowledged video start, until its first
+    /// datagram reaches the video socket (even if it cannot be decoded).
+    pub fn silent_video_peer(&self) -> Option<Ipv4Addr> {
+        let state = self.state.lock().unwrap();
+        if state.status != VideoStatus::Waiting {
+            return None;
+        }
+        state.receiver.as_ref()?.silent_peer()
     }
 
     pub fn take_frame(&self) -> Option<VideoFrame> {

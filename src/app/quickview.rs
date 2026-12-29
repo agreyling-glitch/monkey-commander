@@ -6,6 +6,7 @@
 
 use monkey_commander_domain::{tr, trf};
 use super::preview::{self, Content};
+use super::preview::koala;
 use super::*;
 use monkey_commander_domain::entry::Entry;
 use monkey_commander_infra::d64::DiskFormat;
@@ -30,6 +31,7 @@ const LOOKAHEAD: usize = 12;
 const TEXT_LIMIT: usize = 64 * 1024;
 
 enum Shown {
+    Koala(Vec<u8>),
     Photo(egui::TextureHandle),
     Text(String),
     Error(String),
@@ -55,11 +57,14 @@ struct PreviewFile {
 
 impl From<&Entry> for PreviewFile {
     fn from(e: &Entry) -> Self {
-        Self { path: e.path.clone(), disk_revision: DiskFormat::for_path(&e.path).map(|_| (e.size, e.modified)) }
+        Self { path: e.path.clone(), disk_revision: (DiskFormat::for_path(&e.path).is_some() || artwork(&e.path)).then_some((e.size, e.modified)) }
     }
 }
 
 type Result = std::result::Result<(Content, String), String>;
+enum Payload { Standard(Content), Picture(Vec<u8>) }
+type Decoded = std::result::Result<(Payload, String),String>;
+fn artwork(path:&Path)->bool{ koala::picture(path) || koala::program(path) }
 
 pub(super) struct QuickView {
     /// The pane it takes the place of.
@@ -72,8 +77,11 @@ pub(super) struct QuickView {
     cache: VecDeque<Loaded>,
     jobs: Vec<Job>,
     running: Arc<AtomicUsize>,
-    tx: Sender<(PreviewFile, Result)>,
-    rx: Receiver<(PreviewFile, Result)>,
+    tx: Sender<(PreviewFile, Decoded)>,
+    rx: Receiver<(PreviewFile, Decoded)>,
+    picture: koala::View,
+    selected_picture: Option<(PathBuf,koala::Selection)>,
+    pub(super) full_picture: Option<(PathBuf,koala::Selection)>,
 }
 
 impl Drop for QuickView {
@@ -86,7 +94,7 @@ impl Drop for QuickView {
 
 /// Whether quick view can draw the contents of this file.
 fn previewable(e: &Entry) -> bool {
-    !e.is_dir && !e.is_drive && !e.is_parent && (DiskFormat::for_path(&e.path).is_some() || is_photo(e) || preview::is_text_extension(&e.ext))
+    !e.is_dir && !e.is_drive && !e.is_parent && (artwork(&e.path) || DiskFormat::for_path(&e.path).is_some() || is_photo(e) || preview::is_text_extension(&e.ext))
 }
 
 fn is_photo(e: &Entry) -> bool {
@@ -107,6 +115,7 @@ impl QuickView {
             side,
             ctx: ctx.clone(),
             target: None,
+            picture: Default::default(),selected_picture: None,full_picture: None,
             target_since: Instant::now(),
             last: None,
             cache: VecDeque::new(),
@@ -115,6 +124,10 @@ impl QuickView {
             tx,
             rx,
         }
+    }
+
+    pub(super) fn show_picture(&mut self,path:&Path,selection:koala::Selection) {
+        self.selected_picture=Some((path.to_owned(),selection));
     }
 
     fn cached(&self, file: &PreviewFile) -> Option<&Loaded> {
@@ -141,11 +154,12 @@ impl QuickView {
             let Some(at) = self.jobs.iter().position(|j| j.file == file) else { continue };
             self.jobs.remove(at);
             let (shown, info) = match result {
-                Ok((Content::Photo { pixels, dimensions }, info)) => {
+                Ok((Payload::Picture(data),info))=>(Shown::Koala(data),info),
+                Ok((Payload::Standard(Content::Photo { pixels, dimensions }), info)) => {
                     let texture = self.ctx.load_texture(format!("quick-view:{}", file.path.display()), pixels, egui::TextureOptions::LINEAR);
                     (Shown::Photo(texture), format!("{} × {} · {info}", dimensions.0, dimensions.1))
                 }
-                Ok((Content::Text(mut text), info)) => {
+                Ok((Payload::Standard(Content::Text(mut text)), info)) => {
                     if file.disk_revision.is_none() && text.len() > TEXT_LIMIT {
                         let mut end = TEXT_LIMIT;
                         while !text.is_char_boundary(end) {
@@ -170,7 +184,9 @@ impl QuickView {
         let (flag, tx, ctx, running, source) = (cancel.clone(), self.tx.clone(), self.ctx.clone(), self.running.clone(), file.clone());
         running.fetch_add(1, Ordering::Relaxed);
         let spawned = std::thread::Builder::new().name("monkey-commander-quick-view".into()).spawn(move || {
-            let result = load(&source.path, &flag);
+            let result = if artwork(&source.path) {
+                preview::hex::load(&source.path,&flag,koala::program(&source.path)).map(|(v,i)|(Payload::Picture(v),i)).map_err(|e|e.to_string())
+            } else {load(&source.path,&flag).map(|(c,i)|(Payload::Standard(c),i))};
             running.fetch_sub(1, Ordering::Relaxed);
             if !flag.load(Ordering::Relaxed) && tx.send((source, result)).is_ok() {
                 ctx.request_repaint();
@@ -244,6 +260,7 @@ impl QuickView {
         let entry = panel.current().filter(|e| !e.is_parent).cloned();
         let file = entry.as_ref().map(PreviewFile::from);
         if file != self.target {
+            self.picture=Default::default();
             self.target = file;
             self.target_since = Instant::now();
         }
@@ -255,6 +272,17 @@ impl QuickView {
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, CARD());
         let inner = rect.shrink2(vec2(14.0, 12.0));
+        if let Some((path,choice))=self.selected_picture.take() && self.target.as_ref().is_some_and(|t|t.path==path){
+            self.picture.select(choice);
+        }
+        if let Some(active)=&self.target
+            && let Some(Loaded{shown:Shown::Koala(data),..})=self.cache.iter().find(|l|l.file==*active) {
+            let mut body=ui.new_child(egui::UiBuilder::new().id_salt("quick-koala").max_rect(inner));
+            if self.picture.quick(&mut body,&active.path,data) {
+                self.full_picture=Some((active.path.clone(),self.picture.selection()));
+            }
+            return;
+        }
         // header: file name and what it is
         let head = Rect::from_min_size(inner.min, vec2(inner.width(), 40.0));
         p.rect_filled(head, rad(8.0), HEADER_BG());

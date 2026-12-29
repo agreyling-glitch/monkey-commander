@@ -20,6 +20,7 @@ pub(super) struct Compatibility {
 }
 #[derive(Default)]
 struct Status {
+    mixer: Option<bool>,
     unsupported: BTreeSet<Feature>,
     previous: Option<Arc<Snapshot>>,
     notice: Option<String>,
@@ -161,6 +162,7 @@ impl UltimateClient {
         .collect();
         if !complete {
             let mut status = self.compatibility.status.lock().unwrap();
+            status.mixer=None;
             status.unsupported = unsupported;
             status.issue=Some("Some firmware categories could not be read. History has not been replaced. Refresh to retry.".into());
             return;
@@ -185,12 +187,27 @@ impl UltimateClient {
             }
         }
         let mut status = self.compatibility.status.lock().unwrap();
+        status.mixer=Some(!Feature::Mixer.missing(current,categories));
         status.unsupported = unsupported;
         status.issue = issue;
         status.previous = previous;
         if notice.is_some() {
             status.notice = notice;
         }
+    }
+
+    pub fn mixer_reported(&self)->Option<bool> {
+        self.compatibility.status.lock().unwrap().mixer
+    }
+
+    /// Information needs only the category names, never a settings export.
+    pub fn refresh_mixer_evidence(&self) {
+        let observed = self.get::<serde_json::Value>("configs").ok().and_then(|report|{
+            let groups=report.get("categories")?.as_array()?;
+            if groups.is_empty() || groups.iter().any(|s|s.as_str().is_none_or(|name|name.trim().is_empty())){return None}
+            Some(groups.iter().any(|s|s.as_str().is_some_and(|name|name.eq_ignore_ascii_case("Audio Mixer"))))
+        });
+        self.compatibility.status.lock().unwrap().mixer=observed;
     }
 
     pub fn unsupported(&self, feature: Feature) -> Option<&'static str> {

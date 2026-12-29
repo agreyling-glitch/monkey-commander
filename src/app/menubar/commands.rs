@@ -1,11 +1,14 @@
 //! Shared command definitions for the main dropdowns and the keyboard finder.
 use super::*;
 
+mod context;
+mod mount;
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn setup() -> (egui::Context, MonkeyCommanderApp) {
+    pub(super) fn setup() -> (egui::Context, MonkeyCommanderApp) {
         let ctx = egui::Context::default();
         let app = MonkeyCommanderApp::with_settings(
             &eframe::CreationContext::_new_kittest(ctx.clone()),
@@ -31,6 +34,8 @@ mod tests {
         );
         finder.query = "ctrl+shift+p".into();
         assert_eq!(finder.results(&app)[0].action, Action::OpenTerminal);
+        finder.query = "operations queue file results".into();
+        assert_eq!(finder.results(&app)[0].action, Action::ToggleQueue);
         finder.menu = Some(Menu::Help);
         assert!(finder.results(&app).is_empty());
         finder.query = "F1".into();
@@ -241,7 +246,7 @@ impl Command {
         }
         match self.action {
             Action::Delete | Action::DeletePermanent => RED,
-            Action::GameLibrary | Action::Assembly64 | Action::UpdateHvsc => PURPLE,
+            Action::GameLibrary | Action::Assembly64 | Action::UpdateHvsc | Action::SidPlayer => PURPLE,
             Action::Connect | Action::Disconnect | Action::OpenTerminal => BLUE(),
             _ => match self.menu {
                 Menu::File | Menu::Help => BLUE(),
@@ -494,6 +499,9 @@ pub(in crate::app) struct Finder {
     menu: Option<Menu>,
     cursor: usize,
     focused: bool,
+    catalog: Option<Box<context::Catalog>>,
+    review: Option<Box<mount::Review>>,
+    problem: Option<String>,
 }
 
 impl Finder {
@@ -512,7 +520,9 @@ impl Finder {
                     "{} {} {} {} {}",
                     menu.title(),
                     entry.group,
-                    if entry.is_sort() {
+                    if entry.action == Action::ToggleQueue {
+                        "Operations Queue transfer verify retry file results"
+                    } else if entry.is_sort() {
                         tr!("Сортировка", "Sort")
                     } else {
                         ""
@@ -549,12 +559,27 @@ impl Finder {
         ctx: &egui::Context,
         esc: bool,
     ) -> bool {
+        if let Some(review) = &mut self.review {
+            if review.show(app, ctx, esc) {
+                self.review = None;
+                self.catalog = None;
+                self.focused = false;
+            }
+            return true;
+        }
         if esc {
             return false;
         }
         let screen = ctx.content_rect().size();
-        let width = (screen.x - 88.).clamp(350., 660.);
+        use games::workspace::{self, Nav, Page};
         let mut chosen = None;
+        let mut close = false;
+        if self.catalog.is_none() {
+            self.catalog = Some(Box::new(context::Catalog::new(app, ctx)));
+        }
+        let library = workspace::wide(ctx) && self.catalog.as_ref().unwrap().current_game(app);
+        let width = (screen.x - 68.).clamp(280., if library { 954. } else { 680. });
+        let mut nav = Nav::Stay;
         let (up, down, enter) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -562,9 +587,24 @@ impl Finder {
                 i.consume_key(Modifiers::NONE, Key::Enter),
             )
         });
-        dialog(ctx, "command-finder", width, |ui| {
-            ui.label(RichText::new(tr!("Поиск команд", "Command finder")).font(semibold(18.)));
-            ui.add_space(4.);
+        dialog(ctx, "command-finder", width, |parent| {
+            let mut panel = library.then(|| {
+                let (ui, action) = workspace::begin(parent, &mut app.games, &app.ultimate_sessions, Page::Finder, false);
+                nav = action;
+                ui
+            });
+            let ui = panel.as_mut().unwrap_or(parent);
+            let width = ui.available_width();
+            dialog_header(
+                ui,
+                Glyph::Search,
+                BLUE(),
+                tr!("Поиск команд", "Command finder"),
+                (width >= 420.).then_some(tr!(
+                    "Недавние диски, игры и команды",
+                    "Recent mounts, library actions and shortcuts"
+                )),
+            );
             let old_menu = self.menu;
             let has_query = !self.query.is_empty();
             let mut clear = false;
@@ -573,8 +613,8 @@ impl Finder {
                 Id::unique("command-query"),
                 &mut self.query,
                 tr!(
-                    "Название команды или сочетание клавиш…",
-                    "Search commands or shortcuts…"
+                    "Команда, диск, устройство или сочетание клавиш…",
+                    "Search commands, disks, devices or shortcuts…"
                 ),
                 Glyph::Search,
                 regular(14.),
@@ -601,25 +641,55 @@ impl Finder {
             });
             let reset = !self.focused || field.response.changed() || clear || self.menu != old_menu;
             if reset {
-                self.cursor = 0;
                 self.focused = true;
                 field.response.request_focus();
             }
             let results = self.results(app);
+            let catalog = self.catalog.as_ref().unwrap();
+            let rows = if self.menu.is_none()
+                && !results.first().is_some_and(|r| {
+                    !self.query.trim().is_empty()
+                        && r.shortcut
+                            .split(" / ")
+                            .any(|key| key.eq_ignore_ascii_case(self.query.trim()))
+                }) {
+                catalog.results(app, &self.query)
+            } else {
+                Vec::new()
+            };
+            let offset = rows.len();
+            // Keep a disabled contextual result inspectable by mouse. Arrow
+            // navigation skips it without shifting to a new command mid-check.
             let enabled: Vec<_> = results
                 .iter()
                 .enumerate()
                 .filter_map(|(i, c)| c.enabled.then_some(i))
                 .collect();
-            if !enabled.is_empty() {
-                let n = enabled.len();
-                self.cursor = (self.cursor + n + usize::from(down) - usize::from(up)) % n;
-                if enter {
-                    chosen = Some(results[enabled[self.cursor]].action.clone());
-                }
+            if reset || self.cursor >= offset + enabled.len() {
+                self.cursor = rows.iter().position(|r| r.reason.is_none()).unwrap_or(0);
             }
-            let selected = enabled.get(self.cursor).copied();
-            inset_panel(ui, width, (screen.y - 245.).clamp(128., 370.), |ui| {
+            if reset || up || down {
+                self.problem = None;
+            }
+            if up || down {
+                let n = offset + enabled.len();
+                for _ in 0..n {
+                    self.cursor = (self.cursor + n + usize::from(down) - usize::from(up)) % n;
+                    if rows.get(self.cursor).is_none_or(|r| r.reason.is_none()) {
+                        break;
+                    }
+                }
+                field.response.request_focus();
+            }
+            let selected = self
+                .cursor
+                .checked_sub(offset)
+                .and_then(|i| enabled.get(i))
+                .copied();
+            let mut open = enter;
+            let overhead = if rows.is_empty() { 285. } else { 382. };
+            let height = (screen.y - overhead - if library { 70. } else { 0. }).clamp(92., 392.);
+            inset_panel(ui, width, height, |ui| {
                 let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("command-results")
                     .auto_shrink([false, false]);
@@ -628,8 +698,34 @@ impl Finder {
                 }
                 scroll.show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 1.;
-                    if results.is_empty() {
+                    if results.is_empty() && rows.is_empty() {
                         ui.weak(tr!("Команды не найдены", "No matching commands"));
+                        ui.weak(tr!(
+                            "Попробуйте имя диска или устройства.",
+                            "Try a disk name, device, drive or shortcut."
+                        ));
+                    }
+                    let mut group = "";
+                    for (i, row) in rows.iter().enumerate() {
+                        if row.group != group {
+                            group = row.group;
+                            let count = rows.iter().filter(|r| r.group == group).count();
+                            group_heading(ui, &format!("{group}   ·   {count}"));
+                        }
+                        let active = i == self.cursor;
+                        let resp = row.show(ui, active);
+                        if active && (up || down) {
+                            resp.scroll_to_me(None);
+                        }
+                        if resp.clicked() {
+                            self.cursor = i;
+                            self.problem = None;
+                            field.response.request_focus();
+                            open = resp.double_clicked();
+                        }
+                    }
+                    if !rows.is_empty() && !results.is_empty() && group != "Commands" {
+                        group_heading(ui, "Commands");
                     }
                     for (i, entry) in results.iter().enumerate() {
                         let active = Some(i) == selected;
@@ -643,15 +739,51 @@ impl Finder {
                     }
                 });
             });
-            ui.weak(tr!(
-                "↑ ↓  Выбрать     Enter  Выполнить     Esc  Закрыть",
-                "↑ ↓  Select     Enter  Run     Esc  Close"
-            ));
+            if let Some(row) = rows.get(self.cursor) {
+                let (go, locks) = row.footer(ui, app, self.problem.as_deref());
+                if locks {
+                    close = true;
+                } else if (go || open) && row.reason.is_none() && self.problem.is_none() {
+                    match catalog.open(app, ctx, row) {
+                        Ok(Some(review)) => self.review = Some(Box::new(review)),
+                        Ok(None) => close = true,
+                        Err(error) => self.problem = Some(error),
+                    }
+                }
+            } else {
+                if open && let Some(i) = selected {
+                    chosen = Some(results[i].action.clone());
+                }
+                ui.weak(tr!(
+                    "↑ ↓  Выбрать     Enter  Выполнить     Esc  Закрыть",
+                    "↑ ↓  Select     Enter  Run     Esc  Close"
+                ));
+            }
+            if let Some(body) = panel {
+                workspace::finish(parent,body,&app.ultimate_sessions,Page::Finder);
+            }
         });
+        if !close && self.review.is_none() && chosen.is_none() {
+            match nav {
+                Nav::Queue => chosen = Some(Action::ToggleQueue),
+                Nav::Page(Page::Finder) => self.focused = false,
+                Nav::Details | Nav::Page(Page::Copy) if app.games.finder_available() => {
+                    app.games.focus_from_finder(&app.ultimate_sessions, nav == Nav::Page(Page::Copy));
+                    close = true;
+                }
+                Nav::Version(index) if app.games.finder_available() => {
+                    app.games.select_version(index);
+                    self.catalog = None;
+                    self.focused = false;
+                    self.problem = None;
+                }
+                _ => {}
+            }
+        }
         if let Some(action) = chosen {
             app.actions.push(action);
             return false;
         }
-        true
+        !close
     }
 }

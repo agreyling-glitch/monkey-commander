@@ -9,6 +9,7 @@ pub(super) fn bind(
     stream: &str,
     multicast: bool,
 ) -> Result<(UdpSocket, Ipv4Addr, SocketAddrV4), String> {
+    let _guard = super::access::begin().map_err(|e|e.to_string())?;
     let mut addresses = (host, 80)
         .to_socket_addrs()
         .map_err(|e| format!("Cannot resolve the Ultimate for {stream}: {e}"))?;

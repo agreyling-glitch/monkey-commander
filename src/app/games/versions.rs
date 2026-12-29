@@ -36,6 +36,10 @@ pub(super) fn normalized(raw: &str) -> String {
         .join(" ")
 }
 impl Game {
+    pub(super) fn on_usb(&self) -> bool {
+        url::split(&self.files[0]).is_some_and(|(_, p)| usb::volume(&p).is_some())
+    }
+
     pub(super) fn music(&self) -> bool {
         matches!(ext(&self.files[0]).as_str(), "SID" | "MOD")
     }
@@ -65,7 +69,11 @@ impl Game {
         }
     }
     pub(super) fn description(&self) -> String {
-        self.description_with_source(FILTERS[self.source()])
+        self.description_with_source(match self.source() {
+            3 if self.on_usb() => "Ultimate USB",
+            3 => "Ultimate SD",
+            other => FILTERS[other],
+        })
     }
     fn description_with_source(&self, source: &str) -> String {
         let path = &self.files[0];
@@ -458,19 +466,23 @@ impl Library {
             }
         };
         if manage { controls(ui); } else { ui.horizontal_wrapped(controls); }
-        if let Some(j) = pick {
-            self.selected = j;
-            self.disk = 0;
-            if matches!(self.tab, 1 | 2) {
-                self.tab = if db.games[j].music() { 2 } else { 1 }
-            }
-        }
         if prefer {
             t.toggle_preferred(db, selected);
             *dirty = true;
         }
+        if let Some(j) = pick {
+            self.select_version(j);
+        }
         if open {
             self.open_versions();
+        }
+    }
+
+    pub(in crate::app) fn select_version(&mut self, j: usize) {
+        self.selected = j;
+        self.disk = 0;
+        if matches!(self.tab, 1 | 2) {
+            self.tab = if self.db.games[j].music() { 2 } else { 1 }
         }
     }
 

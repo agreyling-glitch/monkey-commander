@@ -2,6 +2,21 @@
 
 For your first C64, follow **Getting started** to enable its services and check the firewall. Use this chapter to save connections, switch between machines and work with other servers and portable devices.
 
+## Work offline with all Ultimates
+
+Choose **Tools → Ultimate connections…** or **Work offline…** in **C64 → Information**. Use this when you want to work on local files without waking a machine or sending background requests to it.
+
+![Review of device work before switching to offline mode](../images/offline-review.jpg "735 0 0 735 502 | 550 95 Check for unfinished operations. | 537 442 Review the devices before disconnecting.")
+
+1. If you see **Connections enabled**, choose **Work offline…**. Review the connected machines, active transfers, Live View windows and SID timers. **Show in queue** shows the current device operation. Use **Back to connections** to return or **Full queue** to manage operations. Wait for device work and verification to finish. Finish recordings and close any busy controls first.
+2. Choose **Review & disconnect…**. Check the machines and streams again. **Cancel** leaves them alone.
+3. Choose **Work offline**. Monkey Commander disarms SID timers and waits for Live View to close. A tune already playing continues. If a stop fails, the application stays online. Check the reported window before trying again. A timer or stream already stopped stays stopped.
+4. Wait for **Working offline**. Device tabs keep their locations. The app suspends discovery, wake, heartbeat checks, automatic reconnection, FTP and control requests on both routes. Local folders, other servers and online catalogues remain available. The preference survives restarting Monkey Commander.
+
+To return, open **Tools → Ultimate connections · Offline…**, choose **Resume connections**, then connect the machine you need. A saved shortcut also opens the review while offline. Resume does not log in, start streams or rearm timers. Reopen a folder to refresh its contents.
+
+The command acts on this running copy of Monkey Commander. Other programs and separately running copies can still use the network. Mounted disks stay mounted. The C64 keeps running with its current configuration. Safe Mode and individual device locks remain unchanged.
+
 ## Choose a connection
 
 Activate the destination pane and press **Ctrl+T** if you want to keep the current folder open. Press **Ctrl+K** or choose **Tools → Connect to a server**. Choose **+ New** and check **Protocol**. A new connection from this dialog starts on **SFTP**.
@@ -71,7 +86,11 @@ If discovery lists an address under **Choose interface**, label it **Ethernet** 
 
 ### Pick the route
 
-With both addresses present, **Preferred** starts on Ethernet and **Auto fallback** is on. If login fails, Monkey Commander tries the other interface. To test just one route, choose it and turn fallback off. Reconnect to switch routes after a dropped connection.
+With both addresses present, **Preferred** starts on Ethernet and **Auto fallback** is on. If the preferred interface is unavailable, Monkey Commander tries the other interface. To limit FTP login to one route, choose it and turn fallback off. Reconnect to switch routes after a dropped connection.
+
+At login, Monkey Commander checks both configured addresses even when fallback is off. If both answer, their device IDs must match. A different ID at a previously verified address stops the connection. Fallback cannot override a mismatch. Use **Ctrl+K** to check the profile and correct the addresses.
+
+After connecting, expand the sidebar to see the active route and lock status. Open the shield and click a name under **Device locks** for details. The same verified C64 keeps its lock and per-drive recent mounts when you switch routes. A device ID helps detect address changes. Keep using a trusted network and your device password.
 
 Live View always needs working Ethernet, even when browsing files over Wi-Fi.
 
@@ -119,6 +138,13 @@ Open **SD** on Den. Both profiles should now say **Connected**. Look for a **C64
 
 **Check both names.** Look for **Studio · SD** on the left and **Den · SD** on the right. Press **Tab** and watch the window title and sidebar highlight change together. If both tabs show Studio, activate the right pane and select Den again.
 
+> [!TIP]
+> To guard against copying in the wrong direction, open the shield and lock **Studio** under **Device locks**. Choose **Protect originals** and check that Den says **Follow mode**. Before copying in reverse, review which device should receive files. See [Lock just one Ultimate](#chapter-02).
+
+**Wrong direction in F5?** Check the route and short device ID beneath the destination. With two different verified Ultimates open in ordinary folders, **Reverse direction** starts a fresh review using the other pane’s selection. Highlight a file in that pane first. Verify after copy starts on and overwrite starts off again. Nothing transfers until you choose **Copy**. Moves keep their original direction.
+
+If a lock blocks the transfer, choose **Device locks** in Copy or Move to close the dialog and inspect the affected machine. Check the source and destination again when you reopen the dialog.
+
 ### 3 · Prepare the two folders
 
 On **Den**, press **F7** to create `Incoming`, or use an existing empty folder. Double-click to open it. Check that the path bar ends in **SD → Incoming**. Highlighting a folder leaves you in its parent.
@@ -129,13 +155,11 @@ On **Studio**, click `COUNT.PRG` once. If other files are marked, press **Esc** 
 
 ### 4 · Check the address and copy
 
-Press **F5** with Studio active. Read the filename at the top of the dialog. In **Destination folder**, check the address after `@` against Den’s address. Then check the entire folder path.
-
-![The Copy dialog for COUNT.PRG points to Den’s Incoming folder with overwrite off](../images/pair-copy.jpg "1402 411 329 580 264 | 715 369 Check the name of the original. | 812 440 Den’s address ends in .65 in this example. | 655 486 Leave Overwrite existing files off. | 923 503 Choose Copy to start.")
+Press **F5** with Studio active. Check the filename and the **Studio → Den** direction. In **Destination folder**, check the address after `@` against Den’s address. Then check the entire folder path.
 
 Keep the full destination supplied by the other pane. If the machine or folder is wrong, choose **Cancel**, open the correct folder on Den and return to Studio before pressing **F5** again.
 
-Choose **Copy**. With **Overwrite existing files** off, Monkey Commander skips existing files and can add new files to matching folders. Use **Ctrl+J** to follow the job in the **Operation queue**.
+Leave **Overwrite existing files** off and **Verify after copy** on. Choose **Copy**. Monkey Commander skips existing files, adds new files to matching folders and reads the new copies back from Den to check them. In the **Operation queue**, expand **File results** and look for `COUNT.PRG`. Use **Ctrl+J** to hide or reopen the queue.
 
 Use **F5** for files on the Ultimates. The Windows file clipboard commands **Ctrl+C** and **Ctrl+V** work with local files. You’ll use the clipboard for checksum text in step 6.
 
@@ -144,15 +168,15 @@ Use **F5** for files on the Ultimates. The Windows file clipboard commands **Ctr
 
 ### 5 · Check the new file on Den
 
-Wait for **Copied: 1 item**. If Den’s listing looks stale, activate it and press **Ctrl+R**. Compare the name and size with Studio. In this example, both files are 59 bytes long.
+Expand **File results** and look for **Verified** beside `COUNT.PRG`. Choose **Open destination** or go back to Den’s pane. If the listing looks stale, press **Ctrl+R**. In this example, both files are 59 bytes long.
 
 ![Den’s Incoming folder now contains a 59-byte copy of COUNT.PRG](../images/pair-named-result.jpg "1402 816 57 583 224 | 1190 123 Confirm the open folder on Den. | 962 230 Look for the new program. | 1165 230 Compare its size with the original.")
 
 If the queue reports a skipped file, you may be looking at an older copy. Try an empty folder.
 
-### 6 · Verify the contents with SHA-256
+### 6 · Compare checksums yourself (optional)
 
-Equal sizes can hide different contents. A checksum comparison reads every byte of each file.
+If you saw **Verified**, Monkey Commander already compared the contents. To check an older copy or compare the files again after a change, calculate the two SHA-256 checksums yourself.
 
 1. **Read the original on Studio**
    Right-click the file on the left. Under **Details**, choose **Calculate SHA-256 HASH**. Wait for the result. Click **Copy hash**, then **Close**.
@@ -175,12 +199,27 @@ If you see **Checksums do not match**, keep the original. Check the two paths, m
 
 ### Recover an interrupted transfer
 
+1. **Check both machines**
+   Leave the job in **Ctrl+J**. Reconnect to the same machines and refresh both folders with **Ctrl+R**. Check the addresses and make sure nobody is editing the files.
+2. **Review the remaining files**
+   Open **File results** and check the affected rows. **Unconfirmed** can mean Den stored the file but its reply never reached the PC. Choose **Retry incomplete…** to recheck it. If the contents match, Monkey Commander avoids a second upload. If the files differ, compare them and copy into a fresh folder before deciding which version to keep.
+3. **Retry only what you need**
+   Check the selected names and confirm the retry. For a move, a match after reconnecting leaves the source in place. If a move or rename is still uncertain, inspect both folders before taking further action. Keep both versions until you have checked the contents.
+
 | What you see | What to check |
 |---|---|
 | Online, but no folders | Check FTP. Try opening a folder on each C64. |
-| Den refuses the write | Check free space and write protection. Try **F7**. |
-| The job stopped | Reconnect and refresh both panes. Look for a partial file. |
-| A retry skips a file | **Retry** reuses the original settings. Use **F5** to copy into a fresh folder. |
+| Den refuses the write | Check the shield, Den’s device lock, free space and write protection. |
+| The FTP server did not create the empty file (0 bytes) | Some Ultimates accept an empty upload without saving it. Monkey Commander marks the file **Failed**, keeps the source and leaves any existing destination file untouched. Choose **Retry incomplete…**, clear the empty file and retry the others. Turning off **Verify after copy** won’t resolve this. |
+| Checksum mismatch | Keep the source. Check the storage and connection, then retry once the source is stable. |
+| A file was skipped | Compare the existing file or use **F5** to copy into an empty folder. |
+
+### Keep a recovery copy safe
+
+For an FTP or FTPS upload, Monkey Commander creates a temporary folder beside the destination file. The server must allow folder creation and renaming, with enough space for the new copy alongside any original. When replacing a file, Monkey Commander checks the new copy first, moves the original aside and gives the new copy its final name. If that fails, it tries to restore the original.
+
+> [!WARNING]
+> If an error names an `mc-xfer-` folder, check that no transfer is still using it. It may contain the original in an `original-` file ending in `.bak`. Copy that backup to a separate PC folder and check it against the source and destination before removing anything. A leftover recovery folder can block a new upload with the same filename. Use a fresh destination while you resolve it.
 
 When you finish, check **Ctrl+J**. Once all jobs have ended, right-click **Den** in the sidebar and choose **Disconnect**. You can keep working on Studio.
 
@@ -190,10 +229,12 @@ When you finish, check **Ctrl+J**. Once all jobs have ended, right-click **Den**
 
 1. **Set up while the C64 is on**
    Enable **Wake On Wi-Fi** on the Ultimate. In **Ctrl+K**, run **Find Ultimate devices** and choose **Use this device**. Check for a Wi-Fi MAC address under **Wake over Wi-Fi**. Save the profile.
-2. **Leave power connected**
-   To start the sleeping C64, right-click its sidebar shortcut and choose **Wake & Connect**. If you see **Set up Wake & Connect**, repeat discovery while it is online.
+2. **Click the C64 in the Connections sidebar**
+   Leave the C64 plugged in. With a saved Wi-Fi MAC, Monkey Commander checks the saved addresses. If neither answers, it tries to wake the C64 for up to 30 seconds and logs in when it responds. The shortcut shows progress. The Connections window opens if wake or login needs your attention.
 
-In the connection dialog, **Wake C64** leaves the dialog open. **Wake and Connect** logs in once the device responds. Allow up to 30 seconds for wake attempts or choose **Cancel**. A normal **Connect** leaves a sleeping machine asleep. Run discovery again after editing an address.
+To log in without waking the machine, right-click the shortcut and choose **Connect**. If you see **Set up Wake & Connect…**, repeat discovery while the C64 is online. Run discovery again after editing an address.
+
+In the connection dialog, **Wake C64** leaves the dialog open. **Wake and Connect** logs in once the device responds. Choose **Cancel** to stop further wake attempts.
 
 ## Open a Windows share
 

@@ -11,7 +11,7 @@ pub(in crate::app) fn load(
     Ok((Content::Text(directory_listing(&directory)), info))
 }
 
-fn read(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<(Vec<u8>, Directory, String), String> {
+pub(in crate::app) fn image_bytes(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     // FTP servers can omit or round a byte count. One extra byte rules out an
     // oversized image even if its prefix happens to look like a valid disk image.
     let limit = format.max_bytes() + 1;
@@ -36,6 +36,11 @@ fn read(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<(Vec<u8>
             "The {format} image was only partially read."
         ));
     }
+    Ok(bytes)
+}
+
+fn read(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<(Vec<u8>, Directory, String), String> {
+    let bytes = image_bytes(format, path, cancel)?;
     let directory = format.directory(&bytes)?;
     let info = trf!(
         "{format} · {} дорожек · {}",
@@ -51,7 +56,7 @@ fn read(format: DiskFormat, path: &Path, cancel: &AtomicBool) -> Result<(Vec<u8>
 pub(in crate::app) struct ProgramDisk {
     pub(in crate::app) bytes: Arc<[u8]>,
     directory: Directory,
-    selected: Option<usize>,
+    pub(in crate::app) selected: Option<usize>,
 }
 
 impl ProgramDisk {

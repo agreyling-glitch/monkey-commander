@@ -26,6 +26,35 @@ fn valid(images: &[String]) -> bool {
             .all(|p| is_disk_set_image(p) && seen.insert(p.to_uppercase()))
 }
 
+fn ordered_images(paths: &[PathBuf], site: &Site) -> Option<Vec<String>> {
+    if site.protocol != Protocol::Ftp {
+        return None;
+    }
+    let images = paths
+        .iter()
+        .map(|path| {
+            let (source, image) = remote_path::split(path)?;
+            (source == *site).then_some(image)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    valid(&images).then_some(images)
+}
+
+// The FTP session owns the set, even when Live View has a separate video route.
+fn verified_site(target: &UltimateTarget) -> bool {
+    let details = target.client.protection_details();
+    let active = if details.wifi {
+        details.wireless
+    } else {
+        details.ethernet
+    };
+    details.state == monkey_commander_infra::safety::Identity::Verified
+        && details.id.is_some()
+        && active.is_some_and(|r| {
+            r.online && r.host.eq_ignore_ascii_case(&target.site.host) && r.port == target.http_port
+        })
+}
+
 // Match explicit side labels before falling back to a trailing number.
 // Include the parent and file extension in the group identity.
 fn numbered(path: &str) -> Option<(String, String, u32)> {
@@ -119,6 +148,40 @@ fn restored(
 }
 
 impl MonkeyCommanderApp {
+    /// Only accept a completed library action for its original login and drive.
+    pub(in crate::app) fn accept_library_disk(
+        &mut self,
+        target: &UltimateTarget,
+        drive: Drive,
+        set: Option<DiskSet>,
+    ) -> bool {
+        if !self.ultimate_sessions.iter().any(|t| {
+            Arc::ptr_eq(&t.client, &target.client)
+                && t.site == target.site
+                && t.http_port == target.http_port
+        }) {
+            return false;
+        }
+        if let Some(mut set) = set {
+            if !set.for_drive(&target.client, drive) || !verified_site(target) {
+                return false;
+            }
+            set.keep_saved_orders(&device_key(target), &self.settings.disk_sets);
+            self.ultimate_disk_sets
+                .retain(|s| !s.for_drive(&target.client, drive));
+            self.ultimate_disk_sets.push(set);
+            self.remember_disk_sets(target);
+        } else if deactivate_drive(
+            target,
+            drive,
+            &mut self.ultimate_disk_sets,
+            &mut self.settings.disk_sets,
+        ) {
+            self.save_settings();
+        }
+        true
+    }
+
     pub(in crate::app) fn restore_disk_sets(&mut self, ctx: &egui::Context) {
         let Some(target) = self.ultimate_sessions.last() else {
             return;
@@ -218,9 +281,35 @@ impl MonkeyCommanderApp {
     }
 }
 
+// A standalone disk ends the active set without deleting its saved order. Clear
+// the restore marker even when the initial drive-status request is still pending.
+fn deactivate_drive(
+    target: &UltimateTarget,
+    drive: Drive,
+    sets: &mut [DiskSet],
+    saved: &mut [SavedDiskSet],
+) -> bool {
+    for set in sets
+        .iter_mut()
+        .filter(|s| s.for_drive(&target.client, drive))
+    {
+        set.invalidate();
+    }
+    let key = device_key(target);
+    let mut changed = false;
+    for s in saved
+        .iter_mut()
+        .filter(|s| s.device == key && s.drive_b == (drive == Drive::B))
+    {
+        changed |= s.active.take().is_some();
+    }
+    changed
+}
+
 #[derive(Clone)]
-pub(super) struct DiskMount {
-    pub run: bool,
+pub(in crate::app) struct DiskMount {
+    pub reviewed_set: Option<Arc<[PathBuf]>>,
+    pub program: Option<(usize, Arc<[u8]>)>,
     pub drive: Drive,
     pub expected: Option<String>,
     pub image: String,
@@ -236,6 +325,59 @@ pub(in crate::app) struct DiskSet {
 }
 
 impl DiskSet {
+    /// Unlike pane proposals, the order and selected side are explicit here.
+    pub(in crate::app) fn from_library(
+        target: &UltimateTarget,
+        name: &str,
+        drive: Drive,
+        paths: &[PathBuf],
+        selected: usize,
+    ) -> Result<Self, String> {
+        if !verified_site(target) {
+            return Err(tr!(
+                "Проверьте идентификатор Ultimate перед запуском набора дисков.",
+                "Verify the Ultimate device ID before starting a disk set."
+            )
+            .into());
+        }
+        let name = name.trim();
+        if name.is_empty() || selected >= paths.len() {
+            return Err(tr!(
+                "Укажите название набора и выберите диск.",
+                "Name the disk set and select a disk."
+            )
+            .into());
+        }
+        let images = ordered_images(paths, &target.site).ok_or_else(|| {
+            tr!(
+                "Выберите не менее двух разных образов на подключённом Ultimate.",
+                "Choose at least two distinct disk images on the connected Ultimate."
+            )
+            .to_owned()
+        })?;
+        Ok(Self {
+            name: name.into(),
+            owner: Arc::downgrade(&target.client),
+            drive,
+            images,
+            confirmed: Some(selected),
+        })
+    }
+
+    fn keep_saved_orders(&mut self, key: &str, saved: &[SavedDiskSet]) {
+        let original = self.name.clone();
+        let mut suffix = 2;
+        while saved.iter().any(|s| {
+            s.device == key
+                && s.drive_b == (self.drive == Drive::B)
+                && s.name.eq_ignore_ascii_case(&self.name)
+                && s.images != self.images
+        }) {
+            self.name = format!("{original} ({suffix})");
+            suffix += 1;
+        }
+    }
+
     pub(super) fn menu_items(&self) -> impl Iterator<Item = (String, Option<PaneCommand>)> + '_ {
         self.images.iter().enumerate().map(|(i, p)| {
             let label = format!("{}. {}", i + 1, p.rsplit('/').next().unwrap_or(p));
@@ -298,6 +440,8 @@ impl DiskSet {
 
     pub(super) fn live_controls(&self, ui: &mut Ui) -> Option<DiskMount> {
         let i = self.confirmed?;
+        let path = self.images.get(i)?;
+        let file = path.rsplit('/').next().unwrap_or(path);
         let mut mount = None;
         ui.horizontal(|ui| {
             for (next, label) in [
@@ -314,12 +458,14 @@ impl DiskSet {
                 }
             }
             egui::ComboBox::from_id_salt(("disk", self.drive == Drive::B))
+                .width(172.)
+                .truncate()
                 .selected_text(format!(
-                    "{} · {} · {}/{}",
+                    "{} · {}/{} · {}",
                     drive_name(self.drive),
-                    self.name,
                     i + 1,
-                    self.images.len()
+                    self.images.len(),
+                    file
                 ))
                 .show_ui(ui, |ui| {
                     for (n, path) in self.images.iter().enumerate() {
@@ -331,7 +477,14 @@ impl DiskSet {
                             mount = self.switch(n);
                         }
                     }
-                });
+                })
+                .response
+                .on_hover_text(format!(
+                    "{} · {}\n{}",
+                    self.name,
+                    drive_name(self.drive),
+                    path
+                ));
         });
         mount
     }
@@ -342,7 +495,8 @@ impl DiskSet {
             return None;
         }
         Some(DiskMount {
-            run: false,
+            reviewed_set: None,
+            program: None,
             drive: self.drive,
             expected: Some(self.images.get(current)?.clone()),
             image: self.images.get(i)?.clone(),
@@ -386,7 +540,8 @@ impl DiskSet {
             }
         });
         chosen.map(|index| DiskMount {
-            run: false,
+            reviewed_set: None,
+            program: None,
             drive: self.drive,
             expected: current.map(|i| self.images[i].clone()),
             image: self.images[index].clone(),
@@ -404,28 +559,17 @@ impl PartialEq for DiskSet {
     }
 }
 
-pub(super) struct SetEditor {
-    name: String,
-    images: Vec<String>,
-    selected: usize,
-    drive: Drive,
+pub(in crate::app) struct SetEditor {
+    panel: Option<Box<games::PaneReview>>,
+    pub(in crate::app) name: String,
+    pub(in crate::app) images: Vec<String>,
+    pub(in crate::app) selected: usize,
+    pub(in crate::app) drive: Drive,
 }
 
 impl SetEditor {
-    pub(super) fn from_paths(paths: &[PathBuf], site: &Site) -> Option<Self> {
-        if paths.len() < 2 || site.protocol != Protocol::Ftp {
-            return None;
-        }
-        let mut images = Vec::with_capacity(paths.len());
-        let mut unique = HashSet::new();
-        for path in paths {
-            let (source, image) = remote_path::split(path)?;
-            if source != *site || !is_disk_set_image(&image) || !unique.insert(image.to_uppercase())
-            {
-                return None;
-            }
-            images.push(image);
-        }
+    pub(in crate::app) fn from_paths(paths: &[PathBuf], site: &Site) -> Option<Self> {
+        let mut images = ordered_images(paths, site)?;
         let mut name = images[0].rsplit('/').next()?.rsplit_once('.')?.0.to_owned();
         if let Some((group, title, _)) = numbered(&images[0])
             && images
@@ -438,6 +582,7 @@ impl SetEditor {
             }
         }
         Some(Self {
+            panel: None,
             name,
             images,
             selected: 0,
@@ -447,6 +592,7 @@ impl SetEditor {
 
     fn load(s: &SavedDiskSet) -> Self {
         Self {
+            panel: None,
             name: s.name.clone(),
             images: s.images.clone(),
             selected: s.active.filter(|i| *i < s.images.len()).unwrap_or(0),
@@ -461,16 +607,12 @@ impl SetEditor {
             .max_by_key(|s| (s.active.is_some(), !s.drive_b))
             .map(Self::load)
             .unwrap_or(Self {
+                panel: None,
                 name: String::new(),
                 images: vec![],
                 selected: 0,
                 drive: Drive::A,
             })
-    }
-
-    fn move_selected(&mut self, destination: usize) {
-        self.images.swap(self.selected, destination);
-        self.selected = destination;
     }
 
     pub(super) fn activate(self, client: &Arc<UltimateClient>, sets: &mut Vec<DiskSet>) {
@@ -484,240 +626,188 @@ impl SetEditor {
         });
     }
 
-    pub(super) fn controls(
+    // The file manager's named sets belong to the connected device and drive.
+    // Return false when the selection changes so the old review is dropped.
+    pub(in crate::app) fn manage(
         &mut self,
         ui: &mut Ui,
-        status: Option<Result<&PeripheralStatus, &String>>,
-        sets: &mut Vec<DiskSet>,
+        app: &mut MonkeyCommanderApp,
         target: &UltimateTarget,
-        saved: &mut Vec<SavedDiskSet>,
-        changed: &mut bool,
-    ) -> Option<DiskMount> {
-        let client = &target.client;
+    ) -> bool {
         let key = device_key(target);
-        egui::ComboBox::from_id_salt("saved-disk-sets")
-            .selected_text(tr!("Наборы дисков", "Saved disk sets"))
-            .show_ui(ui, |ui| {
-                for s in saved.iter().filter(|s| s.device == key && valid(&s.images)) {
-                    let label = format!("{} · {}", s.name, if s.drive_b { "B" } else { "A" });
-                    if ui
-                        .selectable_label(
-                            self.name == s.name && (self.drive == Drive::B) == s.drive_b,
-                            label,
-                        )
-                        .clicked()
-                    {
-                        *self = Self::load(s);
+        let mut replace = None;
+        let mut changed = false;
+        let mut conflict = false;
+        ui.horizontal_wrapped(|ui| {
+            let saved = &mut app.settings.disk_sets;
+            egui::ComboBox::from_id_salt("saved-disk-sets")
+                .selected_text(tr!("Наборы дисков", "Saved disk sets"))
+                .show_ui(ui, |ui| {
+                    for s in saved.iter().filter(|s| s.device == key && valid(&s.images)) {
+                        let label = format!("{} · {}", s.name, if s.drive_b { "B" } else { "A" });
+                        if ui
+                            .selectable_label(
+                                self.name == s.name && (self.drive == Drive::B) == s.drive_b,
+                                label,
+                            )
+                            .clicked()
+                        {
+                            replace = Some(Self::load(s));
+                        }
                     }
-                }
-            });
-        if self.images.is_empty() {
-            ui.label(tr!("Выберите пронумерованный образ или отметьте несколько образов в FTP-панели.","Select a numbered disk or mark multiple images in the C64 FTP pane, then choose Create disk set…"));
-            return None;
-        }
-        ui.horizontal(|ui| {
+                });
+            if self.images.is_empty() {
+                return;
+            }
             ui.label(tr!("Название", "Set name"));
-            ui.text_edit_singleline(&mut self.name);
-        });
-        ui.label(tr!("Порядок дисков", "Disk order"));
-        egui::ScrollArea::vertical()
-            .id_salt("ultimate-set-order")
-            .max_height(160.0)
-            .show(ui, |ui| {
-                for (index, image) in self.images.iter().enumerate() {
-                    let name = image.rsplit('/').next().unwrap_or(image);
-                    ui.selectable_value(
-                        &mut self.selected,
-                        index,
-                        format!("{}. {name}", index + 1),
-                    )
-                    .on_hover_text(image);
-                }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.name)
+                    .desired_width((ui.available_width() - 132.).clamp(100., 285.)),
+            );
+            let name = self.name.trim();
+            let existing = saved.iter().position(|s| {
+                s.device == key
+                    && s.drive_b == (self.drive == Drive::B)
+                    && s.name.eq_ignore_ascii_case(name)
             });
-        ui.horizontal_wrapped(|ui| {
-            if ui
+            if let Some(i) = existing {
+                conflict = saved[i].images != self.images;
+                if !conflict
+                    && ui
+                        .button(tr!("Удалить набор", "Forget set"))
+                        .on_hover_text("Keeps all files and leaves the mounted disk in place.")
+                        .clicked()
+                {
+                    saved.remove(i);
+                    app.ultimate_disk_sets.retain(|s| {
+                        !(s.for_drive(&target.client, self.drive)
+                            && s.name.eq_ignore_ascii_case(name))
+                    });
+                    replace = Some(Self::library(target, saved));
+                    changed = true;
+                }
+            } else if ui
                 .add_enabled(
-                    self.selected > 0,
-                    egui::Button::new(tr!("Вверх", "Move up")),
+                    !name.is_empty() && valid(&self.images),
+                    egui::Button::new(tr!("Сохранить набор", "Save set")),
                 )
                 .clicked()
             {
-                self.move_selected(self.selected - 1);
-            }
-            if ui
-                .add_enabled(
-                    self.selected + 1 < self.images.len(),
-                    egui::Button::new(tr!("Вниз", "Move down")),
-                )
-                .clicked()
-            {
-                self.move_selected(self.selected + 1);
+                saved.push(SavedDiskSet {
+                    device: key,
+                    name: name.into(),
+                    drive_b: self.drive == Drive::B,
+                    images: self.images.clone(),
+                    active: None,
+                });
+                changed = true;
             }
         });
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            for drive in [Drive::A, Drive::B] {
-                ui.radio_value(&mut self.drive, drive, drive_name(drive));
-            }
-        });
-        ui.label(tr!(
-            "Образы подключаются только для чтения.",
-            "Images mount read-only."
-        ));
-        if let Some(Err(error)) = status {
+        if changed {
+            app.remember_disk_sets(target);
+            app.save_settings();
+        }
+        if let Some(next) = replace {
+            *self = next;
+            return false;
+        }
+        if conflict {
             ui.colored_label(
-                RED,
-                trf!(
-                    "Состояние дисководов недоступно: {error}",
-                    "Drive status unavailable: {error}"
+                YELLOW,
+                tr!(
+                    "Введите новое название.",
+                    "Choose another name to save a different disk order or set."
                 ),
             );
         }
-        let selected = status
-            .and_then(Result::ok)
-            .and_then(|p| p.drives.iter().find(|d| d.drive == self.drive));
+        true
+    }
+
+    pub(in crate::app) fn named(&self, app: &MonkeyCommanderApp, target: &UltimateTarget) -> bool {
+        let key = device_key(target);
         let name = self.name.trim();
-        let existing = saved.iter().position(|s| {
-            s.device == key
-                && s.drive_b == (self.drive == Drive::B)
-                && s.name.eq_ignore_ascii_case(name)
-        });
-        if name.is_empty() {
-            return None;
-        }
-        if let Some(i) = existing {
-            if saved[i].images != self.images {
-                ui.label(tr!(
-                    "Введите новое название.",
-                    "Choose another name to save a different disk order or set."
-                ));
-                return None;
-            }
-            if ui
-                .button(tr!("Удалить набор", "Forget set"))
-                .on_hover_text("Keeps all files and leaves the mounted disk in place.")
-                .clicked()
-            {
-                saved.remove(i);
-                sets.retain(|s| {
-                    !(s.for_drive(client, self.drive) && s.name.eq_ignore_ascii_case(name))
-                });
-                *self = Self::library(target, saved);
-                *changed = true;
-                return None;
-            }
-        } else if ui.button(tr!("Сохранить набор", "Save set")).clicked() {
-            saved.push(SavedDiskSet {
-                device: key,
-                name: name.into(),
-                drive_b: self.drive == Drive::B,
-                images: self.images.clone(),
-                active: None,
-            });
-            *changed = true;
-        }
-        // Allow a user who started a demo outside the set to join it in place.
-        // No mount or program launch is sent for this operation.
-        if let Some(d) = selected
-            && let Some(i) = self.images.iter().position(|p| d.matches_image(p))
-            && !DiskSet::find(sets, client, self.drive).is_some_and(|s| {
-                s.images == self.images
+        !name.is_empty()
+            && valid(&self.images)
+            && !app.settings.disk_sets.iter().any(|s| {
+                s.device == key
+                    && s.drive_b == (self.drive == Drive::B)
                     && s.name.eq_ignore_ascii_case(name)
-                    && s.position(d) == Some(i)
+                    && s.images != self.images
             })
-        {
-            ui.label(tr!(
-                "Сохраните изменения перед сменой диска.",
-                "Save any disk changes before swapping. The current disk will stay mounted."
-            ));
-            let label = trf!("Использовать диск {}", "Use mounted disk {}", i + 1);
-            if ui.button(label).clicked() {
-                sets.retain(|s| !s.for_drive(client, self.drive));
-                sets.push(DiskSet {
-                    owner: Arc::downgrade(client),
-                    name: name.into(),
-                    drive: self.drive,
-                    images: self.images.clone(),
-                    confirmed: Some(i),
-                });
-                self.selected = i;
-                *changed = true;
-            }
+    }
+
+    pub(in crate::app) fn active(
+        &self,
+        app: &MonkeyCommanderApp,
+        target: &UltimateTarget,
+        drive: &DriveStatus,
+    ) -> Option<String> {
+        let set = DiskSet::find(&app.ultimate_disk_sets, &target.client, self.drive)?;
+        Some(set.images[set.position(drive)?].clone())
+    }
+
+    pub(in crate::app) fn is_current(
+        &self,
+        app: &MonkeyCommanderApp,
+        target: &UltimateTarget,
+        drive: &DriveStatus,
+    ) -> bool {
+        DiskSet::find(&app.ultimate_disk_sets, &target.client, self.drive).is_some_and(|s| {
+            s.images == self.images
+                && s.name.eq_ignore_ascii_case(self.name.trim())
+                && s.position(drive).is_some()
+        })
+    }
+
+    pub(in crate::app) fn join(
+        &mut self,
+        app: &mut MonkeyCommanderApp,
+        target: &UltimateTarget,
+        i: usize,
+    ) {
+        self.selected = i;
+        app.ultimate_disk_sets
+            .retain(|s| !s.for_drive(&target.client, self.drive));
+        app.ultimate_disk_sets.push(DiskSet {
+            owner: Arc::downgrade(&target.client),
+            name: self.name.trim().into(),
+            drive: self.drive,
+            images: self.images.clone(),
+            confirmed: Some(i),
+        });
+        app.remember_disk_sets(target);
+        app.save_settings();
+    }
+
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut Ui,
+        app: &mut MonkeyCommanderApp,
+        target: &UltimateTarget,
+        close: &mut bool,
+    ) -> Option<DiskMount> {
+        if self.images.is_empty() {
+            dialog_header(
+                ui,
+                Glyph::Drive,
+                BLUE(),
+                "Saved disk sets",
+                Some(&target_label(target)),
+            );
+            self.manage(ui, app, target);
+            ui.label(tr!("Выберите пронумерованный образ или отметьте несколько образов в FTP-панели.","Select a numbered disk or mark multiple images in the C64 FTP pane, then choose Create disk set…"));
+            *close |= ui.button(tr!("Закрыть", "Close")).clicked();
             return None;
         }
-        let previous = DiskSet::find(sets, client, self.drive);
-        let expected =
-            selected.and_then(|d| previous.and_then(|set| set.position(d).map(|i| &set.images[i])));
-        if let (Some(d), Some(set)) = (selected, previous)
-            && set.images == self.images
-            && set.name.eq_ignore_ascii_case(name)
-            && set.position(d).is_some()
-            && let Some(m) = set.controls(ui, d)
-        {
-            return Some(m);
+        let mut panel = self
+            .panel
+            .take()
+            .unwrap_or_else(|| Box::new(games::PaneReview::new(self, target, app)));
+        let (keep, mount) = panel.show(ui, self, app, close);
+        if keep {
+            self.panel = Some(panel);
         }
-        let ready = selected.is_some_and(|d| {
-            d.enabled
-                && (expected.is_some() || (d.image_file.is_empty() && d.image_path.is_empty()))
-        });
-        if !ready && status.is_some_and(|s| s.is_ok()) {
-            let name = drive_name(self.drive);
-            let reason = if selected.is_some_and(|d| d.enabled) {
-                trf!(
-                    "Сначала извлеките текущий образ из {name} в окне C64 Ultimate.",
-                    "Eject the current image from {name} in C64 Ultimate before starting this set."
-                )
-            } else {
-                trf!(
-                    "{name} отключён или недоступен.",
-                    "{name} is disabled or unavailable."
-                )
-            };
-            ui.label(reason);
-        }
-        let mount = |index: usize, run| DiskMount {
-            run,
-            drive: self.drive,
-            expected: expected.cloned(),
-            image: self.images[index].clone(),
-        };
-        ui.add_enabled_ui(ready, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button(tr!("Подключить первый диск", "Mount first disk"))
-                    .clicked()
-                {
-                    return Some(mount(0, false));
-                }
-                if ui
-                    .add_enabled(
-                        self.selected != 0,
-                        egui::Button::new(tr!("Подключить выбранный", "Mount selected")),
-                    )
-                    .clicked()
-                {
-                    return Some(mount(self.selected, false));
-                }
-                if matches!(
-                    self.images[0]
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "d64" | "d71" | "d81"
-                ) && ui
-                    .button(tr!("Подключить и запустить", "Mount & Run"))
-                    .on_hover_text("Replaces the running program with the first PRG on disk 1.")
-                    .clicked()
-                {
-                    return Some(mount(0, true));
-                }
-                None
-            })
-            .inner
-        })
-        .inner
+        mount
     }
 }
 
@@ -727,6 +817,124 @@ mod tests {
 
     fn client() -> Arc<UltimateClient> {
         Arc::new(UltimateClient::new("ultimate", 80, "").unwrap())
+    }
+
+    fn library_target() -> UltimateTarget {
+        let site = Site::parse_url("ftp://anonymous@set-wifi.test").unwrap();
+        let lan = "set-lan.test";
+        let info: DeviceInfo = serde_json::from_value(serde_json::json!({
+            "product": "C64 Ultimate", "unique_id": "test-set-owner"
+        }))
+        .unwrap();
+        let client = Arc::new(UltimateClient::new(&site.host, 80, "").unwrap());
+        client
+            .prepare_protection(
+                Some(lan),
+                Some(&site.host),
+                80,
+                true,
+                Some(&info),
+                Some(&info),
+            )
+            .unwrap();
+        UltimateTarget {
+            name: "Studio".into(),
+            site,
+            http_port: 80,
+            client,
+            live: remote::LiveRoute::Ethernet(
+                lan.into(),
+                Arc::new(UltimateClient::new(lan, 80, "").unwrap()),
+            ),
+            wake: None,
+            accent: None,
+        }
+    }
+
+    #[test]
+    fn library_keeps_explicit_order_and_joined_side_on_the_ftp_session() {
+        let target = library_target();
+        let paths = [3, 1, 2].map(|n| target.site.path(&format!("/USB/Game disk {n}.d64")));
+        let set = DiskSet::from_library(&target, " Game ", Drive::B, &paths, 1).unwrap();
+        assert_eq!(set.name, "Game");
+        assert!(set.for_drive(&target.client, Drive::B));
+        assert!(!set.for_drive(&target.client, Drive::A));
+        let remote::LiveRoute::Ethernet(_, video) = &target.live else {
+            unreachable!()
+        };
+        assert!(!set.belongs_to(video));
+        assert!(!set.belongs_to(&library_target().client));
+        assert_eq!(set.step(false).unwrap().image, "/USB/Game disk 3.d64");
+        let next = set.step(true).unwrap();
+        assert_eq!(next.expected.as_deref(), Some("/USB/Game disk 1.d64"));
+        assert_eq!(next.image, "/USB/Game disk 2.d64");
+        assert_eq!(next.drive, Drive::B);
+        assert!(next.program.is_none());
+    }
+
+    #[test]
+    fn library_rejects_invalid_or_duplicate_sides_and_unverified_sessions() {
+        let mut target = library_target();
+        let first = target.site.path("/USB/1.d64");
+        for other in [
+            target.site.path("/USB/Sub/../1.D64"),
+            target.site.path("/USB/2.prg"),
+            PathBuf::from("/USB/2.d64"),
+            PathBuf::from("ftp://anonymous@elsewhere/USB/2.d64"),
+            PathBuf::from("ftp://other@set-wifi.test/USB/2.d64"),
+        ] {
+            let paths = [first.clone(), other];
+            assert!(DiskSet::from_library(&target, "Game", Drive::A, &paths, 0).is_err());
+        }
+        let paths = [first, target.site.path("/USB/2.d64")];
+        assert!(DiskSet::from_library(&target, "Game", Drive::A, &paths[..1], 0).is_err());
+        assert!(DiskSet::from_library(&target, "Game", Drive::A, &paths, 2).is_err());
+        target.http_port = 8080;
+        assert!(DiskSet::from_library(&target, "Game", Drive::A, &paths, 0).is_err());
+        target.http_port = 80;
+        target.client = Arc::new(UltimateClient::new(&target.site.host, 80, "").unwrap());
+        assert!(DiskSet::from_library(&target, "Game", Drive::A, &paths, 0).is_err());
+    }
+
+    #[test]
+    fn library_protects_custom_orders_and_only_ends_the_replaced_drives_set() {
+        let target = library_target();
+        let paths = [1, 2].map(|n| target.site.path(&format!("/SD/{n}.d64")));
+        let mut set = DiskSet::from_library(&target, "Game", Drive::A, &paths, 1).unwrap();
+        let key = device_key(&target);
+        let custom = SavedDiskSet {
+            device: key.clone(),
+            name: "GAME".into(),
+            drive_b: false,
+            images: set.images.iter().rev().cloned().collect(),
+            active: Some(0),
+        };
+        let mut saved = [
+            custom.clone(),
+            SavedDiskSet {
+                drive_b: true,
+                ..custom.clone()
+            },
+            SavedDiskSet {
+                device: "other:80".into(),
+                ..custom.clone()
+            },
+        ];
+        set.keep_saved_orders(&key, &saved);
+        assert_eq!(set.name, "Game (2)");
+        let mut sets = [
+            set,
+            DiskSet::from_library(&target, "Game", Drive::B, &paths, 1).unwrap(),
+        ];
+        assert!(deactivate_drive(&target, Drive::A, &mut sets, &mut saved));
+        assert!(sets[0].confirmed.is_none());
+        assert_eq!(sets[1].confirmed, Some(1));
+        assert_eq!(saved[0].images, custom.images);
+        assert!(saved[0].active.is_none());
+        assert_eq!(saved[1].active, Some(0));
+        assert_eq!(saved[2].active, Some(0));
+        assert!(deactivate_drive(&target, Drive::B, &mut [], &mut saved));
+        assert!(saved[1].active.is_none());
     }
 
     fn drive(folder: &str, file: &str) -> DriveStatus {
@@ -797,7 +1005,7 @@ mod tests {
         b.drive = Drive::B;
         b.activate(&connection, &mut sets);
         let mut reordered = SetEditor::from_paths(&paths, &site).unwrap();
-        reordered.move_selected(1);
+        reordered.images.swap(0,1);
         reordered.activate(&connection, &mut sets);
         assert_eq!(sets.len(), 2);
         let set = DiskSet::find(&sets, &connection, Drive::A).unwrap();

@@ -279,6 +279,7 @@ pub fn discover() -> io::Result<Vec<DiscoveredDevice>> {
 }
 
 pub fn discover_on_port(port: u16) -> io::Result<Vec<DiscoveredDevice>> {
+    let _activity = super::access::begin()?;
     let replies = identify()?;
     // Never forward stored credentials to broadcast responders or cached neighbors.
     let lookup = |ip: Ipv4Addr| {

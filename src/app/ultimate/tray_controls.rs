@@ -23,11 +23,11 @@ pub(super) struct Device {
 
 // Hold only the connection identity. Read fresh status and active sets on the
 // app thread, using the same renderer and command dispatcher as the C64 pane.
-pub(in crate::app) struct DrivePanel(pub(super) Weak<UltimateClient>);
+pub(in crate::app) struct DrivePanel(pub(in crate::app) Weak<UltimateClient>);
 
 impl DrivePanel {
     pub(in crate::app) fn show(
-        &self,
+        &mut self,
         app: &mut MonkeyCommanderApp,
         ctx: &egui::Context,
         esc: bool,
@@ -44,25 +44,66 @@ impl DrivePanel {
             return false;
         }
         let mut close = false;
-        let cmd = dialog(ctx, "tray-ultimate-drives", drives::WIDTH, |ui| {
+        let mut switch = None;
+        let width = (ctx.content_rect().width() - 66.).clamp(drives::WIDTH, 480.);
+        let cmd = dialog(ctx, "tray-ultimate-drives", width, |ui| {
+            let details = target.client.protection_details();
+            let mut subtitle = target.name.clone();
+            if let Some(status) = transfer_dialog::device_status(&details) {
+                subtitle.push_str(&format!(" · {status}"));
+            }
+            if target.client.protected() {
+                subtitle.push_str(tr!(" · Защищено", " · Locked"));
+            }
             dialog_header(
                 ui,
                 Glyph::Drive,
                 BLUE(),
                 tr!("Диски", "Drives"),
-                Some(&target_label(target)),
+                Some(&subtitle),
             );
             let cmd = egui::ScrollArea::vertical()
-                .max_height((ctx.content_rect().height() - 180.).max(100.))
+                .id_salt(("drives", self.0.as_ptr()))
+                .max_height((ctx.content_rect().height() - 212.).max(100.))
                 .show(ui, |ui| {
-                    drives::menu(ui, target, true, &app.ultimate_disk_sets)
+                    if app.ultimate_sessions.len() > 1 {
+                        for pair in app.ultimate_sessions.chunks(2) {
+                            ui.horizontal(|ui| {
+                                let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+                                for other in pair {
+                                    let active = Arc::ptr_eq(&other.client, &target.client);
+                                    let color = other.accent
+                                        .map(|[r, g, b]| identity::ink(Color32::from_rgb(r, g, b)))
+                                        .unwrap_or(BLUE());
+                                    if drives::tab(ui, width, &other.name, Glyph::Microchip, color, active)
+                                        .on_hover_text(target_label(other)).clicked() && !active
+                                    {
+                                        switch = Some(Arc::downgrade(&other.client));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    drives::panel(ui, target, &app.ultimate_disk_sets)
                 })
                 .inner;
+            ui.separator();
             buttons_row(ui, |ui| {
                 close = ui.button(tr!("Закрыть", "Close")).clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if ui.button(RichText::new(tr!("Блокировки устройств", "Device locks")).color(BLUE())).clicked() {
+                        menubar::protection::request_device_details(ctx, target);
+                        close = true;
+                    }
+                });
             });
             cmd
         });
+        if let Some(client) = switch {
+            self.0 = client;
+            ctx.request_repaint();
+            return true;
+        }
         if let Some(cmd) = cmd {
             let machine = target_label(target);
             let prompt = match cmd {
@@ -482,14 +523,43 @@ impl Device {
     fn controls(&self) -> Vec<Item> {
         use PaneCommand::*;
         let library = self.clone();
+        let controls = self.clone();
+        let queue = self.clone();
         let mut rows = vec![
             Item::Heading(tr!("Игры и носители", "Games & media").into()),
             button("Game Library…", move || {
                 library.open(|app, _, i| app.games.tray_open(&app.ultimate_sessions[i], None))
             }),
+            button("SID controls…", move || {
+                controls.open(|app, _, i| app.sid_tray(&app.ultimate_sessions[i].clone(), true))
+            }),
+            button("Open SID queue…", move || {
+                queue.open(|app, _, i| app.sid_tray(&app.ultimate_sessions[i].clone(), false))
+            }),
             self.window(tr!("Наборы дисков…", "Disk sets…"), DiskSets),
             self.disk_set_item(),
         ];
+        if let Some(client) = self.client.upgrade() {
+            let details = client.protection_details();
+            if let Some(reason) = drives::history_warning(details.state) {
+                rows.push(Item::Heading(reason.into()));
+            } else {
+                for drive in [Drive::A, Drive::B] {
+                    let recent = client.recent(drive);
+                    if recent.is_empty() { continue; }
+                    let mut entries = Vec::new();
+                    if let Some(status) = transfer_dialog::device_status(&details) {
+                        entries.push(Item::Heading(status));
+                    }
+                    entries.extend(recent.into_iter().map(|item| {
+                        let label = format!("{}   ·   {}", item.label(), item.path().display());
+                        self.window(&label, Recent(drive, item))
+                    }));
+                    rows.push(Item::Group(format!("{} · {}", drive_name(drive),
+                        tr!("Недавние · только чтение", "Recent mounts · read-only")), entries));
+                }
+            }
+        }
         for set in self.sets.iter() {
             let entries = set
                 .menu_items()
@@ -750,6 +820,8 @@ fn tray_device_menus_are_passive_and_separate() {
                 .any(|e| matches!(e,Item::Button(n,_) if n == name))
         };
         assert!(enabled("Game Library…"));
+        assert!(enabled("SID controls…"));
+        assert!(enabled("Open SID queue…"));
         assert_eq!(
             enabled(tr!("Создать набор дисков…", "Create disk set…")),
             d.disk_set

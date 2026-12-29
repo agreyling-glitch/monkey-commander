@@ -159,8 +159,11 @@ Paste `%APPDATA%\Monkey Commander` into File Explorer’s address bar. Installed
 | `Ultimate profiles` | Saved hardware configurations |
 | `Firmware history` | Firmware records |
 | `manual` | Installed guide and personal edits |
+| `vice-path.json` | Path shared by local VICE launches for this Windows account |
 | `guide-font-size.txt` | Reader text size |
 | `crash.log` | Diagnostic information after a crash |
+
+If you move to a new PC, check [Play a local game in VICE](#chapter-06) before launching. Keep your games and dated Ultimate backups separately. See [Take your library to another PC](#chapter-06). The settings file alone cannot restore them.
 
 A settings export leaves these separate files behind. Back up your games, media, recordings and freeze captures wherever you store them. See **Game Library** and **Freeze a game** for save locations. The HVSC timing cache normally lives under `%LOCALAPPDATA%\Monkey Commander\HVSC` and can be downloaded again.
 

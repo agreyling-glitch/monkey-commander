@@ -123,6 +123,8 @@ fn result_column_x(left: f32, right: f32, pad: f32) -> [(f32, f32); 5] {
 
 /// What the user asked for this frame.
 enum Act {
+    Disks,
+    ResumeDisks,
     Start,
     Stop,
     Close,
@@ -396,22 +398,27 @@ fn highlight_line(line: &str, needle: &str, case: bool, font: egui::FontId) -> L
 }
 
 impl MonkeyCommanderApp {
-    /// Alt+F7: reopen the last search (with its results) or start a new one here.
-    pub(super) fn open_find(&mut self) {
+    /// Both Find files and Disk tools start with the same visible search scope.
+    pub(super) fn find_folders(&self) -> Vec<PathBuf> {
         let p = self.ap_ref();
-        let marked_dirs: Vec<String> = p
+        let marked_dirs: Vec<PathBuf> = p
             .all
             .iter()
             .filter(|e| e.is_dir && !e.is_parent && p.marked.contains(&e.path))
-            .map(|e| e.path.display().to_string())
+            .map(|e| e.path.clone())
             .collect();
-        let here = if !marked_dirs.is_empty() {
-            marked_dirs.join("; ")
+        if !marked_dirs.is_empty() {
+            marked_dirs
         } else if p.is_pc() {
-            self.drives.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join("; ")
+            self.drives.clone()
         } else {
-            p.path.display().to_string()
-        };
+            vec![p.path.clone()]
+        }
+    }
+
+    /// Alt+F7: reopen the last search (with its results) or start a new one here.
+    pub(super) fn open_find(&mut self) {
+        let here = self.find_folders().iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join("; ");
         let mut fd = self.find.take().unwrap_or_else(|| FindDialog::new(self.settings.show_hidden));
         // Use the active pane for the next search while keeping earlier results available.
         fd.roots = here;
@@ -615,6 +622,13 @@ impl MonkeyCommanderApp {
                         ui.checkbox(&mut fd.hidden, RichText::new(tr!("Скрытые", "Hidden")).color(TEXT())).on_hover_text(tr!("Искать среди скрытых и системных файлов", "Search among hidden and system files"));
                         ui.checkbox(&mut fd.archives, RichText::new(tr!("В ZIP", "In ZIP")).color(TEXT()))
                             .on_hover_text(tr!("Искать среди имён файлов в ZIP-архивах (текст внутри архивов не ищется)", "Search among file names in ZIP archives (text inside archives is not searched)"));
+                        if ui.button("Inside disk images…").on_hover_text("Search D64, D71 and D81 directories on this PC or a connected Ultimate by name, label or ID").clicked() {
+                            act = Some(Act::Disks);
+                        }
+                        if self.disk_search.is_some() && ui.link("Back to disk search")
+                            .on_hover_text("Return to the last disk results and selected entry without rescanning.").clicked() {
+                            act = Some(Act::ResumeDisks);
+                        }
                     });
 
                     if fd.filters_open {
@@ -906,7 +920,9 @@ impl MonkeyCommanderApp {
                     } else if jb_btn(ui, tr!("Найти", "Find"), true).clicked() {
                         act = Some(Act::Start);
                     }
-                    if ui.add_enabled_ui(n > 0, |ui| jb_btn(ui, tr!("Файлы в панель", "Files to pane"), false)).inner.on_hover_text(tr!("Показать все результаты в текущей панели", "Show all results in the current pane")).clicked() {
+                    if ui.add_enabled_ui(n > 0, |ui| jb_btn(ui, tr!("Файлы в панель", "Files to pane"), false)).inner
+                        .on_hover_text(tr!("Показать все результаты в текущей панели", "Show all results in the current pane"))
+                        .on_disabled_hover_text(tr!("Нет результатов. Сначала найдите файлы.", "No results to show. Find files first.")).clicked() {
                         act = Some(Act::Feed);
                     }
                     if fd.search.is_some() && !running && jb_btn(ui, tr!("Новый поиск", "New search"), false).clicked() {
@@ -918,6 +934,21 @@ impl MonkeyCommanderApp {
 
         let Some(act) = act else { return true };
         match act {
+            Act::ResumeDisks => {
+                self.resume_find = true;
+                self.restore_disk_search();
+                return false;
+            }
+            Act::Disks => {
+                let query = disk_tools::Query {
+                    roots: fd.roots(&self.ap_ref().path), depth: fd.depth, hidden: fd.hidden,
+                    zip: fd.archives, mask: if fd.mask_regex { String::new() } else { fd.mask.clone() },
+                    ..Default::default()
+                };
+                self.resume_find = true;
+                self.open_disk_tools(disk_tools::Page::Search, None, Some(query));
+                return false;
+            }
             Act::Start => {
                 let base = self.ap_ref().path.clone();
                 let q = match fd.query(&base) {

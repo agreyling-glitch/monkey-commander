@@ -1,7 +1,8 @@
 //! Device status and file actions for explicitly connected C64 Ultimates.
 pub(super) mod disk_set;
-mod drives;
+pub(super) mod drives;
 mod performance;
+pub(super) mod connections;
 use monkey_commander_infra::ultimate::{DriveControl, Feature, PerformanceChange};
 
 fn firmware_control(ui:&mut Ui, target:&UltimateTarget, feature:Feature, add:impl FnOnce(&mut Ui)) {
@@ -159,11 +160,13 @@ enum Request {
     CopyMount(monkey_commander_infra::ultimate::DriveStatus, PathBuf, String),
     Eject(Drive),
     Remount(Drive, String, MountMode),
+    Recent(Drive, monkey_commander_infra::safety::Recent),
     Perform(MediaAction, MediaSource),
     MountRun(Drive, DiskProgram),
     MountSet(DiskMount),
 }
 
+#[derive(Clone)]
 struct Status {
     peripherals: Result<PeripheralStatus, String>,
     cartridge: Result<Option<String>, String>,
@@ -258,7 +261,7 @@ impl Status {
             .show(ui, |ui| self.version_rows(ui));
     }
 
-    fn information(&self, ui: &mut Ui, client: &UltimateClient) {
+    fn drive_rows(&self, ui: &mut Ui, client: &UltimateClient) {
         information_section(ui, Glyph::Drive, tr!("Диски и периферия", "Drives and peripherals"), |ui| {
             if let Ok(peripherals) = &self.peripherals {
                 for drive in &peripherals.drives {
@@ -276,6 +279,10 @@ impl Status {
             }
             self.show_peripherals(ui, client.temporary_cartridge().as_deref());
         });
+    }
+
+    fn information(&self, ui: &mut Ui, client: &UltimateClient) {
+        self.drive_rows(ui, client);
         ui.add_space(8.0);
         information_section(ui, Glyph::Code, tr!("Прошивка и версии", "Firmware and versions"), |ui| self.version_rows(ui));
     }
@@ -372,9 +379,16 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
             } else { None }
         }
         Request::MountSet(mount) => {
-            if mount.run {
-                let name = client.mount_and_run_set_disk(&target.site, mount.drive, mount.expected.as_deref(), &mount.image)?;
-                Some(format!("Mounted first disk and launched {name}"))
+            if let Some(paths) = &mount.reviewed_set {
+                let session = monkey_commander_infra::ftp::Remote::open(target.site.clone(), mount.image.clone())
+                    .map_err(|e| e.to_string())?;
+                client.check_library_session(&session)?;
+                games::recheck_set(target, paths)?;
+                client.check_library_session(&session)?;
+            }
+            if let Some((slot, bytes)) = mount.program {
+                let name = client.mount_and_run_set_program(&target.site, mount.drive, mount.expected.as_deref(), &mount.image, Some((slot, &bytes)))?;
+                Some(format!("Mounted disk and launched {name}"))
             } else {
                 client.mount_disk_in_set(mount.drive, mount.expected.as_deref(), &mount.image)?;
                 None
@@ -410,6 +424,10 @@ fn perform_request(target: &UltimateTarget, request: Request) -> Result<Option<N
         Request::Eject(drive) => {
             client.eject(drive)?;
             Some(trf!("{}: диск извлечён", "{} ejected", drive_name(drive)))
+        }
+        Request::Recent(drive, item) => {
+            client.mount_recent(drive, &item)?;
+            Some(format!("{} · {} · {}", drive_name(drive), item.label(), drives::label(MountMode::ReadOnly)))
         }
         Request::Remount(drive, image, mode) => {
             client.remount_image(drive, &image, mode)?;
@@ -478,6 +496,7 @@ fn execute(
 }
 
 pub(super) struct UltimateDialog {
+    connections: Option<connections::Hub>,
     command_only: bool,
     file: Option<PathBuf>,
     set_editor: Option<SetEditor>,
@@ -490,6 +509,7 @@ pub(super) struct UltimateDialog {
     drive_options: [drives::Options; 2],
     save_mode: Option<(String, MountMode)>,
     live_information: bool,
+    live_capability: Option<usize>,
     menu_requested: Option<UltimateTarget>,
     config_requested: Option<UltimateTarget>,
     lighting_requested: Option<UltimateTarget>,
@@ -506,6 +526,8 @@ impl UltimateDialog {
     fn new(file: Option<PathBuf>, targets: Vec<UltimateTarget>) -> Self {
         let selected = (targets.len() == 1).then_some(0);
         Self {
+            connections: None,
+            live_capability: None,
             profile: Default::default(),
             command_only: false, file, set_editor: None, live_screen: None, last_live_settings: None, targets, selected, refresh: selected.is_some(), drive_options: Default::default(), save_mode: None,
             menu_requested: None, config_requested: None, lighting_requested: None, quick_requested: None, reu_requested: None, live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
@@ -522,6 +544,7 @@ impl UltimateDialog {
         }
         let (tx, rx) = mpsc::channel();
         let wake = waker(ctx);
+        let check_mixer = self.connections.is_some() && matches!(request,Request::Refresh);
         if matches!(request, Request::SetJoystickMode(_)) && let Some(screen) = &mut self.live_screen {
             screen.invalidate_joystick_mode();
         }
@@ -536,7 +559,7 @@ impl UltimateDialog {
             Request::MountSet(mount) => Some(DiskChange::Set(mount.clone())),
             Request::Perform(MediaAction::Mount { drive, mode }, MediaSource::Device(image))
             | Request::Remount(drive, image, mode) => Some(DiskChange::Image(*drive, image.clone(), *mode)),
-            Request::MountRun(drive, ..) | Request::Perform(MediaAction::Mount { drive, .. }, _) | Request::Eject(drive) => Some(DiskChange::Other(*drive)),
+            Request::Recent(drive, _) | Request::MountRun(drive, ..) | Request::Perform(MediaAction::Mount { drive, .. }, _) | Request::Eject(drive) => Some(DiskChange::Other(*drive)),
             Request::Machine(MachineAction::PowerOff) => Some(DiskChange::PowerOff),
             _ => None,
         };
@@ -548,7 +571,7 @@ impl UltimateDialog {
         let replaces_game = matches!(request,
             Request::Machine(MachineAction::Reset | MachineAction::Reboot | MachineAction::PowerOff)
             | Request::Perform(MediaAction::RunPrg | MediaAction::RunCrt | MediaAction::PlaySid | MediaAction::PlayMod, _)
-            | Request::MountRun(..) | Request::MountSet(DiskMount { run: true, .. }));
+            | Request::MountRun(..) | Request::MountSet(DiskMount { program: Some(_), .. }));
         if replaces_game && let Some(screen) = &mut self.live_screen { screen.stop_monkey_link(); }
         let shift_reset = self.live_screen.as_ref()
             .filter(|screen| matches!(request, Request::Machine(MachineAction::Reset | MachineAction::Reboot))
@@ -566,6 +589,9 @@ impl UltimateDialog {
                 _ => None,
             };
             let mut result = execute(target.clone(), request, shift_reset);
+            if check_mixer && result.is_ok() && !target.client.protection_details().state.blocked() {
+                target.client.refresh_mixer_evidence();
+            }
             if let Ok(update) = &mut result && update.command.is_ok() {
                 update.ports = change.or_else(|| preference.map(|p| p.apply(&target)));
             }
@@ -876,6 +902,29 @@ pub(super) fn context_items(ui: &mut Ui, panel: &Panel, entry: Option<&monkey_co
     let mut chosen = None;
     if let Some(e) = media {
         chosen = launch_media_item(ui, &e.path, sessions);
+        if MediaAction::for_path(&e.path) == Some(MediaAction::PlaySid) {
+            let site=remote::site_for(&e.path);
+            let targets:Vec<_>=sessions.iter().filter(|t|site.as_ref().is_none_or(|s|*s==t.site)).collect();
+            let label="Add to SID queue";
+            if targets.len()>1{
+                let row=context_row(ui,Glyph::Music,label,"›");
+                egui::containers::menu::SubMenu::new().show(ui,&row,|ui|{
+                    for target in targets{
+                        if context_row(ui,Glyph::Music,&target_label(target),"").clicked(){
+                            chosen=Some(Action::QueueSid(target.site.clone(),e.path.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            }else if ui.add_enabled_ui(!targets.is_empty(), |ui| context_row(ui, Glyph::Music, label, ""))
+                .inner.on_disabled_hover_text("Connect a C64 Ultimate before adding to its queue.").clicked()
+                && let Some(target)=targets.first(){
+                chosen = Some(Action::QueueSid(target.site.clone(),e.path.clone()));
+            }
+            if context_row(ui, Glyph::Music, "Open SID queue", "").clicked() {
+                chosen = Some(Action::SidPlayer);
+            }
+        }
         if let Some(images) = disk_set::proposal(panel,&e.path)
             && context_row(ui, Glyph::Drive, tr!("Создать набор дисков…", "Create disk set…"), "").clicked() {
             chosen = Some(Action::UltimateDiskSet(images));
@@ -1010,7 +1059,12 @@ impl MonkeyCommanderApp {
         self.show_ultimate_status(UltimateDialog::new(file, targets));
     }
 
-    fn show_ultimate_status(&mut self, dialog: UltimateDialog) {
+    fn show_ultimate_status(&mut self, mut dialog: UltimateDialog) {
+        if dialog.file.is_none() && dialog.set_editor.is_none() && !dialog.targets.is_empty() {
+            self.open_information(&mut dialog);
+            self.modal=Modal::Ultimate(Box::new(dialog));
+            return;
+        }
         self.modal = Modal::Ultimate(self.ultimate_controller(dialog));
     }
 
@@ -1102,7 +1156,26 @@ impl MonkeyCommanderApp {
         *dialog = *active;
     }
 
+    pub(super) fn sid_picture(&self, target: &UltimateTarget) -> Option<egui::TextureHandle> {
+        self.detached_ultimate.iter().find_map(|d| {
+            let screen = d.live_screen.as_ref()?;
+            if !Arc::ptr_eq(&screen.control_target.client, &target.client) { return None; }
+            screen.sid_picture()
+        })
+    }
+
+    pub(super) fn sid_live_tool(&mut self, ctx: &egui::Context, target: &UltimateTarget, tool: sid_player::LiveTool) -> Result<(),String> {
+        let screen = self.freeze_screen(ctx, target)?;
+        if !Arc::ptr_eq(&screen.control_target.client, &target.client) {
+            return Err("The Live View connection changed. Reopen Live View.".into());
+        }
+        screen.sid_tool(ctx, tool)
+    }
+
     fn draw_live_window(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, embedded_close: bool) {
+        if let Some(screen) = d.live_screen.as_mut() {
+            self.update_sid_panel(ctx, &mut screen.sid_panel, &screen.control_target);
+        }
         if let Some(screen) = d.live_screen.as_ref() {
             let target = screen.control_target.clone();
             let slot = screen.keyboard().quick_slot.take();
@@ -1220,6 +1293,11 @@ impl MonkeyCommanderApp {
 
     pub(super) fn ultimate_ui(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, esc: bool) -> bool {
         self.poll_ultimate(d);
+        if let Some(mut view)=d.connections.take(){
+            let keep=view.show(ctx,self,d,esc);
+            d.connections=Some(view);
+            return keep
+        }
         if d.has_live_screen() {
             self.draw_live_window(ctx, d, esc && ctx.embed_viewports());
             if ctx.embed_viewports() { return true; }
@@ -1241,22 +1319,43 @@ impl MonkeyCommanderApp {
         }
         let mut close = esc;
         let mut connect = false;
-        let information = d.file.is_none() && d.set_editor.is_none();
+        if d.set_editor.is_some() {
+            self.attach_live_session(d);
+            let modal = egui::Modal::new(Id::unique("ultimate-disk-set"))
+                .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18))
+                .show(ctx, |ui| {
+                    ui.set_width(if games::workspace::wide(ctx) {
+                        (ctx.content_rect().width() - 56.).min(954.)
+                    } else { (ctx.content_rect().width() - 64.).clamp(300., 610.) });
+                    let editor = d.set_editor.as_mut().unwrap();
+                    let mount = ui.add_enabled_ui(d.pending.is_none(), |ui| {
+                        editor.controls(ui, self, &d.targets[0], &mut close)
+                    }).inner;
+                    d.command_feedback(ui);
+                    if let Some(mount) = mount {
+                        d.start(ctx, Request::MountSet(mount));
+                    } else if std::mem::take(&mut d.refresh) {
+                        d.start(ctx, Request::Refresh);
+                    }
+                });
+            if (close || modal.should_close()) && d.can_close() {
+                d.set_editor = None;
+                return false;
+            }
+            return true;
+        }
+        let information = d.file.is_none();
         dialog(ctx, "ultimate", (if d.file.is_some() { 610.0_f32 } else { 520.0 }).min(ctx.content_rect().width() - 44.0), |ui| {
-            let title = if d.set_editor.is_some() { tr!("Набор дисков", "Disk set") } else { "C64 Ultimate" };
+            let title = "C64 Ultimate";
             let target = d.selected.and_then(|index| d.targets.get(index));
             let address = target.map(|t| format!("{}:{}", t.site.host, t.http_port));
             let product = d.status.as_ref().and_then(|s| s.info.as_ref().ok())
                 .map(|i| i.product.as_str()).filter(|s| !s.is_empty()).unwrap_or(title);
-            if information || d.file.is_some() {
-                let subtitle = target.zip(address.as_deref()).map(|(t, addr)| {
-                    if t.name.is_empty() || t.name == product || t.name == t.site.host { addr.to_owned() }
-                    else { format!("{}  ·  {addr}", t.name) }
-                });
-                dialog_header(ui, Glyph::Game, BLUE(), product, subtitle.as_deref());
-            } else {
-                dialog_header(ui, Glyph::Game, BLUE(), title, None);
-            }
+            let subtitle = target.zip(address.as_deref()).map(|(t, addr)| {
+                if t.name.is_empty() || t.name == product || t.name == t.site.host { addr.to_owned() }
+                else { format!("{}  ·  {addr}", t.name) }
+            });
+            dialog_header(ui, Glyph::Game, BLUE(), product, subtitle.as_deref());
             if d.confirm_machine.is_some() { ui.disable(); }
             if let Some(file) = &d.file {
                 let path = file.display().to_string();
@@ -1275,7 +1374,7 @@ impl MonkeyCommanderApp {
                 ui.label(tr!("Подключитесь к устройству через профиль C64 Ultimate.", "Connect to the device using a C64 Ultimate profile."));
                 connect = btn(ui, tr!("Подключиться…", "Connect…"), BLUE(), Color32::WHITE).clicked();
             } else {
-                if d.set_editor.is_some() || d.targets.len() > 1 { d.choose_target(ui); }
+                if d.targets.len() > 1 { d.choose_target(ui); }
                 self.attach_live_session(d);
                 let mut request = if information {
                     let mut disk=None;
@@ -1295,17 +1394,6 @@ impl MonkeyCommanderApp {
                             });
                     }
                     disk
-                } else if let Some(editor) = &mut d.set_editor {
-                    let peripherals = d.status.as_ref().map(|s| s.peripherals.as_ref());
-                    let mut changed=false;
-                    let mount=ui.add_enabled_ui(d.pending.is_none(), |ui| {
-                        editor.controls(ui, peripherals, &mut self.ultimate_disk_sets, &d.targets[0], &mut self.settings.disk_sets,&mut changed)
-                    }).inner;
-                    if changed {
-                        self.remember_disk_sets(&d.targets[0]);
-                        self.save_settings();
-                    }
-                    mount.map(Request::MountSet)
                 } else {
                     let (open_live, machine) = d.machine_buttons(ui, &self.settings);
                     close |= open_live && !ctx.embed_viewports();
@@ -1321,7 +1409,11 @@ impl MonkeyCommanderApp {
                 };
                 d.command_feedback(ui);
                 if std::mem::take(&mut d.refresh) { request = Some(Request::Refresh); }
-                if let Some(request) = request { d.start(ctx, request); }
+                if let Some(Request::Perform(MediaAction::PlaySid, _))=&request
+                    && let (Some(i),Some(path))=(d.selected,d.file.as_ref()) {
+                    self.open_sid(Some(path.clone()),Some(d.targets[i].site.clone()),false,super::sid_player::Intent::Play);
+                    close=true;
+                } else if let Some(request) = request { d.start(ctx, request); }
             }
             ui.add_space(10.0);
             buttons_row(ui, |ui| {
@@ -1331,7 +1423,6 @@ impl MonkeyCommanderApp {
                 }
             });
         });
-        if close && d.can_close(){d.set_editor=None;}
         if connect { self.open_ultimate_connect(d.file.take()); }
         !(close && d.can_close()) && !connect
     }

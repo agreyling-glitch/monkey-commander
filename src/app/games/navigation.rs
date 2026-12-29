@@ -69,6 +69,7 @@ impl Library {
             && !self.reviewing
             && !self.settings_open
             && self.source_manager.is_none()
+            && self.usb.is_none()
             && self.game_dialog.is_none()
             && !self.entry_actions.busy()
             && !self.viewer.active()

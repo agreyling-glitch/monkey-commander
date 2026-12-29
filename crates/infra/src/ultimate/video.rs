@@ -208,6 +208,7 @@ struct Output {
     replay: Option<super::recording::Replay>,
     recording: Option<super::recording::Input>,
     frame: Option<IndexedFrame>,
+    silent_peer: Option<Ipv4Addr>,
     stats: VideoStats,
     error: Option<String>,
 }
@@ -233,7 +234,10 @@ impl VideoReceiver {
 
     fn listen(host: &str, waker: Waker, multicast: bool) -> Result<Self, String> {
         let (socket, peer, destination) = super::stream_socket::bind(host, "video", multicast)?;
-        let output = Arc::new(Mutex::new(Output::default()));
+        let output = Arc::new(Mutex::new(Output {
+            silent_peer: Some(peer),
+            ..Output::default()
+        }));
         let stop = Arc::new(AtomicBool::new(false));
         let worker_output = Arc::clone(&output);
         let worker_stop = Arc::clone(&stop);
@@ -263,6 +267,10 @@ impl VideoReceiver {
 
     pub fn destination(&self) -> SocketAddrV4 {
         self.destination
+    }
+
+    pub(super) fn silent_peer(&self) -> Option<Ipv4Addr> {
+        self.output.lock().unwrap().silent_peer
     }
 
     /// Return the newest complete frame, or the terminal receive error.
@@ -304,9 +312,16 @@ fn receive(
     let mut packet = vec![0; 65_536];
     let mut assembler = Assembler::new();
     let mut cadence = Cadence::default();
+    let mut first_packet = true;
     while !stop.load(Ordering::Relaxed) {
         match socket.recv_from(&mut packet) {
             Ok((size, source)) if source.ip() == peer => {
+                // Even an unsupported format reached this socket. Publish that
+                // once per receiver, without locking for each scanline packet.
+                if first_packet {
+                    output.lock().unwrap().silent_peer = None;
+                    first_packet = false;
+                }
                 let previous = (assembler.missing, assembler.incomplete);
                 let length = assembler.assemble(&packet[..size]);
                 if previous != (assembler.missing, assembler.incomplete) {
@@ -446,6 +461,31 @@ mod tests {
     }
 
     #[test]
+    fn only_the_selected_peer_ends_silence_even_with_an_invalid_packet() {
+        let receiver = VideoReceiver::bind("127.0.0.1", Waker::noop()).unwrap();
+        let destination = receiver.destination();
+        assert_eq!(receiver.silent_peer(), Some(Ipv4Addr::LOCALHOST));
+
+        // Some systems only configure a single loopback address.
+        if let Ok(other) = UdpSocket::bind(("127.0.0.2", 0)) {
+            other.send_to(&[1, 2, 3], destination).unwrap();
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(receiver.silent_peer(), Some(Ipv4Addr::LOCALHOST));
+        }
+
+        let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        sender.send_to(&[1, 2, 3], destination).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while receiver.silent_peer().is_some() {
+            assert!(Instant::now() < deadline, "receiver missed the peer datagram");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(receiver.take_frame().unwrap().is_none());
+        assert_eq!(receiver.stats().complete, 0);
+        assert_eq!(receiver.stats().incomplete, 0);
+    }
+
+    #[test]
     fn udp_receiver_announces_a_complete_frame_and_releases_its_port_on_drop() {
         let (tx, rx) = std::sync::mpsc::channel();
         let receiver = VideoReceiver::bind(
@@ -489,6 +529,7 @@ mod tests {
         let octets = destination.ip().octets();
         assert_eq!(octets[..2], [239, 255]);
         assert_ne!(octets[2], 255);
+        assert_eq!(receiver.silent_peer(), Some(Ipv4Addr::LOCALHOST));
 
         let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         SockRef::from(&sender)
@@ -501,6 +542,7 @@ mod tests {
                 .unwrap();
         }
         rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(receiver.silent_peer(), None);
         let frame = receiver.take_frame().unwrap().unwrap();
         assert_eq!(frame.height, PAL_HEIGHT);
         assert_eq!(frame.rgb[..3], PALETTE[1]);

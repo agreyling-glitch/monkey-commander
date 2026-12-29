@@ -2,6 +2,7 @@
 //! <https://1541u-documentation.readthedocs.io/en/latest/api/api_calls.html>
 
 pub mod audio;
+pub mod access;
 pub mod configuration;
 pub mod lighting;
 pub mod firmware;
@@ -27,7 +28,7 @@ mod playback;
 pub mod recording;
 mod stream_socket;
 pub mod video;
-pub use disk_set::is_disk_set_image;
+pub use disk_set::{LibraryDiskAction, is_disk_set_image};
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -305,7 +306,11 @@ static TEMPORARY_CARTRIDGES: std::sync::LazyLock<CartridgeHistory> =
     std::sync::LazyLock::new(Default::default);
 
 pub struct UltimateClient {
+    epoch: u64,
+    observed: std::sync::atomic::AtomicU8,
     device_id: std::sync::OnceLock<String>,
+    pub(crate) protection: Mutex<Option<crate::safety::DeviceDetails>>,
+    pub(crate) identity_probe: Mutex<()>,
     agent: Agent,
     base: String,
     password: Option<HeaderValue>,
@@ -331,7 +336,7 @@ pub struct ChoiceSetting {
 pub type JoystickSetting = ChoiceSetting;
 
 impl UltimateClient {
-    pub fn new(host: &str, http_port: u16, password: &str) -> Result<Self, String> {
+    pub(crate) fn endpoint(host: &str, http_port: u16) -> Result<String, String> {
         if http_port == 0 {
             return Err("Enter an HTTP port between 1 and 65535.".into());
         }
@@ -351,6 +356,11 @@ impl UltimateClient {
         } else {
             return Err("Enter a device hostname or IP address.".into());
         };
+        Ok(format!("http://{authority}:{http_port}/v1"))
+    }
+
+    pub fn new(host: &str, http_port: u16, password: &str) -> Result<Self, String> {
+        let base = Self::endpoint(host, http_port)?;
         let password = if password.is_empty() {
             None
         } else {
@@ -360,7 +370,9 @@ impl UltimateClient {
             Some(header)
         };
         // Device credentials and media must go directly to the selected machine.
+        let epoch = access::epoch();
         let agent = Agent::config_builder()
+            .middleware(access::Guard(epoch))
             .proxy(None)
             .max_redirects(0)
             .http_status_as_error(false)
@@ -369,11 +381,15 @@ impl UltimateClient {
             .build()
             .into();
         Ok(Self {
+            epoch,
+            observed: Default::default(),
             agent,
-            base: format!("http://{authority}:{http_port}/v1"),
+            base,
             password,
             compatibility: Default::default(),
             device_id: Default::default(),
+            protection: Mutex::default(),
+            identity_probe: Mutex::default(),
             mount_changes: Mutex::new(()),
             mount_history: Mutex::default(),
             video_stream: Mutex::new(()),
@@ -385,6 +401,8 @@ impl UltimateClient {
             subtunes: Mutex::new(None),
         })
     }
+
+    pub(crate) fn safety_key(&self) -> String { self.base.to_ascii_lowercase() }
 
     fn headers<B>(&self, request: RequestBuilder<B>) -> RequestBuilder<B> {
         let request = request.header("Accept", "application/json");
@@ -399,11 +417,32 @@ impl UltimateClient {
         read_response(self.headers(request).call())
     }
 
+    pub(crate) fn probe_endpoint(&self, endpoint: &str) -> Result<DeviceInfo, String> {
+        let request = self
+            .headers(self.agent.get(format!("{endpoint}/info")))
+            .config()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build();
+        let info: DeviceInfo = read_response(request.call())?;
+        if info.product.trim().is_empty() {
+            return Err("Missing Ultimate product name".into());
+        }
+        Ok(info)
+    }
+
+    pub fn probe_identity(&self) -> Result<DeviceInfo, String> {
+        self.probe_endpoint(&self.base)
+    }
+
+    pub(crate) fn cache_identity(&self, id: &str) {
+        let _ = self.device_id.set(id.to_owned());
+    }
+
     pub fn info(&self) -> Result<DeviceInfo, String> {
         let info: DeviceInfo = self.get("info")?;
-        if let Some(id) = info.unique_id.as_deref().map(str::trim)
-            .filter(|id| !id.is_empty() && *id != "0") {
-            let _ = self.device_id.set(id.to_owned());
+        self.observe_identity(&info)?;
+        if let Some(id) = crate::safety::device_id(&info) {
+            self.cache_identity(id);
         }
         Ok(info)
     }
@@ -543,6 +582,7 @@ impl UltimateClient {
 
     pub fn machine(&self, action: MachineAction) -> Result<MachineReply, String> {
         let _guard = self.lock_mount_changes()?;
+        self.forget_sid_elapsed();
         if matches!(action, MachineAction::Reboot | MachineAction::PowerOff) {
             *self.mount_history.lock().unwrap() = Default::default();
         }
@@ -601,6 +641,9 @@ impl UltimateClient {
         if !self.sid_loaded() {
             return Err("No SID has been loaded on this connection.".into());
         }
+        if matches!(control, SidControl::PauseResume | SidControl::FastForward) {
+            self.forget_sid_elapsed();
+        }
         let key = match control {
             SidControl::Previous => "minus",
             SidControl::PauseResume => {
@@ -638,8 +681,8 @@ impl UltimateClient {
         keyboard::post(self, &[keyboard::KeyEvent::Tap(vec![key])]).map_err(|e| e.message)
     }
 
-    /// Use a single immutable image for the mount and the DMA upload. Hold the
-    /// media lock across both commands so another local request cannot swap disks.
+    /// Validate and extract a runnable program without contacting the Ultimate.
+    /// Use a directory slot to disambiguate duplicate names, or None for the first PRG.
     fn disk_start_program(path: &Path, bytes: &[u8], slot: Option<usize>) -> Result<(String, Vec<u8>), String> {
         let format = crate::d64::DiskFormat::for_path(path).ok_or("Select a D64, D71 or D81 disk image.")?;
         let directory = format.directory(bytes)?;
@@ -654,6 +697,8 @@ impl UltimateClient {
         Ok((entry.name.clone(), program))
     }
 
+    /// Use a single immutable image for the mount and the DMA upload. Hold the
+    /// media lock across both commands so another local request cannot swap disks.
     pub fn mount_and_run_disk(
         &self, drive: Drive, path: &Path, bytes: std::sync::Arc<[u8]>, slot: Option<usize>,
     ) -> Result<String, String> {
@@ -682,6 +727,17 @@ impl UltimateClient {
     }
 
     fn perform_media_with_song(&self, action: MediaAction, source: &MediaSource, song: Option<u16>) -> Result<(), String> {
+        self.perform_with_policy(action, source, song, false)?;
+        if let MediaAction::Mount {drive,..} = action {
+            self.remember_disk(drive, source);
+        }
+        Ok(())
+    }
+
+    fn perform_with_policy(&self, action: MediaAction, source: &MediaSource, song: Option<u16>, working_copy: bool) -> Result<(), String> {
+        if matches!(action, MediaAction::Mount {mode: MountMode::ReadWrite,..}) {
+            self.check_storage(true, working_copy)?;
+        }
         let path = match source {
             MediaSource::TapecartGame(_) => Path::new("tapecart.prg"),
             MediaSource::Local(path) | MediaSource::Memory { path, .. } | MediaSource::FtpWrapped(path) => path.as_path(),

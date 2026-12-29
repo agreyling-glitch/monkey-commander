@@ -31,6 +31,8 @@ const MIN_AUTO_REFRESH: Duration = Duration::from_millis(250);
 struct AfterLoad {
     /// Put the cursor on the item with this name.
     select: Option<String>,
+    /// File diagnostics must not select a different case-sensitive sibling.
+    exact: bool,
     /// Put the cursor on this row (if `select` is not set or not found).
     row: Option<usize>,
     /// Keep the cursor on the same item as before (reload).
@@ -271,7 +273,7 @@ impl Panel {
             self.set_cursor(row);
         }
         if let Some(name) = after.select {
-            self.select_name(&name);
+            self.select_matching_name(&name, after.exact);
         }
         if let Some(off) = after.scroll {
             self.scroll_offset = off;
@@ -366,7 +368,7 @@ impl Panel {
     pub fn reload(&mut self) {
         let keep = self.current().map(|e| e.path.clone());
         let select = self.current().map(|e| e.name.clone());
-        self.after = AfterLoad { select, keep, scroll: Some(self.scroll_offset), retain_marks: true, row: None, force_scroll: false };
+        self.after = AfterLoad { select, keep, scroll: Some(self.scroll_offset), retain_marks: true, ..Default::default() };
         self.load(true);
     }
 
@@ -443,12 +445,23 @@ impl Panel {
     /// Put the cursor on the item called `name`; if the listing is still being
     /// read, do it when it arrives.
     pub fn select_name(&mut self, name: &str) {
+        self.select_matching_name(name, false);
+    }
+
+    pub fn select_exact_name(&mut self, name: &str) {
+        self.select_matching_name(name, true);
+    }
+
+    fn select_matching_name(&mut self, name: &str, exact: bool) {
         if self.loading.is_some() {
             self.after.select = Some(name.to_string());
+            self.after.exact = exact;
             self.after.keep = None;
             return;
         }
-        if let Some(pos) = self.visible.iter().position(|&i| self.all[i].name.eq_ignore_ascii_case(name)) {
+        if let Some(pos) = self.visible.iter().position(|&i| {
+            if exact { self.all[i].name == name } else { self.all[i].name.eq_ignore_ascii_case(name) }
+        }) {
             self.set_cursor(pos);
         }
     }

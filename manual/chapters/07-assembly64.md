@@ -95,6 +95,14 @@ For example, `Side A/start.prg` and `Side B/start.prg` both download as `start.p
 > [!TIP]
 > For a multi-disk game, download every side into one folder. Give them names such as `Quest (Disk 1 of 2).d64` and `Quest (Disk 2 of 2).d64`. Use **Game Library → + → Add folder…** to get a disk selector.
 
+If the download is a **.lnx** archive, open the local download folder in a pane and follow [Browse a Commodore Lynx archive](#chapter-02). Extract a supported PRG before adding its folder to the library.
+
+### Copy an edition directly to an Ultimate
+
+Select a disk or PRG in the release and choose **Copy to and play…**. This works without adding a library link first. Check the proposed list. Matching numbered disks or lettered sides can travel together. Check the **From** paths when different folders contain the same filename. The preview gives each file a distinct destination name.
+
+Select any accompanying documents or pictures you want. They start unchecked. Choose the destination and a fresh folder, then **Copy & verify**. Each selected extra must pass the same check as the game. Only disks or the selected PRG appear in the launch review. See [Copy a game to another Ultimate](#chapter-06).
+
 ## Send a file to an Ultimate
 
 Click **Ultimate disconnected** (or **Connect** in a narrow window) and connect. The browser returns to the release. When you close it, the Ultimate FTP tab is available alongside your previous folder. With two C64s connected, check the device at the top right before each launch.

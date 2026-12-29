@@ -371,6 +371,7 @@ pub(crate) fn extract_entry(
 ) -> io::Result<bool> {
     let entry = &reader.entries[index];
     crate::safe_write::check_target(target)?;
+    crate::safety::check_file(target, overwrite).map_err(io::Error::other)?;
     if entry.dir {
         fs::create_dir_all(target)?;
         return Ok(false);

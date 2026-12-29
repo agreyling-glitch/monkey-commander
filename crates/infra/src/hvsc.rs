@@ -43,6 +43,25 @@ pub fn update() -> Result<usize, String> {
 pub struct Lengths(Vec<u32>);
 
 impl Lengths {
+    /// Parse the duration column of one Songlengths.md5 entry.
+    pub fn parse_times(times: &str) -> Result<Self, String> {
+        let values = times
+            .split_ascii_whitespace()
+            .take(257)
+            .map(milliseconds)
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Invalid HVSC duration")?;
+        if !(1..=256).contains(&values.len()) {
+            return Err("Invalid HVSC subtune count".into());
+        }
+        Ok(Self(values))
+    }
+
+    pub fn subtune(&self, song: u16) -> Option<Duration> {
+        let ms = *self.0.get(usize::from(song.checked_sub(1)?))?;
+        (ms > 0).then(|| Duration::from_millis(ms.into()))
+    }
+
     pub fn display(&self) -> String {
         self.0
             .iter()
@@ -128,16 +147,7 @@ fn parse(bytes: &[u8]) -> Result<Database, String> {
         let key = u128::from_str_radix(hash, 16)
             .map_err(|_| "Invalid HVSC digest")?
             .to_be_bytes();
-        let values = times
-            .split_ascii_whitespace()
-            .take(257)
-            .map(milliseconds)
-            .collect::<Option<Vec<_>>>()
-            .ok_or("Invalid HVSC duration")?;
-        if !(1..=256).contains(&values.len()) {
-            return Err("Invalid HVSC subtune count".into());
-        }
-        db.insert(key, values);
+        db.insert(key, Lengths::parse_times(times)?.0);
     }
     Ok(db)
 }

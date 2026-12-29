@@ -6,6 +6,7 @@ pub enum PaneCommand {
     DriveCommand(Drive, DriveControl),
     Performance(PerformanceChange),
     Remount(Drive, String, MountMode),
+    Recent(Drive, monkey_commander_infra::safety::Recent),
     Wake,
     Live,
     InteractiveMenu,
@@ -119,6 +120,16 @@ pub(in crate::app) fn device_menu(ui: &mut Ui, target: &UltimateTarget, panel: O
         row.on_hover_text(tr!("Отметьте не менее двух образов дисков в этой панели.",
             "Mark two or more disk images in this pane."));
     }
+    context_group(ui, tr!("Резервные копии", "Backup & restore"));
+    for (glyph, title, action) in [
+        (Glyph::Download, "Back up to PC…", Action::StorageBackup(target.site.clone())),
+        (Glyph::Archive, "Restore from PC…", Action::StorageRestore(Some(target.site.clone()))),
+    ] {
+        if pane_row(ui, glyph, title, "", true, false).clicked() {
+            selected = Some(action);
+            ui.close();
+        }
+    }
     context_group(ui, tr!("Экран и меню", "Screen & menus"));
     if let Some(cmd) = command_rows(ui, target, true, true, true, sets) {
         selected = Some(Action::UltimatePane(target.site.clone(), cmd));
@@ -127,8 +138,9 @@ pub(in crate::app) fn device_menu(ui: &mut Ui, target: &UltimateTarget, panel: O
 }
 
 fn pane_row(ui: &mut Ui, glyph: Glyph, label: &str, key: &str, enabled: bool, danger: bool) -> Response {
-    // Fit the 25 controls and five headings on shorter displays before scrolling.
-    let height = ((ui.ctx().content_rect().height() - 180.) / 25.).floor().clamp(20., 30.);
+    // Six section headings, six dividers, popup padding and 28 standard
+    // commands. Extra active disk sets can still scroll on shorter screens.
+    let height = ((ui.ctx().content_rect().height() - 194.) / 28.).floor().clamp(18., 30.);
     menubar::context_item_sized(ui, glyph, label, key, enabled, danger, height)
 }
 
@@ -394,6 +406,10 @@ impl MonkeyCommanderApp {
                 PaneCommand::Performance(change) => {
                     d.command_only = !d.has_live_screen();
                     d.start(ctx, Request::Performance(change));
+                }
+                PaneCommand::Recent(drive, item) => {
+                    d.command_only = !d.has_live_screen();
+                    d.start(ctx, Request::Recent(drive, item));
                 }
                 PaneCommand::Remount(drive, image, mode) => {
                     d.command_only = !d.has_live_screen();

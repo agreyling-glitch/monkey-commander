@@ -451,6 +451,7 @@ fn action(ui: &mut Ui, label: &str, danger: bool) -> bool {
 fn source_card(ui: &mut Ui, source: &Source) -> (bool, bool) {
     let (icon, label) = match &source.root {
         Root::Local(_) => (Glyph::Folder, "Local PC"),
+        Root::Ultimate(path) if url::split(path).is_some_and(|(_,p)| usb::volume(&p).is_some()) => (Glyph::Drive, "Ultimate USB"),
         Root::Ultimate(_) => (Glyph::Drive, "Ultimate SD"),
         Root::Assembly => (Glyph::Cloud, "Online"),
     };

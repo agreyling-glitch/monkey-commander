@@ -40,6 +40,23 @@ pub(crate) fn dos_time(t: Option<SystemTime>) -> (u16, u16) {
 }
 
 impl ZipWriter {
+    /// Stage a new archive and verify the bytes on disk before publishing it.
+    pub fn create_verified(
+        path: &std::path::Path,
+        write: impl FnOnce(&mut Self) -> io::Result<()>,
+        verify: impl FnOnce(ZipReader) -> io::Result<()>,
+    ) -> io::Result<()> {
+        crate::safety::check_file(path, false).map_err(io::Error::other)?;
+        crate::safe_write::create_staged(path, |file, _| {
+            let mut writer = Self::from_file(file.try_clone()?);
+            write(&mut writer)?;
+            writer.finish()?;
+            file.sync_all()?;
+            verify(ZipReader::read_headers(file.try_clone()?, true, false)?)?;
+            crate::safety::check_file(path, false).map_err(io::Error::other)
+        })
+    }
+
     pub fn create(path: &std::path::Path) -> io::Result<Self> {
         Ok(Self::from_file(File::create(path)?))
     }
@@ -295,11 +312,27 @@ pub struct ZipReader {
 }
 
 impl ZipReader {
+    /// Application packages have a closed format. Permit only consecutive regular
+    /// files with headers produced by our writer, no links, encryption or extras.
+    pub fn open_package(path: &std::path::Path) -> io::Result<Self> {
+        crate::safe_write::check_target(path)?;
+        Self::read_headers(File::open(path)?, true, false)
+    }
+
     pub fn open(path: &std::path::Path) -> io::Result<Self> {
         Self::from_file(File::open(path)?)
     }
 
-    pub(crate) fn from_file(mut file: File) -> io::Result<Self> {
+    pub(crate) fn from_file(file: File) -> io::Result<Self> {
+        Self::read_headers(file, false, false)
+    }
+
+    /// Keep broad, recursive disk scans bounded before allocating the central directory.
+    pub fn open_for_scan(path: &std::path::Path) -> io::Result<Self> {
+        Self::read_headers(File::open(path)?, false, true)
+    }
+
+    fn read_headers(mut file: File, package: bool, scan: bool) -> io::Result<Self> {
         let len = file.metadata()?.len();
         if len < 22 {
             return Err(bad(tr!("это не ZIP-архив", "this is not a ZIP archive")));
@@ -316,6 +349,17 @@ impl ZipReader {
         let count = u16_at(&tail, eocd + 10) as usize;
         let cd_size = u32_at(&tail, eocd + 12) as u64;
         let cd_start = u32_at(&tail, eocd + 16) as u64;
+        if scan && (len > 512 * 1024 * 1024 || cd_size > 8 * 1024 * 1024 || count > 16_384) {
+            return Err(bad("ZIP exceeds scan limits (512 MiB, 8 MiB directory or 16,384 entries)"));
+        }
+        if package && (len > 272 * 1024 * 1024 || cd_size > 2 * 1024 * 1024
+            || !(2..=16_384).contains(&count)
+            || cd_start + cd_size + 22 != len || eocd + 22 != tail.len()
+            || u32_at(&tail, eocd + 4) != 0 || u16_at(&tail, eocd + 20) != 0
+            || usize::from(u16_at(&tail, eocd + 8)) != count)
+        {
+            return Err(bad("Unsupported or oversized ZIP package"));
+        }
         if count == 0xFFFF || cd_start == 0xFFFF_FFFF {
             return Err(bad(tr!("архивы ZIP64 (больше 4 ГБ) пока не поддерживаются", "ZIP64 archives (larger than 4 GB) are not supported yet")));
         }
@@ -327,6 +371,7 @@ impl ZipReader {
         file.read_exact(&mut cd)?;
 
         let mut entries = Vec::with_capacity(count);
+        let mut next = 0;
         let mut i = 0;
         while i + 46 <= cd.len() && u32_at(&cd, i) == 0x0201_4b50 {
             let flags = u16_at(&cd, i + 8);
@@ -345,6 +390,26 @@ impl ZipReader {
                 return Err(bad(tr!("архивы ZIP64 (больше 4 ГБ) пока не поддерживаются", "ZIP64 archives (larger than 4 GB) are not supported yet")));
             }
             let attrs = u32_at(&cd, i + 38);
+            if package {
+                if attrs != 0x20 || flags != FLAG_UTF8 || u16_at(&cd, i + 10) != 8
+                    || x != 0 || c != 0 || offset != next || raw_name != name.as_bytes()
+                    || u32_at(&cd, i + 34) != 0 || u32_at(&cd, i + 4) != 0x0014_0014
+                    || !(1..=128).contains(&n) || !name.is_ascii() || name.contains('\\')
+                    || name.split('/').any(|p| monkey_commander_domain::rename::validate_name(p).is_some())
+                {
+                    return Err(bad("Unexpected ZIP package member"));
+                }
+                next = offset + 30 + n as u64 + csize;
+                let mut local = [0u8; 30];
+                file.seek(SeekFrom::Start(offset))?;
+                file.read_exact(&mut local)?;
+                if next > cd_start || u32_at(&local, 0) != 0x0403_4b50
+                    || local[4..] != cd[i + 6..i + 32]
+                {
+                    return Err(bad("Conflicting ZIP package headers"));
+                }
+            }
+            if scan && entries.len() >= count { return Err(bad("Inconsistent ZIP entry count")); }
             entries.push(ReadEntry {
                 dir: name.ends_with('/') || name.ends_with('\\') || (attrs & 0x10 != 0 && size == 0),
                 name,
@@ -359,6 +424,12 @@ impl ZipReader {
                 date: u16_at(&cd, i + 14),
             });
             i += 46 + n + x + c;
+        }
+        if scan && (entries.len() != count || i != cd.len()) {
+            return Err(bad("Incomplete ZIP directory"));
+        }
+        if package && (entries.len() != count || i != cd.len() || next != cd_start) {
+            return Err(bad("Incomplete ZIP package directory"));
         }
         Ok(ZipReader { file, entries })
     }

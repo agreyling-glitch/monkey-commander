@@ -7,6 +7,9 @@ use std::thread::{self, JoinHandle};
 #[path = "keyboard_tests.rs"]
 mod keyboard_tests;
 
+#[path = "library_disk_tests.rs"]
+mod library_disk_tests;
+
 struct Request {
     line: String,
     headers: HashMap<String, String>,
@@ -38,6 +41,83 @@ fn listener() -> (UltimateClient, TcpListener) {
     let port = listener.local_addr().unwrap().port();
     let client = UltimateClient::new("127.0.0.1", port, "test-password").unwrap();
     (client, listener)
+}
+
+#[test]
+fn sid_queue_checks_the_target_and_only_changes_position_on_acknowledgement() {
+    let (client, server) = listener();
+    let port = server.local_addr().unwrap().port();
+    let id = "sid-queue-fixture";
+    let info = r#"{"product":"C64 Ultimate","unique_id":"sid-queue-fixture","errors":[]}"#;
+    let owner = serde_json::from_str(info).unwrap();
+    client.prepare_protection(Some("127.0.0.1"), None, port, false, Some(&owner), None).unwrap();
+    let mut data = vec![0;126];
+    data[..4].copy_from_slice(b"PSID");
+    data[5] = 2;
+    data[7] = 124;
+    data[8] = 16;
+    data[15] = 3;
+    data[17] = 1;
+    data[124..].fill(0x60);
+    let src = MediaSource::Memory {path:"silent.sid".into(),bytes:data.clone().into()};
+    assert!(client.play_queue_sid("other",src.clone(),1).is_err());
+    assert!(client.play_queue_sid(id,src.clone(),4).is_err());
+    let worker = thread::spawn(move || {
+        for (song,reply) in [(2,r#"{"errors":[]}"#),(1,r#"{"errors":["busy"]}"#)] {
+            assert_eq!(respond(&server,"200 OK",info).line,"GET /v1/info HTTP/1.1");
+            let req=respond(&server,"200 OK",reply);
+            assert_eq!(req.line,format!("POST /v1/runners:sidplay?songnr={song} HTTP/1.1"));
+            assert_eq!(req.body,data);
+        }
+        // Cancellation and stale sessions both stop after the identity check.
+        for _ in 0..2 {
+            assert_eq!(respond(&server,"200 OK",info).line,"GET /v1/info HTTP/1.1");
+        }
+        let changed=r#"{"product":"C64 Ultimate","unique_id":"different","errors":[]}"#;
+        assert_eq!(respond(&server,"200 OK",changed).line,"GET /v1/info HTTP/1.1");
+    });
+    let first=client.play_queue_sid(id,src.clone(),2).unwrap();
+    assert!(client.advance_queue_sid(id,src.clone(),1,first,&||true).is_err());
+    assert!(client.advance_queue_sid(id,src.clone(),3,first,&||false).is_err());
+    assert!(client.advance_queue_sid(id,src.clone(),3,std::time::Instant::now(),&||true).is_err());
+    assert!(client.play_queue_sid(id,src,3).unwrap_err().contains("identity changed"));
+    assert_eq!(client.sid_session(),Some((first,2,Some(first))));
+    worker.join().unwrap();
+}
+
+#[test]
+fn address_lock_confirmation_rechecks_the_device_before_linking() {
+    use crate::safety::Identity;
+    let (client, server) = listener();
+    let port = server.local_addr().unwrap().port();
+    let expected = r#"{"product":"C64 Ultimate","unique_id":"link-owner","errors":[]}"#;
+    let different = r#"{"product":"C64 Ultimate","unique_id":"link-other","errors":[]}"#;
+    let worker = thread::spawn(move || {
+        for body in [different, expected, expected, different] {
+            assert_eq!(respond(&server, "200 OK", body).line, "GET /v1/info HTTP/1.1");
+        }
+    });
+    client.protect(true);
+    client.remember_disk(Drive::A, &MediaSource::Device("/SD/Old.d64".into()));
+    let owner = serde_json::from_str(expected).unwrap();
+    client.prepare_protection(Some("127.0.0.1"), None, port, false, Some(&owner), None).unwrap();
+    client.connected_protection().unwrap();
+    assert!(client.protection_details().can_link);
+    assert!(client.link_protection().is_err());
+    assert_eq!(client.protection_details().state, Identity::Conflict);
+    assert!(client.protected() && client.check_route(false).is_err());
+    client.recheck_protection().unwrap();
+    assert_eq!(client.protection_details().state, Identity::AddressOnly);
+    client.link_protection().unwrap();
+    assert_eq!(client.protection_details().state, Identity::Verified);
+    assert!(client.protected() && client.recent(Drive::A).is_empty());
+    client.protect(false);
+    // A missing ID must not hide an address change on a later read.
+    client.observe_identity(&serde_json::from_str(r#"{"product":"C64 Ultimate"}"#).unwrap()).unwrap();
+    assert_eq!(client.protection_details().state, Identity::Missing);
+    assert!(client.check_reconnect(false).is_err());
+    assert_eq!(client.protection_details().state, Identity::Conflict);
+    worker.join().unwrap();
 }
 
 // Simulate a PAL machine with the Action Replay startup screen. Every
@@ -517,6 +597,35 @@ fn disk_set_mounts_confirm_full_paths_before_and_after_each_readonly_swap() {
         assert!(triple[1].body.is_empty());
         assert_eq!(triple[2].line, "GET /v1/drives HTTP/1.1");
     }
+}
+
+#[test]
+fn recent_disks_are_drive_scoped_read_only_and_preserve_unrecognized_mounts() {
+    let (client, listener) = listener();
+    let server = thread::spawn(move || {
+        let empty = r#"{"drives":[{"a":{"enabled":true,"image_file":"","image_path":""}}],"errors":[]}"#;
+        let occupied = r#"{"drives":[{"a":{"enabled":true,"image_file":"new.d64","image_path":"/SD/"}}],"errors":[]}"#;
+        [empty,r#"{"errors":[]}"#,occupied].map(|reply| respond(&listener,"200 OK",reply))
+    });
+    client.clear_recent(Drive::A);
+    client.clear_recent(Drive::B);
+    for i in 0..12 {
+        client.remember_disk(Drive::A, &MediaSource::Device(format!("/SD/{i}.d64")));
+    }
+    client.remember_disk(Drive::A,&MediaSource::Device("/SD/5.d64".into()));
+    client.remember_disk(Drive::A,&MediaSource::Device("/SD/../fake.d64".into()));
+    let entries = client.recent(Drive::A);
+    assert_eq!(entries.len(),10);
+    assert_eq!(entries[0],crate::safety::Recent::Device("/SD/5.d64".into()));
+    assert!(client.mount_recent(Drive::B,&entries[0]).is_err());
+    client.mount_recent(Drive::A,&entries[1]).unwrap();
+    assert_eq!(client.recent(Drive::A)[0],entries[1]);
+    assert!(client.mount_recent(Drive::A,&entries[0]).unwrap_err().contains("eject"));
+    client.clear_recent(Drive::A);
+    assert!(client.recent(Drive::A).is_empty());
+    let requests=server.join().unwrap();
+    assert!(requests[1].line.contains("mode=readonly&image=%2FSD%2F11.d64"));
+    assert_eq!(requests[2].line,"GET /v1/drives HTTP/1.1");
 }
 
 #[test]
@@ -1278,6 +1387,25 @@ fn command_errors_are_reported_even_when_http_succeeds() {
     let (client, server) = mock("200 OK", "{}");
     assert!(client.eject(Drive::A).is_err());
     server.join().unwrap();
+}
+
+#[test]
+fn wake_check_stops_before_sending_on_an_access_error_or_another_device() {
+    for (status, body, error) in [
+        ("401 Unauthorized", "", "401"),
+        ("200 OK", r#"{"errors":[],"wifi_mac":"02:00:00:00:00:02"}"#, "MAC"),
+    ] {
+        let (_, listener) = listener();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || respond(&listener, status, body));
+        let result = wake::run("127.0.0.1", "", port, "02:00:00:00:00:01", |_| {
+            panic!("unexpected wake attempt")
+        });
+        assert!(result.unwrap_err().contains(error));
+        let request = server.join().unwrap();
+        assert_eq!(request.line, "GET /v1/info HTTP/1.1");
+        assert!(!request.headers.contains_key("x-password"));
+    }
 }
 
 #[test]

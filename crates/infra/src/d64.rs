@@ -7,6 +7,11 @@ use std::fmt::Write;
 mod blank;
 pub(crate) fn checkpoint_image() -> Result<Vec<u8>, String> { blank::scratch_image() }
 mod directory_view;
+pub mod editor;
+pub mod inspect;
+pub mod creation;
+pub mod recovery;
+mod verified;
 pub use directory_view::DiskFormat;
 mod writer;
 pub(crate) use writer::audit_checkpoint;
@@ -374,7 +379,7 @@ fn encode_field<const N: usize>(text: &str, field: &str) -> Result<[u8; N], Stri
     Ok(out)
 }
 
-fn petscii(field: &[u8]) -> String {
+pub(crate) fn petscii(field: &[u8]) -> String {
     let end = field
         .iter()
         .rposition(|b| !matches!(b, 0 | 0xa0))

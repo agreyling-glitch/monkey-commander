@@ -1,6 +1,7 @@
 //! Background viewer for text, photos, and Commodore cartridges, including ZIP members.
 mod crt;
-mod hex;
+pub(super) mod hex;
+pub(super) mod koala;
 pub(super) mod sid;
 pub(super) mod disk;
 use monkey_commander_infra::d64::DiskFormat;
@@ -59,7 +60,7 @@ fn load_document(
     duplicate: bool,
 ) -> Result<(Document, String), Box<dyn std::error::Error>> {
     let ext = path.extension().unwrap_or_default();
-    if ["prg", "usr", "bin"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)) {
+    if koala::picture(path) || ["prg", "usr", "bin"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)) {
         let (bytes, info) = hex::load(path, cancel, ext.eq_ignore_ascii_case("prg"))?;
         return Ok((Document::Hex(bytes), info));
     }
@@ -108,12 +109,14 @@ pub(super) struct Preview {
     path: PathBuf,
     rx: Receiver<Result<(Document, String), String>>,
     disk: Option<disk::ProgramDisk>,
+    tool: Option<disk_tools::Page>,
     target: usize,
     drive_b: bool,
     run_slot: Option<usize>,
     cartridge: Option<crt::Cartridge>,
     hex: Option<Vec<u8>>,
     hex_navigation: hex::Navigation,
+    picture: koala::View,
     cancel: Arc<AtomicBool>,
     text: Option<String>,
     texture: Option<egui::TextureHandle>,
@@ -126,8 +129,39 @@ pub(super) struct Preview {
 
 impl MonkeyCommanderApp {
     pub(super) fn preview_ui(&mut self, ctx: &egui::Context, viewer: &mut Preview, esc: bool) -> bool {
+        viewer.poll(ctx);
+        if let Some(bytes)=viewer.hex.as_deref()
+            && (koala::picture(&viewer.path) || (koala::program(&viewer.path)
+                && (bytes.len()==koala::SIZE || viewer.picture.from_browser))) {
+            let path = &viewer.path;
+            let panel=self.ap_ref();
+            let current=panel.current().is_some_and(|e| &e.path==path);
+            let result=viewer.picture.full(ctx,path,bytes,&mut viewer.hex_navigation,panel,current);
+            if esc || ctx.input(|i| i.key_pressed(Key::F3)||i.key_pressed(Key::F10)){return false}
+            match result{
+                koala::Event::Close=>return false,
+                koala::Event::Quick if current=>{
+                    let q=self.quick_view.get_or_insert_with(||quickview::QuickView::new(ctx,1-self.active));
+                    q.show_picture(path,viewer.picture.selection());
+                    return false;
+                }
+                koala::Event::Select(index)=>{
+                    self.ap().set_cursor(index);
+                    if let Some(e)=self.ap_ref().current(){
+                        *viewer=Preview::new(e.path.clone());
+                        viewer.picture.from_browser=true;
+                    }
+                }
+                _=>{}
+            }
+            return true;
+        }
         let targets = self.ultimate_targets(None);
         let keep = viewer.show_with_targets(ctx, esc, &targets);
+        if let Some(page) = viewer.tool.take() {
+            self.open_disk_tools(page, Some((&viewer.path, viewer.disk.as_ref())), None);
+            return false;
+        }
         if keep && let (Some(slot), Some(disk), Some(target)) =
             (viewer.run_slot.take(), &viewer.disk, targets.get(viewer.target))
         {
@@ -146,6 +180,12 @@ impl Drop for Preview {
 }
 
 impl Preview {
+    pub(super) fn from_quick_picture(path: PathBuf, choice: koala::Selection) -> Self {
+        let mut viewer=Self::new(path);
+        viewer.picture.select(choice);
+        viewer.picture.from_browser=true;
+        viewer
+    }
     pub(super) fn new(path: PathBuf) -> Self {
         Self::start(path, false)
     }
@@ -174,10 +214,11 @@ impl Preview {
             rx,
             cancel,
             text: None,
-            disk: None, target: 0, drive_b: false, run_slot: None,
+            disk: None, tool: None, target: 0, drive_b: false, run_slot: None,
             cartridge: None,
             hex: None,
             hex_navigation: hex::Navigation::default(),
+            picture: koala::View::default(),
             texture: None,
             info: String::new(),
             loading,
@@ -191,7 +232,7 @@ impl Preview {
         self.show_with_targets(ctx, esc, &[])
     }
 
-    fn show_with_targets(&mut self, ctx: &egui::Context, esc: bool, targets: &[remote::UltimateTarget]) -> bool {
+    fn poll(&mut self, ctx:&egui::Context) {
         if self.loading {
             match self.rx.try_recv() {
                 Ok(Ok((content, info))) => {
@@ -224,6 +265,9 @@ impl Preview {
                 Err(TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(40)),
             }
         }
+    }
+    fn show_with_targets(&mut self, ctx: &egui::Context, esc: bool, targets: &[remote::UltimateTarget]) -> bool {
+        self.poll(ctx);
         let mut close = esc || ctx.input(|i| i.key_pressed(Key::F3) || i.key_pressed(Key::F10));
         let screen = ctx.content_rect();
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
@@ -238,7 +282,23 @@ impl Preview {
                 ui.add_space(80.0);
             } else if let Some(error) = &self.error {
                 ui.colored_label(RED, error);
+                if DiskFormat::for_path(&self.path).is_some() && ui.button("Check disk…").clicked() {
+                    self.tool = Some(disk_tools::Page::Check);
+                }
             } else if let Some(disk) = &mut self.disk {
+                ui.horizontal_wrapped(|ui| {
+                    use disk_tools::Page;
+                    for (name, page) in [("Check disk", Page::Check), ("Compare with other pane", Page::Compare),
+                        ("BASIC & hex", Page::Preview), ("Save listing…", Page::Listing)] {
+                        if ui.button(name).clicked() { self.tool = Some(page); }
+                    }
+                    if disk_tools::edit_button(ui, &self.path, false, false) {
+                        self.tool = Some(Page::EditCopy);
+                    }
+                    if disk_tools::recover_button(ui, &self.path, false) {
+                        self.tool = Some(Page::Recover);
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     if let Some(target) = targets.get(self.target) {
                         egui::ComboBox::from_id_salt("disk-target").selected_text(ultimate::target_label(target))
@@ -254,9 +314,12 @@ impl Preview {
                         ui.weak(tr!("Подключите Ultimate для запуска программ.", "Connect an Ultimate to run programs."));
                     }
                 });
-                self.run_slot = disk.show(ui, screen.height() * 0.56, targets.get(self.target).is_some());
+                self.run_slot = disk.show(ui, (screen.height() * 0.56 - 32.).max(90.), targets.get(self.target).is_some());
             } else if let Some(bytes) = &self.hex {
                 let prg = self.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prg"));
+                if prg && bytes.len()!=koala::SIZE {
+                    ui.add_enabled(false,egui::Button::new("View as Koala")).on_disabled_hover_text(koala::size_error(&self.path,bytes.len()));
+                }
                 hex::show(ui, bytes, prg, &mut self.hex_navigation, screen.height() * 0.62);
             } else if let Some(cart) = &self.cartridge {
                 cart.show(ui, screen.height());

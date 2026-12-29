@@ -1,7 +1,7 @@
 //! The Ultimate acknowledges SID launches but has no playback-position endpoint.
 //! Track the last acknowledged song per client, serialized with other launches.
 use super::{MediaAction, MediaSource, Ordering, SidControl, UltimateClient, keyboard};
-use std::{io::Read, time::Duration};
+use std::{io::Read, time::{Duration, Instant}};
 
 #[derive(Clone)]
 pub(super) struct Subtunes {
@@ -9,6 +9,8 @@ pub(super) struct Subtunes {
     current: u16,
     count: u16,
     ssl: Option<Vec<u8>>,
+    launched: Instant,
+    elapsed_from: Option<Instant>,
 }
 
 impl Subtunes {
@@ -41,6 +43,8 @@ impl Subtunes {
             current,
             count,
             ssl,
+            launched: Instant::now(),
+            elapsed_from: None,
         })
     }
 
@@ -96,13 +100,15 @@ impl UltimateClient {
             None
         };
         let source = snapshot.as_ref().unwrap_or(source);
-        let state = if action == MediaAction::PlaySid {
+        let mut state = if action == MediaAction::PlaySid {
             Subtunes::from_source(source, header)
         } else {
             None
         };
-        if let Some(sid) = &state {
+        if let Some(sid) = &mut state {
             self.play_selected(sid, None)?;
+            sid.launched = Instant::now();
+            sid.elapsed_from = Some(sid.launched);
         } else {
             self.perform_media(action, source)?;
         }
@@ -113,6 +119,82 @@ impl UltimateClient {
             self.clear_sid();
         }
         Ok(())
+    }
+
+    /// Queue launches use the exact bytes reviewed by the user, even for FTP.
+    /// Bind to a verified machine and repeat the checks under the launch lock.
+    pub fn queue_sid_guard(&self, expected: &str) -> Result<(), String> {
+        let details = self.protection_details();
+        if details.state != crate::safety::Identity::Verified || details.id.as_deref() != Some(expected) {
+            return Err("Verify this Ultimate’s identity in Safe Mode before playing.".into());
+        }
+        let (mode, _, problem) = crate::safety::status();
+        if problem.is_some() {
+            return Err("Check the Safe Mode settings before playing the queue.".into());
+        }
+        if mode == crate::safety::Mode::ReadOnly {
+            return Err("Read only prevents queue playback. You can still inspect the queue.".into());
+        }
+        if self.protected() {
+            return Err("The device lock prevents queue playback. Review Safe Mode → Device locks.".into());
+        }
+        Ok(())
+    }
+
+    pub fn play_queue_sid(&self, expected: &str, source: MediaSource, song: u16) -> Result<Instant, String> {
+        self.play_checked_sid(expected, source, song, None)
+    }
+
+    /// A timed handoff may only replace the exact, uninterrupted launch that armed it.
+    /// Check cancellation after the potentially slow identity probe, under the media lock.
+    pub fn advance_queue_sid(&self, expected: &str, source: MediaSource, song: u16,
+        after: Instant, allowed: &dyn Fn() -> bool) -> Result<Instant, String> {
+        self.play_checked_sid(expected, source, song, Some((after, allowed)))
+    }
+
+    fn play_checked_sid(&self, expected: &str, source: MediaSource, song: u16,
+        timer: Option<(Instant, &dyn Fn() -> bool)>) -> Result<Instant, String> {
+        self.queue_sid_guard(expected)?;
+        let MediaSource::Memory { ref path, ref bytes } = source else {
+            return Err("Review a complete SID file first.".into());
+        };
+        if bytes.len() > crate::hvsc::SID_LIMIT || MediaAction::for_path(path) != Some(MediaAction::PlaySid) {
+            return Err("Select a supported SID file.".into());
+        }
+        let mut state = Subtunes::from_source(&source, &[])
+            .ok_or("This SID has no usable subtune header.")?;
+        if !(1..=state.count).contains(&song) {
+            return Err("Select a valid subtune.".into());
+        }
+        let _guard = self.lock_mount_changes()?;
+        if crate::safety::device_id(&self.probe_identity()?) != Some(expected) {
+            return Err("The Ultimate identity changed. Reconnect the original machine.".into());
+        }
+        self.queue_sid_guard(expected)?;
+        if let Some((after, allowed)) = timer {
+            let unchanged = self.sid_session().is_some_and(|(stamp, _, elapsed)| {
+                stamp == after && elapsed == Some(after)
+            });
+            if !unchanged || !allowed() {
+                return Err("Playback or protection changed. Auto-advance stopped.".into());
+            }
+        }
+        self.play_selected(&state, Some(song))?;
+        let started = Instant::now();
+        state.current = song;
+        state.launched = started;
+        state.elapsed_from = Some(started);
+        *self.subtunes.lock().unwrap() = Some(state);
+        self.sid_loaded.store(true, Ordering::Relaxed);
+        Ok(started)
+    }
+
+    pub fn sid_session(&self) -> Option<(Instant, u16, Option<Instant>)> {
+        self.subtunes.lock().unwrap().as_ref().map(|s| (s.launched, s.current, s.elapsed_from))
+    }
+
+    pub(super) fn forget_sid_elapsed(&self) {
+        if let Some(s) = self.subtunes.lock().unwrap().as_mut() { s.elapsed_from = None; }
     }
 
     fn play_selected(&self, state: &Subtunes, song: Option<u16>) -> Result<(), String> {
@@ -170,6 +252,7 @@ impl UltimateClient {
             let next = state.adjacent(control);
             self.play_selected(&state, Some(next))?;
             state.current = next;
+            state.elapsed_from = Some(Instant::now());
             *self.subtunes.lock().unwrap() = Some(state);
             return Ok(());
         }

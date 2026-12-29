@@ -151,7 +151,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(super) fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), String> {
         if self.version != 1
             || self.settings.is_empty()
             || self.name.len() > 400
@@ -366,6 +366,7 @@ impl UltimateClient {
         changes: &Values,
         dir: &Path,
     ) -> Result<(Current, PathBuf), String> {
+        if matches!(action, Action::SaveFlash) { self.check_storage(false, false)?; }
         let _video = self.hold_video_standard()?;
         let _lock = self.lock_mount_changes()?;
         let mut before = self.read_configuration()?;

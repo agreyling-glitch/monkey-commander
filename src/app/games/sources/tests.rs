@@ -9,6 +9,43 @@ fn entry(path: PathBuf) -> Game {
 }
 
 #[test]
+fn usb_roots_remain_separate_from_sd_and_other_devices() {
+    let a = url::Site::parse_url("ftp://anonymous@one.test").unwrap();
+    let b = url::Site::parse_url("ftp://anonymous@two.test").unwrap();
+    let mut lib = Library::default();
+    for root in [
+        a.path("/SD"),
+        a.path("/USB1"),
+        a.path("/USB2"),
+        b.path("/USB1"),
+    ] {
+        lib.db
+            .games
+            .push(entry(url::join(&root, "Demo.d64").unwrap()));
+    }
+    lib.rebuild();
+    let roots = inventory(&lib);
+    assert_eq!(roots.len(), 4);
+    assert!(lib.db.games[0].description().contains("Ultimate SD"));
+    assert!(lib.db.games[1].description().contains("Ultimate USB"));
+    for (i, p) in [
+        a.path("/SD"),
+        a.path("/USB1"),
+        a.path("/USB2"),
+        b.path("/USB1"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            roots
+                .iter()
+                .any(|s| s.ids == [i] && s.root == Root::Ultimate(p.clone()))
+        );
+    }
+}
+
+#[test]
 fn infers_old_roots_without_swallowing_siblings_and_remembers_scans() {
     let parent = std::env::temp_dir();
     let a = parent.join("one-v5");

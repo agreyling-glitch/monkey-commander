@@ -559,6 +559,8 @@ pub fn apply_style(ctx: &egui::Context, look: &Appearance) {
     v.window_fill = CARD();
     // DottedWindow draws the resize dots instead of egui's diagonal lines.
     v.resize_corner_size = 0.;
+    // The grip is inset 5 points and its outermost dots extend another 10.
+    style.interaction.resize_grab_radius_corner = 16.;
     v.window_stroke = Stroke::new(1.0, BORDER());
     v.window_corner_radius = CornerRadius::same(rad_u8(16));
     v.menu_corner_radius = CornerRadius::same(rad_u8(14));

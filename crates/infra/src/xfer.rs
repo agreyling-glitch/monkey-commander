@@ -262,97 +262,15 @@ fn tree_size(l: &Loc, rep: &Reporter) -> io::Result<(u64, u64)> {
     }
 }
 
-fn copy_file(src: &Loc, dst: &Loc, size: u64, overwrite: bool, rep: &mut Reporter) -> io::Result<()> {
-    let mut r = src.reader()?;
-    let mut buf = vec![0u8; 256 * 1024];
-    match dst {
-        Loc::DiskMember { .. } => Err(io::ErrorKind::PermissionDenied.into()),
-        Loc::Local(p) => {
-            let result = write_staged(p, overwrite, |file, _staging| {
-                #[cfg(windows)]
-                if matches!(src, Loc::Remote(Node::Sftp(_) | Node::Ftp(_)) | Loc::DiskMember { .. }) {
-                    mark_download(_staging, file)?;
-                }
-                pump(&mut *r, file, &mut buf, size, rep)?;
-                rep.check()
-            });
-            if !overwrite && result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::AlreadyExists) {
-                rep.skipped += 1;
-                return Ok(());
-            }
-            result
-        }
-        Loc::Remote(t) => {
-            let mut w = t.writer()?;
-            let result = pump(&mut *r, &mut *w, &mut buf, size, rep).and_then(|()| w.finish());
-            if result.is_err() {
-                let _ = dst.remove_file();
-            }
-            result
-        }
-    }
-}
-
-fn pump(r: &mut dyn Read, w: &mut dyn Write, buf: &mut [u8], size: u64, rep: &mut Reporter) -> io::Result<()> {
-    let mut copied = 0;
-    loop {
-        rep.check()?;
-        let n = match r.read(buf) {
-            // Some servers omit the size, which their metadata adapter reports as zero.
-            Ok(0) if size == 0 || copied == size => return Ok(()),
-            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, tr!("Размер файла изменился во время передачи", "File size changed during transfer"))),
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && copied == size && size != 0 => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        w.write_all(&buf[..n])?;
-        copied += n as u64;
-        if rep.count_bytes {
-            rep.done += n as u64;
-        }
-        rep.tick(false);
-    }
-}
-
-fn copy_rec(src: &Loc, dst: &Loc, overwrite: bool, rep: &mut Reporter) -> io::Result<()> {
-    rep.check()?;
-    if let Loc::Local(path) = dst {
-        check_target(path)?;
-    }
-    match src.kind()?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))? {
-        Kind::Dir => {
-            if !dst.is_dir() {
-                dst.mkdir_all()?;
-            }
-            for n in src.names()? {
-                let child = match dst {
-                    Loc::Local(path) => Loc::Local(download_child(path, &n)?),
-                    _ => dst.child(&n)?,
-                };
-                copy_rec(&src.child(&n)?, &child, overwrite, rep)?;
-            }
-            Ok(())
-        }
-        // a link to a folder: copying through it could loop forever
-        Kind::Link => {
-            rep.skipped += 1;
-            Ok(())
-        }
-        Kind::File(len) => {
-            rep.current = name_of(&src.label());
-            if dst.exists() && (!overwrite || dst.is_dir()) {
-                rep.skipped += 1;
-                if rep.count_bytes {
-                    rep.done += len;
-                }
-                rep.tick(false);
-                return Ok(());
-            }
-            rep.tick(false);
-            copy_file(src, dst, len, overwrite, rep)
-        }
-    }
-}
+pub mod backup;
+pub mod edition;
+pub mod filenames;
+pub mod repeat;
+mod transfer;
+#[cfg(test)]
+mod transfer_tests;
+pub(crate) use transfer::retry;
+pub use transfer::{copy_with_verification, review};
 
 fn remove_rec(l: &Loc, rep: &mut Reporter) -> io::Result<()> {
     rep.check()?;
@@ -381,10 +299,8 @@ fn pairs(sources: &[PathBuf], dest: &Path) -> Result<Vec<(PathBuf, PathBuf)>, St
     if let Loc::Local(path) = &d {
         check_target(path).map_err(|e| err_msg(e, dest))?;
     }
-    if sources.len() > 1 && !d.is_dir() {
-        d.mkdir_all().map_err(|e| err_msg(e, dest))?;
-    }
-    let into = d.is_dir();
+    // Defer new directories until all names have passed the planning checks.
+    let into = sources.len() > 1 || d.is_dir();
     sources.iter().map(|s| {
         let target = if !into {
             dest.to_path_buf()
@@ -422,99 +338,11 @@ fn summary(verb: &str, n: usize, skipped: usize) -> String {
 }
 
 pub fn copy(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut Reporter) -> Result<String, String> {
-    let pairs = pairs(sources, dest)?;
-    let mut disks = crate::archive::disk::RemoteImages::default();
-    let mut total = 0;
-    for (s, _) in &pairs {
-        let l = copy_source(s, &mut disks, rep).map_err(|e| err_msg(e, s))?;
-        rep.check().map_err(|e| err_msg(e, s))?;
-        // Archive copies report bytes during both extraction and upload.
-        total += if let Some(path) = l.archive_source() {
-            crate::archive::size(path).map_err(|e| err_msg(e, s))? * 2
-        } else {
-            tree_size(&l, rep).map_err(|e| err_msg(e, s))?.0
-        };
-    }
-    rep.total = total;
-    rep.tick(true);
-    for (s, t) in &pairs {
-        if same(s, t) {
-            return Err(trf!("«{}» уже находится в этой папке", "“{}” is already in this folder", name_of(s)));
-        }
-        if inside(t, s) {
-            return Err(trf!("Нельзя скопировать «{}» в саму себя", "Cannot copy “{}” into itself", name_of(s)));
-        }
-        let (src, dst) = (copy_source(s, &mut disks, rep).map_err(|e| err_msg(e, s))?, loc(t).map_err(|e| err_msg(e, t))?);
-        if let Some(path) = src.archive_source() {
-            // Validate the selected file or subtree before opening a remote writer.
-            // Keep the original destination name and clean up on error or cancellation.
-            let staging = tempfile::tempdir().map_err(|e| err_msg(e, s))?;
-            let extracted = download_child(staging.path(), &name_of(s)).map_err(|e| err_msg(e, s))?;
-            crate::archive::extract_to(path, &extracted, false, rep).map_err(|e| err_msg(e, s))?;
-            copy_rec(&Loc::Local(extracted), &dst, overwrite, rep).map_err(|e| err_msg(e, s))?;
-        } else {
-            copy_rec(&src, &dst, overwrite, rep).map_err(|e| err_msg(e, s))?;
-        }
-    }
-    Ok(summary(tr!("Скопировано", "Copied"), pairs.len(), rep.skipped))
+    copy_with_verification(sources, dest, overwrite, true, rep)
 }
 
-/// Within one server a move is a rename; otherwise copy, then delete the source.
 pub fn move_items(sources: &[PathBuf], dest: &Path, overwrite: bool, rep: &mut Reporter) -> Result<String, String> {
-    let pairs = pairs(sources, dest)?;
-    rep.total = pairs.len() as u64;
-    rep.tick(true);
-    let mut moved = 0;
-    for (i, (s, t)) in pairs.iter().enumerate() {
-        rep.check().map_err(|e| err_msg(e, s))?;
-        rep.current = name_of(s);
-        rep.done = i as u64;
-        rep.tick(true);
-        if same(s, t) {
-            continue;
-        }
-        if inside(t, s) {
-            return Err(trf!("Нельзя переместить «{}» в саму себя", "Cannot move “{}” into itself", name_of(s)));
-        }
-        let (src, dst) = (loc(s).map_err(|e| err_msg(e, s))?, loc(t).map_err(|e| err_msg(e, t))?);
-        if !src.exists() {
-            rep.skipped += 1;
-            continue;
-        }
-        let target_exists = dst.exists();
-        if target_exists && !overwrite {
-            rep.skipped += 1;
-            continue;
-        }
-        if let (Loc::Remote(a), Loc::Remote(b)) = (&src, &dst) {
-            if a.same_server(b) && !target_exists && a.rename(b).is_ok() {
-                rep.moved.push((s.clone(), t.clone()));
-                moved += 1;
-                continue;
-            }
-        }
-        let skipped_before = rep.skipped;
-        let copied = copy_rec(&src, &dst, overwrite, rep);
-        // A failed download may race another local writer. Staging cleans its
-        // own files; never recursively delete a local tree based on an old stat.
-        if copied.is_err() && !target_exists && matches!(dst, Loc::Remote(_)) {
-            let _ = remove_rec(&dst, rep);
-        }
-        copied.map_err(|e| err_msg(e, s))?;
-        if rep.skipped != skipped_before {
-            // something inside was not copied: keep the source rather than lose it
-            continue;
-        }
-        if !target_exists {
-            rep.moved.push((s.clone(), t.clone()));
-        }
-        remove_rec(&src, rep).map_err(|e| err_msg(e, s))?;
-        rep.done = i as u64 + 1;
-        moved += 1;
-    }
-    rep.done = rep.total;
-    rep.tick(true);
-    Ok(summary(tr!("Перемещено", "Moved"), moved, rep.skipped))
+    transfer::start(sources, dest, overwrite, true, true, rep)
 }
 
 pub fn delete(sources: &[PathBuf], rep: &mut Reporter) -> Result<String, String> {
@@ -527,6 +355,7 @@ pub fn delete(sources: &[PathBuf], rep: &mut Reporter) -> Result<String, String>
     rep.tick(true);
     for s in sources {
         let l = loc(s).map_err(|e| err_msg(e, s))?;
+        crate::safety::check_removal(s)?;
         remove_rec(&l, rep).map_err(|e| err_msg(e, s))?;
     }
     Ok(summary(tr!("Удалено", "Deleted"), sources.len(), 0))
@@ -598,7 +427,7 @@ mod tests {
     use monkey_commander_core::job::Job;
     use monkey_commander_core::Waker;
 
-    fn run(f: impl FnOnce(&mut Reporter) -> Result<String, String> + Send + 'static) -> Result<String, String> {
+    pub(super) fn run(f: impl FnOnce(&mut Reporter) -> Result<String, String> + Send + 'static) -> Result<String, String> {
         let mut job = Job::spawn("t".into(), true, Waker::noop(), f);
         for _ in 0..1000 {
             job.poll();
@@ -683,8 +512,8 @@ mod tests {
         fs::write(&src, b"short").unwrap();
         fs::write(&dest, b"original").unwrap();
         let target = dest.clone();
-        assert!(run(move |rep| copy_file(&Loc::Local(src), &Loc::Local(target), 15, true, rep)
-            .map(|()| String::new()).map_err(|e| e.to_string())).is_err());
+        assert!(run(move |rep| transfer::copy_file(&Loc::Local(src), &Loc::Local(target), 15, true, true, 0, rep)
+            .map(|_| String::new()).map_err(|e| e.to_string())).is_err());
         assert_eq!(fs::read(dest).unwrap(), b"original");
     }
 

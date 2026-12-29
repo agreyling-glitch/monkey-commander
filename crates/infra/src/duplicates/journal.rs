@@ -542,6 +542,7 @@ pub fn archive(
     keepers: &[usize],
 ) -> io::Result<Outcome> {
     let tree = Tree::open(root, archive_name)?;
+    crate::safety::check_file(root, true).map_err(io::Error::other)?;
     let mut entries = plan(&tree, groups, keepers)?;
     let mut result = Outcome::default();
     if entries.is_empty() {
@@ -611,6 +612,7 @@ pub fn recycle(
     keepers: &[usize],
 ) -> io::Result<Outcome> {
     let tree = Tree::open(root, archive_name)?;
+    crate::safety::check_file(root, true).map_err(io::Error::other)?;
     let mut result = Outcome::default();
     for entry in plan(&tree, groups, keepers)? {
         let attempt = (|| {
@@ -636,6 +638,7 @@ pub fn recycle(
 /// in the journal for the next attempt; successfully restored rows are retired.
 pub fn undo(root: &Path, archive_name: &str) -> io::Result<Outcome> {
     let tree = Tree::open(root, archive_name)?;
+    crate::safety::check_file(root, true).map_err(io::Error::other)?;
     let mut result = Outcome::default();
     let legacy_archive = tree.scanned.join(LEGACY_ARCHIVE_DIR);
     check_path(&legacy_archive)?;

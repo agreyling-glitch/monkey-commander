@@ -23,6 +23,10 @@ fn main() {
 // Ship the editable starter chapters in both portable and installed builds.
 fn embed_guide() {
     let mut files = Vec::new();
+    // Keep older artwork in the source tree without shipping unused copies
+    // in every executable. The stylesheet also references the sunset.
+    let mut references = std::fs::read_to_string("manual/guide.css").unwrap();
+    println!("cargo:rerun-if-changed=manual/guide.css");
     for dir in ["manual/chapters", "manual/images"] {
         println!("cargo:rerun-if-changed={dir}");
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -32,6 +36,11 @@ fn embed_guide() {
                 matches!(entry.path().extension().and_then(|v| v.to_str()), Some("md" | "png" | "jpg" | "jpeg" | "webp")) {
                 let file = format!("{dir}/{name}");
                 let relative = file.strip_prefix("manual/").unwrap();
+                if dir == "manual/chapters" {
+                    references.push_str(&std::fs::read_to_string(&file).unwrap());
+                } else if !references.contains(relative) {
+                    continue;
+                }
                 files.push(format!("({relative:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/\", {file:?})) as &[u8]),"));
             }
         }

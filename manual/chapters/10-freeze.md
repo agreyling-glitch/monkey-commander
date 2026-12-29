@@ -7,6 +7,8 @@ Use **Game Library → Saved Games** to save progress you can return to. A scree
 - **Action Replay Professional v5** uses your own freezer cartridge or CRT to back up suitable PAL games.
 
 > [!WARNING]
+
+To protect the files on an SD card or USB drive before a session, see [Back up selected folders](#chapter-04). A folder backup alone cannot restore a game running in C64 memory.
 > Starting a freezer cartridge or loading a save can reset the C64 and discard progress. Check the device name, game version and time before confirming. Only open trusted saves. They can contain executable code and data from C64 memory.
 
 ## Start with Monkey Freeze

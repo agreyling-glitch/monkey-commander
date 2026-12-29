@@ -256,7 +256,7 @@ fn tokens(s: &str) -> Vec<String> {
 }
 
 /// `*.txt` → `^.*\.txt$`; a mask without wildcards matches any name containing it.
-fn wildcard(tok: &str) -> String {
+pub fn wildcard(tok: &str) -> String {
     let tok = if tok == "*.*" { "*" } else { tok };
     let wrapped;
     let tok = if tok.contains(['*', '?']) {
@@ -477,13 +477,13 @@ struct Worker {
 }
 
 #[cfg(windows)]
-fn is_hidden(name: &str, m: &fs::Metadata) -> bool {
+pub fn is_hidden(name: &str, m: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     name.starts_with('.') || m.file_attributes() & 0x2 != 0
 }
 
 #[cfg(not(windows))]
-fn is_hidden(name: &str, _m: &fs::Metadata) -> bool {
+pub fn is_hidden(name: &str, _m: &fs::Metadata) -> bool {
     name.starts_with('.')
 }
 

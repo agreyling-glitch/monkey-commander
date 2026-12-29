@@ -56,7 +56,7 @@ pub(super) struct SidebarLogin {
 }
 
 pub(super) fn connection_shortcuts(
-    ui: &mut Ui, saved: &[Connection], current: &Path, labels: bool, width: f32,
+    ui: &mut Ui, devices: identity::Directory<'_>, current: &Path, labels: bool, width: f32,
     pending: Option<&SidebarLogin>,
     connected: impl Fn(&Connection) -> Option<Site>,
     device_menu: impl Fn(&mut Ui, &Site) -> Option<Action>,
@@ -64,7 +64,7 @@ pub(super) fn connection_shortcuts(
     sidebar_heading(ui, width, if labels { tr!("ПОДКЛЮЧЕНИЯ", "CONNECTIONS") } else { "" });
     let active = site_for(current);
     let mut action = None;
-    for (index, profile) in saved.iter().enumerate() {
+    for (index, profile) in devices.saved.iter().enumerate() {
         let ultimate = profile.ultimate_http_port.is_some();
         let title = identity::profile_name(profile);
         let initial = title.trim().chars().next().unwrap_or('?').to_uppercase().to_string();
@@ -82,12 +82,20 @@ pub(super) fn connection_shortcuts(
         };
         let login = pending.filter(|login| login.profile == *profile);
         let verb = match login {
-            Some(login) if login.form.waking.is_some() => tr!("Пробуждение…", "Waking…"),
-            Some(_) => tr!("Подключение…", "Connecting…"),
+            None if ultimate && monkey_commander_infra::ultimate::access::offline() => "Offline",
+            Some(login) => match &login.form.waking {
+                Some(task) if task.status.is_none() => tr!("Проверка…", "Checking…"),
+                Some(_) => tr!("Пробуждение…", "Waking…"),
+                None => tr!("Подключение…", "Connecting…"),
+            },
             None if session.is_some() => tr!("Подключено", "Connected"),
             None => tr!("Подключиться", "Connect"),
         };
-        let subtitle = format!("{protocol} · {verb}");
+        let subtitle = session.as_ref()
+            .filter(|_| ultimate && login.is_none() && labels)
+            .and_then(|site| devices.live.iter().find(|t| t.site == *site))
+            .and_then(menubar::protection::connection_label)
+            .unwrap_or_else(|| format!("{protocol} · {verb}"));
         let tip = format!("{verb} · {title}");
         let response = side_btn(ui, look, selected,
             if labels { &title } else { &tip }, labels, width,
@@ -145,12 +153,13 @@ pub(super) fn connection_shortcuts(
         } else if ultimate {
             response.context_menu(|ui| {
                 menu_style(ui, 208.);
-                if menubar::context_item(ui, Glyph::Cloud, tr!("Подключиться", "Connect"), "", true, false).clicked() {
+                let paused=monkey_commander_infra::ultimate::access::offline();
+                if menubar::context_item(ui, Glyph::Cloud, if paused{"Ultimate connections…"}else{tr!("Подключиться", "Connect")}, "", true, false).clicked() {
                     action = Some(Action::ConnectSaved { index, wake: false });
                     ui.close();
                 }
                 let label = wake_label(profile);
-                if menubar::context_item(ui, Glyph::Wake, label, "", true, false).clicked() {
+                if !paused && menubar::context_item(ui, Glyph::Wake, label, "", true, false).clicked() {
                     action = Some(Action::ConnectSaved { index, wake: true });
                     ui.close();
                 }
@@ -172,7 +181,10 @@ pub(super) fn connection_shortcuts(
             response.on_hover_text(tooltip)
         };
         if response.clicked() {
-            action = Some(Action::ConnectSaved { index, wake: false });
+            // The wake worker checks both addresses before sending a packet.
+            // Right-click → Connect remains a login-only shortcut.
+            let wake = ultimate && session.is_none() && wake::valid_mac(&profile.wake_mac);
+            action = Some(Action::ConnectSaved { index, wake });
         }
     }
     let manage = tr!("Подключения…", "Manage connections…");
@@ -189,6 +201,22 @@ pub(super) enum LiveRoute {
     Current,
     Ethernet(String, Arc<UltimateClient>),
     Unavailable,
+}
+
+/// The connection worker has already checked the Ultimate identity and
+/// registered the same client with FTP before its site becomes available.
+struct Connected {
+    site: Site,
+    home: PathBuf,
+    live: LiveRoute,
+    client: Option<Arc<UltimateClient>>,
+    lease: Option<net::SmbLease>,
+}
+
+impl Connected {
+    fn plain(site: Site, home: PathBuf, lease: Option<net::SmbLease>) -> Self {
+        Self { site, home, live: LiveRoute::Current, client: None, lease }
+    }
 }
 
 #[derive(Clone)]
@@ -244,7 +272,7 @@ struct Waking {
     events: Receiver<WakeEvent>,
     connect: bool,
     started: std::time::Instant,
-    status: wake::Status,
+    status: Option<wake::Status>,
 }
 
 pub(super) struct ConnectDialog {
@@ -266,6 +294,7 @@ pub(super) struct ConnectDialog {
     testing: Option<Receiver<Result<routes::InterfaceResults, String>>>,
     interface_results: routes::InterfaceResults,
     live: LiveRoute,
+    client: Option<Arc<UltimateClient>>,
     port: String,
     user: String,
     use_key: bool,
@@ -283,7 +312,7 @@ pub(super) struct ConnectDialog {
     /// Fingerprint of an unknown server key, waiting for the user's yes.
     unknown_key: Option<String>,
     smb_lease: Option<net::SmbLease>,
-    busy: Option<Receiver<Result<(Site, PathBuf, LiveRoute, Option<net::SmbLease>), ConnectError>>>,
+    busy: Option<Receiver<Result<Connected, ConnectError>>>,
     /// Connect as soon as the dialog shows (a saved login with its password).
     auto_start: bool,
     first: bool,
@@ -334,6 +363,7 @@ impl ConnectDialog {
             testing: None,
             interface_results: [None, None],
             live: LiveRoute::Current,
+            client: None,
             port: Protocol::Sftp.default_port().to_string(),
             user: String::new(),
             use_key: false,
@@ -615,6 +645,10 @@ impl ConnectDialog {
     }
 
     fn start(&mut self, trust: Option<String>, waker: Waker) {
+        if self.ultimate && monkey_commander_infra::ultimate::access::offline() {
+            self.error=Some(monkey_commander_infra::ultimate::access::OFFLINE.into());
+            return;
+        }
         let (site, profile) = match self.site().and_then(|s| self.profile().map(|p| (s, p))) {
             Ok(v) => v,
             Err(e) => {
@@ -635,10 +669,9 @@ impl ConnectDialog {
             .spawn(move || {
                 let result = if site.protocol == Protocol::Smb {
                     net::connect_smb(&site, login.password)
-                        .map(|(folder, lease)| (site, folder, LiveRoute::Current, lease))
+                        .map(|(home, lease)| Connected::plain(site, home, lease))
                 } else {
                     connect_profile(site, profile, login, trust)
-                        .map(|(site, folder, live)| (site, folder, live, None))
                 };
                 let _ = tx.send(result);
                 waker.wake();
@@ -675,7 +708,7 @@ impl ConnectDialog {
         let ethernet = if self.host.trim().is_empty() { String::new() } else { site.host };
         let (tx, events) = mpsc::channel();
         self.waking = Some(Waking {
-            events, connect, started: std::time::Instant::now(), status: wake::Status::default(),
+            events, connect, started: std::time::Instant::now(), status: None,
         });
         std::thread::spawn(move || {
             let result = wake::run(&ethernet, &profile.ultimate_wifi, port, &profile.wake_mac,
@@ -689,7 +722,7 @@ impl ConnectDialog {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let result = loop {
             match task.events.try_recv() {
-                Ok(WakeEvent::Progress(status)) => task.status = status,
+                Ok(WakeEvent::Progress(status)) => task.status = Some(status),
                 Ok(WakeEvent::Done(result)) => break result,
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(_) => break Err(tr!("Пробуждение прервано", "Wake interrupted").into()),
@@ -729,6 +762,10 @@ impl ConnectDialog {
     }
 
     fn ultimate_tools(&mut self, ui: &mut Ui) {
+        if monkey_commander_infra::ultimate::access::offline(){
+            ui.colored_label(YELLOW,monkey_commander_infra::ultimate::access::OFFLINE);
+            return;
+        }
         let learned = !self.wake_mac.is_empty();
         let mut find = false;
         let action = |ui: &mut Ui, title: &str, width| {
@@ -940,9 +977,10 @@ impl ConnectDialog {
     fn poll_login(&mut self, ctx: &egui::Context) -> Option<(Site, PathBuf)> {
         if let Some(rx) = &self.busy {
             match rx.try_recv() {
-                Ok(Ok((site, home, live, lease))) => {
+                Ok(Ok(Connected { site, home, live, client, lease })) => {
                     self.smb_lease = lease;
                     self.live = live;
+                    self.client = client;
                     let folder = self.initial_folder(&site, home);
                     self.busy = None;
                     return Some((site, folder));
@@ -1278,7 +1316,8 @@ impl ConnectDialog {
             buttons_row(ui, |ui| {
                 if let Some(task) = &self.waking {
                     let seconds = task.started.elapsed().as_secs().min(wake::LIMIT);
-                    let label = match (task.status.ethernet, task.status.wifi) {
+                    let status = task.status.unwrap_or_default();
+                    let label = match (status.ethernet, status.wifi) {
                         (false, true) => tr!("Ожидание Ethernet", "Waiting for Ethernet"),
                         (true, false) => tr!("Ожидание Wi-Fi", "Waiting for Wi-Fi"),
                         _ => tr!("Пробуждение C64", "Waking C64"),
@@ -1367,6 +1406,10 @@ impl SessionWatch {
 // socket, without sending credentials or issuing commands on the file session.
 fn device_reachable(site: &Site, http_port: u16, timeout: std::time::Duration) -> bool {
     use std::net::{TcpStream, ToSocketAddrs};
+    let _guard = if site.protocol==Protocol::Smb {None} else {
+        let Ok(guard)=monkey_commander_infra::ultimate::access::begin() else{return false};
+        Some(guard)
+    };
     let host = if site.protocol == Protocol::Smb {
         site.host.trim_start_matches('\\').split('\\').next().unwrap_or_default()
     } else {
@@ -1546,6 +1589,10 @@ impl MonkeyCommanderApp {
             return;
         }
         if let Some(profile) = self.settings.connections.get(index) {
+            if profile.ultimate_http_port.is_some() && monkey_commander_infra::ultimate::access::offline(){
+                self.open_connections();
+                return
+            }
             self.sidebar_login = Some(SidebarLogin {
                 profile: profile.clone(),
                 pane: self.active,
@@ -1675,6 +1722,10 @@ impl MonkeyCommanderApp {
     /// Returns true only if the connection form must stay open.
     fn finish_connection(&mut self, ctx: &egui::Context, d: &mut ConnectDialog,
         site: Site, folder: PathBuf, sidebar_pane: Option<usize>) -> bool {
+        let warning = d.client.as_ref().filter(|c| c.protection_details().state.blocked()).map(|_| tr!(
+            "Нет ID Ultimate. Запись заблокирована, недавние диски скрыты. Повторите проверку в меню защиты.",
+            "Ultimate ID unavailable. Writes are blocked and recent mounts are hidden. Check again in Safe Mode."
+        ));
         self.forget_ultimate(&site);
         if site.protocol == Protocol::Smb {
             let previous = self.nas_sessions.remove(&site);
@@ -1687,15 +1738,9 @@ impl MonkeyCommanderApp {
         let mut display_name = None;
         if let Ok(profile) = d.profile() {
             if let Some(http_port) = profile.ultimate_http_port {
-                let client = UltimateClient::new(&site.host, http_port, d.secret())
-                    .and_then(|client| ftp::register_ultimate(&site, client).map_err(|e| e.to_string()));
-                let client = match client {
-                    Ok(client) => client,
-                    Err(e) => {
-                        d.busy = None;
-                        d.error = Some(e);
-                        return true;
-                    }
+                let Some(client) = d.client.take() else {
+                    d.error = Some(tr!("Подключитесь к Ultimate заново.", "Reconnect to the Ultimate.").into());
+                    return true;
                 };
                 let wake = WakeTarget::from_profile(&profile);
                 display_name = Some(identity::profile_name(&profile));
@@ -1721,6 +1766,7 @@ impl MonkeyCommanderApp {
             let pane = if self.settings.dual { pane } else { self.active };
             let result = self.sides[pane].panel_mut().navigate(folder);
             self.report(result);
+            if let Some(message) = warning { self.toast(message, true); }
             return false;
         }
         if matches!(d.after_connect, AfterConnect::Assembly64) {
@@ -1735,8 +1781,12 @@ impl MonkeyCommanderApp {
             };
             self.report(r);
         }
-        let display_name = display_name.unwrap_or_else(|| site.url());
-        self.toast(trf!("Подключено: {display_name}", "Connected: {display_name}"), false);
+        if let Some(message) = warning {
+            self.toast(message, true);
+        } else {
+            let display_name = display_name.unwrap_or_else(|| site.url());
+            self.toast(trf!("Подключено: {display_name}", "Connected: {display_name}"), false);
+        }
         if let AfterConnect::UltimateControls(file) = std::mem::take(&mut d.after_connect) {
             if d.ultimate {
                 self.open_ultimate(file);
@@ -1809,10 +1859,11 @@ impl MonkeyCommanderApp {
         self.forget_site(site);
     }
 
-    fn forget_ultimate(&mut self, site: &Site) {
+    pub(super) fn forget_ultimate(&mut self, site: &Site) {
         self.ultimate_watches.remove(site);
         if let Some(i) = self.ultimate_sessions.iter().position(|session| &session.site == site) {
             let session = self.ultimate_sessions.remove(i);
+            self.sid_player.disconnect(&session);
             self.ultimate_disk_sets.retain(|set| !set.belongs_to(&session.client));
         }
     }
@@ -1936,10 +1987,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert!(form.error.is_none(), "{:?}", form.error);
-        let (site, _, route, _) = form.busy.unwrap().recv_timeout(std::time::Duration::from_secs(15)).unwrap().unwrap();
+        let Connected { site, live, .. } = form.busy.unwrap().recv_timeout(std::time::Duration::from_secs(15)).unwrap().unwrap();
         ftp::disconnect(&site);
         assert_eq!(site.host, form.host);
-        assert!(matches!(route, LiveRoute::Current));
+        assert!(matches!(live, LiveRoute::Current));
     }
 
     #[test]
@@ -2004,9 +2055,7 @@ mod tests {
     }
 
     fn exercise_disconnect(power_loss: bool) {
-        use std::io::{BufRead, BufReader, Write};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let (port, http_port, server) = local_ultimate();
         let ctx = egui::Context::default();
         let mut settings = Settings::default();
         settings.restore_session = false;
@@ -2021,26 +2070,9 @@ mod tests {
         assert!(form.ultimate);
         form.host = "127.0.0.1".into();
         form.port = port.to_string();
+        form.http_port = http_port.to_string();
         form.user = "anonymous".into();
         let site = form.site().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            drop(listener);
-            socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
-            socket.write_all(b"220 Ready\r\n").unwrap();
-            for line in BufReader::new(socket.try_clone().unwrap()).lines() {
-                let line = line.unwrap();
-                let reply = match line.split_whitespace().next().unwrap() {
-                    "USER" => "230 Logged in",
-                    "PWD" => "257 \"/\"",
-                    "FEAT" => "500 Unsupported",
-                    "QUIT" => "221 Goodbye",
-                    _ => "200 OK",
-                };
-                write!(socket, "{reply}\r\n").unwrap();
-                if line == "QUIT" { break; }
-            }
-        });
         form.start(None, waker(&ctx));
         let mut open = true;
         for _ in 0..200 {
@@ -2052,6 +2084,8 @@ mod tests {
         }
         assert!(!open, "{:?}", form.error);
         assert_eq!(app.ultimate_targets(None)[0].site, site);
+        assert_eq!(app.ultimate_targets(None)[0].client.protection_details().state,
+            monkey_commander_infra::safety::Identity::Verified);
         assert_eq!(app.ap_ref().path, site.path("/"));
         assert_eq!(app.ultimate_targets(Some(&app.ap_ref().path))[0].site, site);
         assert_eq!(before.1, app.other_path());
@@ -2073,6 +2107,98 @@ mod tests {
         assert!(app.ultimate_targets(None).is_empty());
         assert!(!ftp::is_connected(&site));
         assert_eq!(before, (app.ap_ref().path.clone(), app.other_path()));
+        server.join().unwrap();
+    }
+
+    fn local_ultimate() -> (u16, u16, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Write};
+        let http = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let http_port = http.local_addr().unwrap().port();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            {
+                let (mut socket, _) = http.accept().unwrap();
+                drop(http);
+                socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+                let mut request = BufReader::new(&socket).lines();
+                assert!(request.next().unwrap().unwrap().starts_with("GET /v1/info "));
+                for line in request { if line.unwrap().is_empty() { break; } }
+                let body = r#"{"product":"C64 Ultimate","unique_id":"gui-remote","errors":[]}"#;
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+            let (mut socket, _) = listener.accept().unwrap();
+            drop(listener);
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            socket.write_all(b"220 Ready\r\n").unwrap();
+            for line in BufReader::new(socket.try_clone().unwrap()).lines() {
+                let line = line.unwrap();
+                let reply = match line.split_whitespace().next().unwrap() {
+                    "USER" => "230 Logged in",
+                    "PWD" => "257 \"/\"",
+                    "FEAT" => "500 Unsupported",
+                    "QUIT" => "221 Goodbye",
+                    _ => "200 OK",
+                };
+                write!(socket, "{reply}\r\n").unwrap();
+                if line == "QUIT" { break; }
+            }
+        });
+        (port, http_port, server)
+    }
+
+    #[test]
+    fn sidebar_wake_logs_in_automatically_or_opens_the_saved_profile_on_timeout() {
+        let (port, http_port, server) = local_ultimate();
+        let profile = Connection {
+            name: "Studio".into(), url: format!("ftp://anonymous@127.0.0.1:{port}"),
+            ultimate_http_port: Some(http_port), wake_mac: "02:00:00:00:00:01".into(),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        settings.restore_session = false;
+        settings.connections = vec![profile.clone()];
+        let mut app = MonkeyCommanderApp::with_settings(
+            &eframe::CreationContext::_new_kittest(ctx.clone()),
+            Some(std::env::current_dir().unwrap()),
+            settings,
+        );
+        for timeout in [true, false] {
+            // Simulate the wake worker so this test never broadcasts on the local network.
+            let (tx, events) = mpsc::channel();
+            let mut form = ConnectDialog::new();
+            form.load(0, &profile);
+            form.waking = Some(Waking {
+                events, connect: true, started: std::time::Instant::now(), status: None,
+            });
+            app.sidebar_login = Some(SidebarLogin {
+                profile: profile.clone(), pane: app.active, form: Box::new(form),
+            });
+            tx.send(WakeEvent::Progress(Default::default())).unwrap();
+            app.poll_sidebar_login(&ctx);
+            assert!(app.idle() && app.sidebar_login.is_some());
+            if timeout {
+                tx.send(WakeEvent::Done(Err("Wake timeout".into()))).unwrap();
+                app.poll_sidebar_login(&ctx);
+                let Modal::Connect(dialog) = std::mem::replace(&mut app.modal, Modal::None) else {
+                    panic!("missing prompt")
+                };
+                assert_eq!(dialog.selected(), Some(0));
+                assert_eq!(dialog.error.as_deref(), Some("Wake timeout"));
+                assert!(app.sidebar_login.is_none());
+                continue;
+            }
+            tx.send(WakeEvent::Done(Ok(wake::Status { ethernet: true, wifi: false }))).unwrap();
+            for _ in 0..200 {
+                app.poll_sidebar_login(&ctx);
+                assert!(app.idle());
+                if app.sidebar_login.is_none() { break; }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_eq!(app.ap_ref().path, Site::parse_url(&profile.url).unwrap().path("/"));
+            app.disconnect_current();
+        }
         server.join().unwrap();
     }
 
@@ -2237,7 +2363,7 @@ mod tests {
                     screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(640., 480.))),
                     ..Default::default()
                 }, |ui| {
-                    connection_shortcuts(ui, std::slice::from_ref(&profile), Path::new(""), expanded,
+                    connection_shortcuts(ui, identity::Directory { saved: std::slice::from_ref(&profile), live: &[] }, Path::new(""), expanded,
                         if expanded { 198. } else { 48. }, Some(pending), |_| None, |_, _| None);
                 });
                 out.textures_delta.clear();
@@ -2250,6 +2376,9 @@ mod tests {
             }
         };
         assert!(login.form.poll_login(&ctx).is_none());
+        check_spinner(&login, tr!("Проверка…", "Checking…"));
+        wake_tx.send(WakeEvent::Progress(Default::default())).unwrap();
+        assert!(login.form.poll_login(&ctx).is_none());
         check_spinner(&login, tr!("Пробуждение…", "Waking…"));
         wake_tx.send(WakeEvent::Done(Err("Wake timeout".into()))).unwrap();
         assert!(login.form.poll_login(&ctx).is_none());
@@ -2261,7 +2390,7 @@ mod tests {
         check_spinner(&login, tr!("Подключение…", "Connecting…"));
         let site = Site::parse_url(&profile.url).unwrap();
         let root = site.path("/");
-        assert!(tx.send(Ok((site.clone(), root.clone(), LiveRoute::Current, None))).is_ok());
+        assert!(tx.send(Ok(Connected::plain(site.clone(), root.clone(), None))).is_ok());
         assert_eq!(login.form.poll_login(&ctx), Some((site, root)));
         assert!(login.form.busy.is_none());
         for error in [ConnectError::AuthFailed, ConnectError::UnknownHost { fingerprint: "test".into() }] {
@@ -2313,6 +2442,7 @@ mod tests {
         let device = Connection {
             name: "Studio".into(), url: "ftp://anonymous@wired".into(),
             ultimate_http_port: Some(80), ultimate_wifi: "wireless".into(),
+            wake_mac: "02:00:00:00:00:01".into(),
             ..Default::default()
         };
         let ftp = Connection { name: "Files".into(), url: "ftp://anonymous@files".into(), ..Default::default() };
@@ -2335,7 +2465,7 @@ mod tests {
                     events, ..Default::default()
                 }, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
-                    action = connection_shortcuts(ui, &saved, Path::new(""), expanded,
+                    action = connection_shortcuts(ui, identity::Directory { saved: &saved, live: std::slice::from_ref(&target) }, Path::new(""), expanded,
                         if expanded { 198. } else { 48. }, None,
                         |c| Some(if c.ultimate_http_port.is_some() { wifi.clone() } else { Site::parse_url(&c.url).unwrap() }),
                         |ui, site| {
@@ -2359,6 +2489,7 @@ mod tests {
                 frame(input(true));
                 frame(input(false)).0
             };
+            assert_eq!(click(dots[row], egui::PointerButton::Primary), Some(Action::ConnectSaved { index: row, wake: false }));
             click(dots[row], egui::PointerButton::Secondary);
             frame(vec![]);
             let (_, menu) = frame(vec![]);
@@ -2387,7 +2518,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_connections_select_the_exact_profile_and_separate_wake() {
+    fn sidebar_click_checks_for_wake_only_on_a_c64_with_a_saved_wifi_mac() {
         let ftp = Connection { name: "Files".into(), url: "ftp://anonymous@ultimate".into(), ..Default::default() };
         let device = Connection { name: "Studio".into(), ultimate_http_port: Some(8080), ..ftp.clone() };
         let plain = ConnectDialog::shortcut(0, &ftp, false);
@@ -2398,7 +2529,12 @@ mod tests {
         assert_eq!(connect.http_port, "8080");
         let setup = ConnectDialog::shortcut(1, &device, true);
         assert!(!setup.auto_start && setup.waking.is_none() && setup.note.is_some());
-        let saved = [ftp, Connection { wake_mac: "02:00:00:00:00:01".into(), ..device }];
+        let saved = [
+            ftp,
+            Connection { wake_mac: "02:00:00:00:00:01".into(), ..device.clone() },
+            Connection { name: "Den".into(), ..device.clone() },
+            Connection { name: "Office".into(), wake_mac: "invalid".into(), ..device },
+        ];
         let mut editor = ConnectDialog::new();
         editor.load_for_edit(1, &saved[1]);
         assert_eq!(editor.selected(), Some(1));
@@ -2416,7 +2552,7 @@ mod tests {
                     events, ..Default::default()
                 }, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
-                    action = connection_shortcuts(ui, &saved, Path::new(""), labels, width, None, |_| None, |_, _| None);
+                    action = connection_shortcuts(ui, identity::Directory { saved: &saved, live: &[] }, Path::new(""), labels, width, None, |_| None, |_, _| None);
                 });
                 out.textures_delta.clear();
                 (action, out.shapes)
@@ -2431,7 +2567,9 @@ mod tests {
             };
             for (row, expected) in [
                 Action::ConnectSaved { index: 0, wake: false },
-                Action::ConnectSaved { index: 1, wake: false },
+                Action::ConnectSaved { index: 1, wake: true },
+                Action::ConnectSaved { index: 2, wake: false },
+                Action::ConnectSaved { index: 3, wake: false },
                 Action::Connect,
             ].into_iter().enumerate() {
                 let y = if labels { 48. + row as f32 * 60. } else { 32. + row as f32 * 48. };

@@ -421,6 +421,9 @@ fn release_held(client: &UltimateClient, held: &mut Vec<&'static str>) -> Result
 }
 
 pub(super) fn post(client: &UltimateClient, events: &[KeyEvent]) -> Result<(), ReplyError> {
+    if !events.is_empty() && client.sid_loaded() {
+        client.forget_sid_elapsed();
+    }
     let events: Vec<_> = events
         .iter()
         .map(|event| {
@@ -472,5 +475,6 @@ fn post_events(client: &UltimateClient, events: Vec<serde_json::Value>) -> Resul
         .timeout_global(Some(Duration::from_secs(3)))
         .build();
     parse_response::<serde::de::IgnoredAny>(request.send(body.as_bytes()))?;
+    client.record(super::access::Observed::Input);
     Ok(())
 }

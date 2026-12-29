@@ -2,6 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const holder = $('#holder'), reader = $('#book'), stage = $('main');
 const spine = $('#spine');
+const offline = $('#offline-guide');
 const colors = ['#b4363b','#ad511b','#956704','#337456','#3464a5','#674495','#974264','#3e4853','#62737b'];
 const pad = value => String(value).padStart(2,'0');
 const el = (tag, text, cls) => {
@@ -18,6 +19,8 @@ function applySize() {
     document.documentElement.style.setProperty('--type-step', (readingSize-17)+'px');
     $('#smaller').disabled=readingSize<=14;
     $('#larger').disabled=readingSize>=24;
+    $('#smaller').title=readingSize<=14?'Minimum text size reached':'Decrease text size';
+    $('#larger').title=readingSize>=24?'Maximum text size reached':'Increase text size';
     $('#resetSize').title='Reset to 17 px · Current size '+readingSize+' px';
 }
 function resizeText(size) {
@@ -26,6 +29,7 @@ function resizeText(size) {
     applySize();
     if (flip) compose(chapters,true);
     notice('Chapter text · '+readingSize+' px');
+    if (offline) return;
     // Serialize writes so a burst of clicks always saves the final choice.
     const body=String(readingSize);
     pendingSave=pendingSave.then(async()=>{
@@ -114,6 +118,13 @@ function paginate(chapter, index) {
     body.innerHTML = chapter.html;
     const heading = body.querySelector('h1');
     heading?.remove();
+    // Only a bold line at the start of a step is a heading. A shortcut
+    // in the middle of a sentence must stay on the same line as its verb.
+    for (const item of body.querySelectorAll('ol > li')) {
+        const first=item.firstChild;
+        if (first?.tagName==='STRONG' && first.nextSibling?.textContent.startsWith('\n'))
+            first.classList.add('step-title');
+    }
     for (const quote of body.querySelectorAll('blockquote')) {
         quote.dataset.label = quote.className.replace('markdown-alert-','').toUpperCase();
     }
@@ -189,6 +200,16 @@ function paginate(chapter, index) {
             copy = fresh();
             if (keep) copy.append(last);
             copy.append(block);
+            if (!full()) return;
+            block.remove();
+        }
+        // Large text can push an illustrated caption past the bottom of
+        // the sheet. Fit the picture before the prose fallback loses it.
+        const detail=block.querySelector('.detail');
+        if (detail) {
+            copy.append(block);
+            const height=detail.offsetHeight-(copy.offsetHeight-506)-2;
+            detail.style.setProperty('--picture-height', Math.max(140,height)+'px');
             if (!full()) return;
             block.remove();
         }
@@ -364,7 +385,10 @@ function sync(i) {
     holder.classList.toggle('back',back);
     $('#previous').disabled=front;
     $('#next').disabled=back;
-    $('#edit').disabled=!chapters[chapter];
+    $('#edit').disabled=!!offline || !chapters[chapter];
+    $('#edit').title=chapters[chapter]?'Edit this chapter':'Open a chapter to edit its text';
+    $('#previous').title=front?'You are on the front cover':'Previous page (←)';
+    $('#next').title=back?'You are on the back cover':'Next page (→)';
     $('#location').textContent=front?'Front cover':back?'Back cover':
         (chapters[chapter]?.title || 'Introduction')+'   ·   '+i+(single?'':'–'+(i+1))+' / '+(pages.length-2);
     Array.from($('#tabs').children).forEach((b,k)=>b.setAttribute('aria-current',String(k===chapter)));
@@ -492,6 +516,14 @@ async function refresh() {
         console.error(e);
     } finally {loading=false;}
 }
-refresh();
-setInterval(refresh,2000);
-document.addEventListener('visibilitychange',refresh);
+if (offline) {
+    const {docs,pictures}=JSON.parse(offline.textContent);
+    for (const doc of docs) {
+        doc.html=doc.html.replace(/src="(images\/[^"]+)"/g,(_,name)=>'src="'+pictures[name]+'"');
+    }
+    compose(docs);
+} else {
+    refresh();
+    setInterval(refresh,2000);
+    document.addEventListener('visibilitychange',refresh);
+}

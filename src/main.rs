@@ -71,6 +71,7 @@ fn main() -> eframe::Result<()> {
     if tray::forward_to_running(&TITLES, start.as_deref(), settings.multi_instance) {
         return Ok(());
     }
+    monkey_commander_infra::safety::initialize(config::config_root());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Monkey Commander")

@@ -107,7 +107,7 @@ impl Options {
                         (
                             &mut self.format,
                             "Format and source",
-                            "Show the selected format and location. PC is local, SD is the Ultimate, and A64 is Assembly64.",
+                            "Show the selected format and location. PC is local, SD and USB are on the Ultimate, and A64 is Assembly64.",
                         ),
                         (
                             &mut self.missing,
@@ -300,6 +300,7 @@ impl Library {
         let mut lower = rect.left_bottom();
         if options.format {
             let source = match game.source() {
+                3 if game.on_usb() => "USB",
                 3 => "SD",
                 5 => "A64",
                 _ => "PC",

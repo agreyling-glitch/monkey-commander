@@ -54,6 +54,8 @@ The connection profile uses **FTP File Service** and **Web Remote Control Servic
 |---|---|
 | Identify the C64 | HTTP, normally TCP 80. Test connections checks this route. |
 | Browse and copy files | FTP, normally TCP 21 plus a negotiated data connection. Open a folder. |
+| Search inside disks on an Ultimate | Connect the saved Ultimate profile. The app checks device identity and reads images over FTP. |
+| Local Lynx extraction, Koala preview or VICE launch | No Ultimate services required for local files. VICE needs a separate PC installation. |
 | Find Ultimate devices | Ultimate Ident Service responds on UDP 64. Web control helps match addresses. Manual entry bypasses discovery. |
 | Interactive Ultimate Menu | Web control and menu support. No video stream or Telnet login needed. |
 | Live View | Wired C64 address and incoming UDP from the C64. Check picture and stereo separately. |

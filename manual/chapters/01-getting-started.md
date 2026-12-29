@@ -4,7 +4,11 @@ To connect by IP address, enable FTP and web control on the C64 Ultimate. To let
 
 ![PC requests files and control over TCP. The C64 sends video and audio back over UDP.](../images/network.png)
 
-You can use the file manager without a C64. For a first copy between two PC folders, turn to **File management**.
+You can start without a C64. For a first transfer between local folders, see [Try a copy](#chapter-02). To inspect a program without running it, see [Browse a Commodore Lynx archive](#chapter-02).
+
+**Finding a command.** Press **Ctrl+P** to search by name or **F1** to check shortcuts. Hover over a dimmed action for its requirements. This guide covers Monkey Commander 0.17.0. Check **Help → About Monkey Commander** for your installed version.
+
+**On the website.** Choose a feature on the homepage to see it in action. **What’s new** introduces the latest tools. **User guide** offers the offline HTML and PDF editions. Choose **Windows installer** to install the app or **Portable ZIP** to run it from an extracted folder.
 
 ## Check the firmware
 
@@ -117,11 +121,15 @@ You’re ready to use files and controls. To connect a second machine and send a
 The PC starts file and control connections. Live View also needs incoming video and sound from the C64. You can use **Configure firewall after installation** in the MSI or do this for an installed or portable copy.
 
 1. **Open Live View**
-   In the connected pane choose **C64 → Live View**. Open **Stream → Configure firewall…** even if you only see the sunset.
-2. **Review the rule**
-   Confirm the C64’s **wired IPv4 address**. Check the program location, PC adapter and active network profile. Proceed only if these match your trusted network. Approve the Windows administrator prompt.
-3. **Restart the stream**
-   Use **Stream → Stop stream** if running, then **Start stream**. Check for a moving cursor or a changing picture. A C64 resting at READY can be silent.
+   In the connected pane choose **C64 → Live View**. If you see **Configure firewall…** on the sunset screen, select it. You can also open **Stream → Configure firewall…** at any time.
+2. **Check the address**
+   Check the C64’s **wired IPv4 address** in the viewer and click **Review rules**. Changing the address here only changes which C64 the firewall rules cover. To change the device Live View connects to, edit the connection profile and reconnect.
+3. **Review the rules**
+   Check the program location, PC adapter, network profile and UDP source ports. Use **Back** to correct the address. If the details match your trusted network, click **Allow streams** and approve the Windows administrator prompt.
+4. **Check the picture**
+   Once Windows saves the rules for this C64, Live View restarts the stream automatically. If you stopped it earlier, click **Start stream** when ready. Look for a blinking cursor or a changing picture. A C64 resting at READY can be silent.
+
+![Live View reviewing the network, program and UDP source ports before saving firewall rules](../images/live-firewall-review.png)
 
 Repeat the firewall setup for each C64’s Ethernet address. Run it again after moving the executable, switching between portable and installed copies, changing networks or receiving a new wired IP address. A router DHCP reservation can keep each address stable.
 
@@ -151,6 +159,6 @@ If outbound traffic is restricted, the PC needs access to the Ultimate’s TCP 8
 
 ## Try a read-only transfer
 
-Open an empty local folder opposite the C64. Highlight a small file on the C64’s SD card, press **F5**, check the local destination and choose **Copy**. Wait for **Ctrl+J** to show completion. Press **F3** on the local copy to inspect it. The original stays on the C64.
+Open an empty local folder opposite the C64. Highlight a small file on the C64’s SD card or USB drive. Press **F5**, check the local destination, leave **Verify after copy** on and choose **Copy**. Open **Ctrl+J** and expand **File results** to check the copy. Press **F3** on the local file to inspect it. The original stays on the C64.
 
 If the copy succeeds, try the BASIC disk project in [14 · Hands-on projects](#chapter-14). If it fails, turn to [09 · Troubleshooting](#chapter-09) and start with the first step that failed. The [Commodore user guide](https://downloads.commodore.net/documentation/C64U/c64cu-user-guide-1.2.pdf) also covers the network menus.

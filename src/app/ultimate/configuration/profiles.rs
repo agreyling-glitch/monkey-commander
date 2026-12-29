@@ -12,6 +12,7 @@ enum Filter {
 pub(super) struct Browser {
     filter: Filter,
     dialog: Option<Dialog>,
+    pub(super) compare_saved: bool,
 }
 
 enum Dialog {
@@ -117,7 +118,19 @@ impl Configuration {
                     format!("{label} · {count}"),
                 );
             }
-            if width > 600.
+            if tool(
+                ui,
+                Glyph::Columns,
+                if width > 500. { "Compare saved…" } else { "" },
+                true,
+                false,
+            )
+            .on_hover_text("Compare two saved profiles offline")
+            .clicked()
+            {
+                self.profiles.compare_saved = true;
+            }
+            if width > 720.
                 && let Some(c) = &self.state
             {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

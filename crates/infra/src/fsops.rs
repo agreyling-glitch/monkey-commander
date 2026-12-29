@@ -111,6 +111,7 @@ fn copy_file(src: &Path, dst: &Path, len: u64, rep: &mut Reporter) -> io::Result
 }
 
 fn copy_rec(src: &Path, dst: &Path, overwrite: bool, rep: &mut Reporter) -> io::Result<()> {
+    crate::safety::check_file(dst, overwrite).map_err(io::Error::other)?;
     rep.check()?;
     if crate::archive::is_member(src) { return crate::archive::extract_to(src, dst, overwrite, rep); }
     let m = fs::metadata(src)?;
@@ -232,6 +233,8 @@ fn move_pairs(pairs: &[(PathBuf, PathBuf)], overwrite: bool, rep: &mut Reporter)
     rep.tick(true);
     let mut moved = 0;
     for (i, (s, t)) in pairs.iter().enumerate() {
+        crate::safety::check_removal(s)?;
+        crate::safety::check_file(t, overwrite)?;
         rep.check().map_err(|e| err_msg(e, s))?;
         rep.current = name_of(s);
         rep.done = i as u64;
@@ -273,6 +276,7 @@ fn move_pairs(pairs: &[(PathBuf, PathBuf)], overwrite: bool, rep: &mut Reporter)
             if !merged {
                 rep.moved.push((s.clone(), t.clone()));
             }
+            crate::safety::check_removal(s)?;
             remove_rec(s, rep).map_err(|e| err_msg(e, s))?;
             rep.done = i as u64 + 1;
         } else {
@@ -291,6 +295,7 @@ pub fn start_delete(sources: Vec<PathBuf>, waker: Waker) -> Job {
         rep.total = sources.iter().map(|s| tree_size(s).1).sum();
         rep.tick(true);
         for s in &sources {
+            crate::safety::check_removal(s)?;
             remove_rec(s, rep).map_err(|e| err_msg(e, s))?;
         }
         Ok(summary(tr!("Удалено", "Deleted"), sources.len(), 0))
@@ -454,6 +459,7 @@ pub fn start_recycle(sources: Vec<PathBuf>, waker: Waker) -> Job {
             rep.current = name_of(s);
             rep.done = i as u64;
             rep.tick(true);
+            crate::safety::check_removal(s)?;
             recycle_one(s).map_err(|e| err_msg(e, s))?;
         }
         rep.done = rep.total;
@@ -696,10 +702,18 @@ pub struct StdFileOps;
 
 impl FileOps for StdFileOps {
     fn start(&self, spec: &OpSpec, waker: Waker) -> Job {
+        self.start_transfer(spec, waker, true, None)
+    }
+
+    fn start_transfer(&self, spec: &OpSpec, waker: Waker, verify: bool, retry: Option<monkey_commander_core::job::RetryPlan>) -> Job {
         if let Err(error) = validate_operation(spec) {
             return Job::spawn(spec.title(), false, waker, move |_| Err(error));
         }
-        if let Some(job) = start_remote(spec, waker.clone()) {
+        if let Some(plan) = retry {
+            let spec = spec.clone();
+            return Job::spawn(spec.title(), true, waker, move |rep| crate::xfer::retry(&spec, plan, verify, rep));
+        }
+        if let Some(job) = start_remote(spec, waker.clone(), verify) {
             return job;
         }
         match spec.clone() {
@@ -731,15 +745,21 @@ impl FileOps for StdFileOps {
 }
 
 /// Operations that touch an SFTP server run through [`crate::xfer`].
-fn start_remote(spec: &OpSpec, waker: Waker) -> Option<Job> {
+fn start_remote(spec: &OpSpec, waker: Waker, verify: bool) -> Option<Job> {
     use crate::xfer;
     let title = spec.title();
     Some(match spec.clone() {
         OpSpec::Copy { sources, dest, overwrite } if xfer::involves_remote(&sources, Some(&dest)) => {
-            Job::spawn(title, true, waker, move |rep| xfer::copy(&sources, &dest, overwrite, rep))
+            Job::spawn(title, true, waker, move |rep| {
+                rep.enable_name_review();
+                xfer::copy_with_verification(&sources, &dest, overwrite, verify, rep)
+            })
         }
         OpSpec::Move { sources, dest, overwrite } if xfer::involves_remote(&sources, Some(&dest)) => {
-            Job::spawn(title, false, waker, move |rep| xfer::move_items(&sources, &dest, overwrite, rep))
+            Job::spawn(title, true, waker, move |rep| {
+                rep.enable_name_review();
+                xfer::move_items(&sources, &dest, overwrite, rep)
+            })
         }
         // a server has no Recycle Bin: deleting there is always permanent
         OpSpec::Delete { sources } | OpSpec::Recycle { sources } if xfer::involves_remote(&sources, None) => {
@@ -876,6 +896,7 @@ pub(crate) fn validate_smb_item(path: &Path) -> Result<(), String> {
 
 /// Check the virtual folders involved before starting a background operation.
 pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
+    crate::safety::check_operation(spec)?;
     use monkey_commander_domain::remote;
     let readonly = || Err(tr!("Эта операция недоступна внутри архива или образа диска. F5 извлекает выбранные файлы или добавляет PRG и SEQ в отдельный D64.", "This operation is unavailable inside an archive or disk image. F5 extracts files or imports PRG and SEQ files into a standalone D64.").into());
     // A virtual FTP image is only a source of members. Its ordinary FTP path

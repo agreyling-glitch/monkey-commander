@@ -13,6 +13,7 @@ struct Viewer {
     dialog: UltimateDialog,
     server: TcpListener,
     requests: Vec<String>,
+    reject_video_stop: bool,
     monkey_mail: [u8;26],
     expected_cold: Option<Vec<u8>>,
     monkey_stack: [u8;256],
@@ -32,6 +33,7 @@ struct Viewer {
     drive_reply: Option<&'static str>,
     swapped: bool,
     music_only: bool,
+    manual_sid: bool,
     capture: config::LiveCapture,
     profiles: config::live_profiles::Profiles,
     labels: HashMap<String, egui::Pos2>,
@@ -68,6 +70,7 @@ impl Viewer {
             dialog,
             server,
             requests: vec![],
+            reject_video_stop: false,
             monkey_mail: [0;26],
             expected_cold: None,
             monkey_stack: [0;256],
@@ -87,6 +90,7 @@ impl Viewer {
             drive_reply: None,
             swapped: false,
             music_only: false,
+            manual_sid: false,
             capture: Default::default(),
             profiles: Default::default(),
             labels: HashMap::new(),
@@ -288,12 +292,22 @@ impl Viewer {
                 }
             } else if route == "/v1/configs/Audio%20Mixer/*" {
                 if self.music_only {
-                    r#"{"errors":[],"Audio Mixer":{"Vol Drive 1":{"current":"OFF","default":"-4 dB","values":["OFF","-4 dB"]}}}"#
+                    r#"{"errors":[],"Audio Mixer":{"Vol Master":{"current":" 0 dB","values":["OFF"," 0 dB"]},"Vol Drive 1":{"current":"OFF","default":"-4 dB","values":["OFF","-4 dB"]}}}"#
                 } else {
-                    r#"{"errors":[],"Audio Mixer":{"Vol Drive 1":{"current":"-4 dB","default":"-4 dB","values":["OFF","-4 dB"]}}}"#
+                    r#"{"errors":[],"Audio Mixer":{"Vol Master":{"current":" 0 dB","values":["OFF"," 0 dB"]},"Vol Drive 1":{"current":"-4 dB","default":"-4 dB","values":["OFF","-4 dB"]}}}"#
                 }
+            } else if route == "/v1/configs/UltiSID%20Configuration/*" {
+                r#"{"errors":[],"UltiSID Configuration":{"UltiSID 1 Filter Curve":{"current":"6581","values":["6581","8580"]},"UltiSID 2 Filter Curve":{"current":"8580","values":["6581","8580"]}}}"#
+            } else if route == "/v1/configs/SID%20Addressing/*" {
+                r#"{"errors":[],"SID Addressing":{"UltiSID 1 Address":{"current":"$D400","values":["$D400","$D420"]},"SID Socket 1 Address":{"current":"Disabled","values":["Disabled","$D400"]},"Auto Address Mirroring":{"current":"Enabled","values":["Enabled","Disabled"]}}}"#
+            } else if route == "/v1/configs/SID%20Sockets%20Configuration/*" {
+                r#"{"errors":[],"SID Sockets Configuration":{"SID Detected Socket 1":{"current":"MOS 8580"},"SID Socket 1 Capacitors":{"current":"470 pF","values":["470 pF","1 nF"]}}}"#
             } else if route.ends_with("/SID%20Player%20Autoconfig") {
-                r#"{"errors":[],"U64 Specific Settings":{"SID Player Autoconfig":{"current":"Enabled","values":["Disabled","Enabled"]}}}"#
+                if self.manual_sid {
+                    r#"{"errors":[],"U64 Specific Settings":{"SID Player Autoconfig":{"current":"Disabled","values":["Disabled","Enabled"]}}}"#
+                } else {
+                    r#"{"errors":[],"U64 Specific Settings":{"SID Player Autoconfig":{"current":"Enabled","values":["Disabled","Enabled"]}}}"#
+                }
             } else if route == "/v1/configs" {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
@@ -301,6 +315,9 @@ impl Viewer {
                 if body.contains("Audio Mixer") {
                     assert_eq!(body, r#"{"Audio Mixer":{"Vol Drive 1":"OFF"}}"#);
                     self.music_only = true;
+                } else if body.contains("SID Player Autoconfig") {
+                    assert_eq!(body, r#"{"U64 Specific Settings":{"SID Player Autoconfig":"Disabled"}}"#);
+                    self.manual_sid = true;
                 }
                 self.turbo = body.contains("Manual") && body.contains(r#"" 4""#);
                 r#"{"errors":[]}"#
@@ -308,6 +325,8 @@ impl Viewer {
                 assert!(request.contains("mode=readonly&image=%2FSD%2FSecond.d64"));
                 self.drive_reply=Some(r#"{"drives":[{"a":{"enabled":true,"bus_id":8,"image_file":"Second.d64","image_path":"/SD"}}],"errors":[]}"#);
                 r#"{"errors":[]}"#
+            } else if route == "/v1/streams/video:stop" && self.reject_video_stop {
+                r#"{"errors":["Stream still active"]}"#
             } else if route == "/v1/drives" && self.drive_reply.is_some() {
                 self.drive_reply.unwrap()
             } else if route.ends_with("/System%20Mode") {
@@ -405,7 +424,8 @@ impl Viewer {
             .into_iter()
             .filter_map(|s| match s.shape {
                 egui::Shape::Text(t) => {
-                    Some((t.galley.job.text.clone(), t.pos + 0.5 * t.galley.size()))
+                    // Right-aligned text can extend to the left of its origin.
+                    Some((t.galley.job.text.clone(), t.pos + t.galley.rect.center().to_vec2()))
                 }
                 _ => None,
             })
@@ -466,13 +486,14 @@ impl Viewer {
 #[test]
 fn latency_profiles_keep_the_stream_and_original_monitor_settings() {
     let mut v = Viewer::open();
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().waiting_since.is_some());
     let screen = v.dialog.live_screen.as_mut().unwrap();
     screen.picture.crt = true;
     screen.picture.effects.signal.persistence = 40;
     screen.picture.effects.signal.bleed = 45;
     screen.picture.effects.bloom = 60;
     let original = screen.picture;
-    let started = screen.started;
+    let started = screen.waiting_since;
     for (profile, label) in [
         (LatencyProfile::Balanced, tr!("Баланс", "Balanced")),
         (LatencyProfile::LowLatency, tr!("Низкая задержка", "Low Latency")),
@@ -482,7 +503,7 @@ fn latency_profiles_keep_the_stream_and_original_monitor_settings() {
         v.wait(|v| v.dialog.live_screen.as_ref().is_some_and(|s| s.latency == profile));
         v.wait_for_running();
         let screen = v.dialog.live_screen.as_ref().unwrap();
-        assert_eq!(screen.started, started);
+        assert_eq!(screen.waiting_since, started);
         assert_eq!(screen.picture, original);
         let preview = picture::preview_settings(original, profile);
         if profile == LatencyProfile::LowLatency {
@@ -848,6 +869,18 @@ fn quick_commands_route_to_the_chosen_viewer_and_send_ordered_taps() {
 }
 
 #[test]
+fn now_playing_drawer_toggles_without_a_launch_or_stream_restart() {
+    let mut v = Viewer::open();
+    v.click("Now playing");
+    v.wait(|v| v.labels.contains_key("Open SID queue"));
+    v.click("Now playing");
+    v.wait(|v| !v.labels.contains_key("Open SID queue"));
+    assert_eq!(v.count("/v1/runners:sidplay"), 0);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+    assert_eq!(v.count("/v1/machine:reset"), 0);
+}
+
+#[test]
 fn lighting_opens_for_the_live_device_without_interrupting_video() {
     let mut v = Viewer::open();
     v.menu_command("C64", tr!("Подсветка…", "Lighting…"));
@@ -1006,6 +1039,17 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
         let sid = filename.ends_with(".SID");
         assert_eq!(actions, vec![if sid { Action::PlaySid(site.clone(), file) } else { Action::RunCart(site.clone(), file) }]);
         for action in actions { app.run(action, &ctx); }
+        if sid {
+            // The pane now opens the review first. Merely selecting Play must
+            // send nothing, including for an invalid or unreadable header.
+            assert!(matches!(app.modal, Modal::SidPlayer));
+            assert_eq!(v.count(route),before);
+            app.modal=Modal::None;
+            app.sid_player=Default::default();
+            // Retain the direct controller's metadata-unavailable fallback test.
+            let p=app.sides[1].panel().all[0].path.clone();
+            app.run_media(&ctx,&site,&p,MediaAction::PlaySid);
+        }
         let Modal::Ultimate(mut d) = std::mem::replace(&mut app.modal, Modal::None) else {
             panic!("Expected a media launch");
         };
@@ -1038,6 +1082,16 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
     for down in [true, false] { frame(&mut app, click(create, down)); }
     assert_eq!(std::mem::take(&mut app.actions), vec![Action::UltimateDiskSet(disks)]);
     app.sides[1].panel_mut().marked.clear();
+    for (label, expected) in [
+        ("Back up to PC…", Action::StorageBackup(site.clone())),
+        ("Restore from PC…", Action::StorageRestore(Some(site.clone()))),
+    ] {
+        let badge = frame(&mut app, vec![]).into_iter().find(|(s, _)| s == "C64").unwrap().1;
+        for down in [true, false] { frame(&mut app, click(badge, down)); }
+        let row = frame(&mut app, vec![]).into_iter().find(|(s, _)| s == label).unwrap().1;
+        for down in [true, false] { frame(&mut app, click(row, down)); }
+        assert_eq!(std::mem::take(&mut app.actions), vec![expected]);
+    }
     app.ultimate_sessions[0].wake = remote::WakeTarget::from_profile(&crate::config::Connection {
         url: site.url(), wake_mac: "02:00:00:00:00:01".into(), ..Default::default()
     });
@@ -1131,7 +1185,7 @@ fn connected_pane_menu_routes_each_choice_to_its_own_ultimate() {
                     assert_eq!(v.count("/v1/machine:reset"), 1);
                     assert!(!app.ultimate_sessions[0].client.sid_loaded());
                 }
-                PaneCommand::QuickCommands | PaneCommand::Lighting | PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
+                PaneCommand::QuickCommands | PaneCommand::Lighting | PaneCommand::Configure | PaneCommand::Reu | PaneCommand::InteractiveMenu | PaneCommand::Wake | PaneCommand::Live | PaneCommand::Sid(_) | PaneCommand::Joystick(_) | PaneCommand::VideoStandard(_) | PaneCommand::Remount(..) | PaneCommand::Recent(..) | PaneCommand::Performance(_) | PaneCommand::Eject(_) | PaneCommand::DriveCommand(..) => unreachable!(),
             }
         }
     }
@@ -1322,8 +1376,8 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
             matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == label));
         if has_text(tr!("Прошивка и версии", "Firmware and versions")) {
             assert!(has_text(tr!("Диски и периферия", "Drives and peripherals")));
-            for action in [tr!("Экран C64", "Live screen"), machine_label(MachineAction::Reset),
-                tr!("Обновить состояние", "Refresh status")] {
+            assert!(has_text("Capabilities"));
+            for action in [tr!("Экран C64", "Live screen"), machine_label(MachineAction::Reset)] {
                 assert!(!has_text(action));
             }
             break;
@@ -1368,8 +1422,11 @@ fn launching_live_screen_unlocks_panes_and_status_can_reopen_without_restarting_
     frame(&mut app, &mut v, vec![key(Key::Escape)]);
     assert!(app.idle() && app.detached_ultimate.first().unwrap().has_live_screen());
     app.open_ultimate(None);
-    assert!(app.detached_ultimate.is_empty());
-    assert!(matches!(&app.modal, Modal::Ultimate(d) if d.has_live_screen()));
+    // The switchable information panel must not adopt another device's
+    // stream when the selection changes. Live View keeps its own controller.
+    assert_eq!(app.detached_ultimate.len(),1);
+    assert!(app.detached_ultimate[0].has_live_screen());
+    assert!(matches!(&app.modal, Modal::Ultimate(d) if d.connections.is_some() && !d.has_live_screen()));
     frame(&mut app, &mut v, vec![key(Key::Escape)]);
     assert!(app.idle() && app.detached_ultimate.first().unwrap().has_live_screen());
     assert_eq!(v.count("/v1/streams/video:start"), 1);
@@ -1885,6 +1942,91 @@ fn joystick_quick_action_toggles_hardware_only() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn firewall_address_is_edited_in_live_view_without_sending_keys_to_the_ultimate() {
+    use crate::live_firewall::{Finding, Status};
+    let mut v = Viewer::open();
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.firewall.status = Status::Checked(Finding::Missing);
+    screen.waiting_since = Some(Instant::now() - VIDEO_TIMEOUT);
+    let review = tr!("Проверить", "Review rules");
+    let cancel = tr!("Отмена", "Cancel");
+    v.click(firewall::action_label());
+    v.wait(|v| v.labels.contains_key(review) && v.labels.contains_key("127.0.0.1"));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    v.frame(game_key(Key::F1, false));
+    v.frame(vec![egui::Event::Paste("192.168.100.1000".into())]);
+    v.wait(|v| v.labels.contains_key("192.168.100.1000"));
+    v.click(review);
+    v.wait(|v| v.labels.keys().any(|label| label.contains("192.168.1.64.")));
+    assert!(v.labels.contains_key(cancel));
+    v.frame(game_key(Key::Escape, false));
+    v.wait(|v| v.labels.contains_key(firewall::action_label()) && !v.labels.contains_key(review));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().firewall_open());
+    assert!(v.keyboard_events.is_empty());
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+
+    v.menu_command(tr!("Поток", "Stream"), tr!("Остановить поток", "Stop stream"));
+    v.wait(|v| v.labels.contains_key(tr!("Трансляция остановлена.", "Stream stopped.")));
+    v.size = vec2(360., 280.);
+    v.menu_command(tr!("Поток", "Stream"), firewall::action_label());
+    v.wait(|v| v.labels.contains_key(review));
+    v.click(cancel);
+    v.wait(|v| !v.labels.contains_key(review));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().firewall_open());
+    assert_eq!(v.count("/v1/streams/video:start"), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn firewall_help_follows_the_silent_video_receiver() {
+    use crate::live_firewall::{Finding, Status};
+    let mut v = Viewer::open();
+    let setup = firewall::action_label();
+    let dismiss = tr!("Скрыть", "Dismiss");
+    let help = tr!("Нет видео · Показать справку", "No video · Show help");
+    let captured = |v: &Viewer| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured();
+    v.wait(captured);
+    v.frame(game_key(Key::Escape, false));
+    assert!(!v.labels.contains_key(setup));
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    // Simulate a finished read-only check without querying the test PC or opening setup.
+    screen.firewall.status = Status::Checked(Finding::Missing);
+    screen.waiting_since = Some(Instant::now() - VIDEO_TIMEOUT);
+    v.size = vec2(360., 280.);
+    v.frame(vec![]);
+    for label in [setup, dismiss] {
+        let pos = v.labels[label];
+        assert!(pos.x > 0. && pos.x < v.size.x && pos.y > 32. && pos.y < v.size.y - 36.);
+    }
+    v.click(dismiss);
+    v.frame(vec![]);
+    assert!(!captured(&v));
+    assert!(!v.labels.contains_key(setup));
+    assert!(v.labels.contains_key(help));
+    v.click(help);
+    v.wait(|v| v.labels.contains_key(setup));
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.music.visible = true;
+    screen.music.studio = true;
+    v.wait(|v| v.labels.get(setup).is_some_and(|pos| pos.y > v.size.y - 36.));
+    v.dialog.live_screen.as_mut().unwrap().music.visible = false;
+    v.dialog.live_screen.as_mut().unwrap().fullscreen = true;
+    for finding in [Finding::Configured, Finding::NotRequired, Finding::Managed, Finding::Unknown] {
+        v.dialog.live_screen.as_mut().unwrap().firewall.status = Status::Checked(finding);
+        v.frame(vec![]);
+        assert!(v.labels.contains_key(dismiss));
+        assert_eq!(v.labels.contains_key(setup), finding == Finding::Unknown);
+    }
+    // A packet from this Ultimate rules out complete silence even if it can't form a frame.
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    socket.send_to(&[1, 2, 3], v.destinations["/v1/streams/video:start"]).unwrap();
+    v.wait(|v| !v.labels.contains_key(dismiss));
+    assert!(!v.labels.contains_key(setup));
+}
+
 #[test]
 fn live_quick_actions_and_lost_video() {
     let mut v = Viewer::open();
@@ -1894,6 +2036,8 @@ fn live_quick_actions_and_lost_video() {
     v.frame(vec![]);
     let screen = v.dialog.live_screen.as_ref().unwrap();
     assert!(screen.texture.is_none() && screen.indices.is_none());
+    #[cfg(windows)]
+    assert!(!v.labels.contains_key(firewall::action_label()));
     assert!(v.ctx.data(|d| d.get_temp::<egui::TextureHandle>(egui::Id::unique("ultimate-standby-sunset"))).is_some());
     let muted = screen.playback.muted;
     v.click_at(pos2(v.size.x - 51., 15.));
@@ -2680,28 +2824,114 @@ fn audio_menu_keeps_playback_local_and_verifies_mixer_changes() {
     v.click(tr!("Сбросить настройки звука ПК", "Reset playback settings"));
     assert_eq!(v.dialog.live_screen.as_ref().unwrap().playback, config::Playback::default());
     assert_eq!(v.count("/v1/configs"), 0);
-    v.click(tr!("Аудиомикшер…", "Audio mixer…"));
+    assert!(!v.labels.contains_key(tr!("Аудиомикшер…", "Audio mixer…")));
+    assert!(!v.labels.contains_key(tr!("Записать настройки во флеш-память…", "Save configuration to flash…")));
+    v.click(tr!("Настройки звука и SID…", "Audio & SID settings…"));
     let music = tr!("Только музыка", "Music only");
-    v.wait(|v| v.labels.contains_key(music));
+    v.wait(|v| v.labels.contains_key(music) && v.labels.contains_key("Master") && v.labels.contains_key(tr!("Обновить", "Refresh")) && !v.labels.contains_key(tr!("Чтение настроек…", "Reading settings…")));
+    let first = v.labels["Stereo SID"];
+    let last = v.labels[tr!("По умолчанию", "Default")];
+    assert!((first.y - last.y).abs() < 1., "Preset row wrapped from {first:?} to {last:?}");
+    v.click(tr!("Сэмплер, дисководы и лента", "Sampler, drives & tape"));
+    v.wait(|v| v.labels.contains_key("Drive 1"));
     v.click(music);
     v.wait(|v| v.music_only && v.labels.contains_key("OFF"));
     assert_eq!(v.count("/v1/configs/Audio%20Mixer/*"), 3);
     assert_eq!(v.count("/v1/configs"), 1);
     assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
-    v.click(tr!("Закрыть", "Close"));
-    v.wait(|v| !v.dialog.live_screen.as_ref().unwrap().sound_open());
-    v.menu_command(audio, tr!("Записать настройки во флеш-память…", "Save configuration to flash…"));
+    let ask = tr!("Записать все настройки во флеш-память…", "Save all settings to flash…");
+    v.click(ask);
     let save = tr!("Записать все настройки", "Save all settings to flash");
     v.wait(|v| v.labels.contains_key(save));
     assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
-    v.click(tr!("Закрыть", "Close"));
-    v.wait(|v| !v.dialog.live_screen.as_ref().unwrap().sound_open());
+    v.click(tr!("Отмена", "Cancel"));
+    v.wait(|v| v.labels.contains_key(ask) && v.labels.contains_key("Drive 1"));
     assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
-    v.menu_command(audio, tr!("Записать настройки во флеш-память…", "Save configuration to flash…"));
+    v.click(ask);
     v.wait(|v| v.labels.contains_key(save));
     v.click(save);
     v.wait(|v| v.labels.contains_key(tr!("Настройки записаны.", "Configuration saved.")));
     assert_eq!(v.count("/v1/configs:save_to_flash"), 1);
+    v.click(tr!("Закрыть", "Close"));
+    v.wait(|v| !v.dialog.live_screen.as_ref().unwrap().sound_open());
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
+fn audio_and_sid_tabs_share_device_settings_and_only_write_requested_changes() {
+    let mut v = Viewer::open();
+    v.menu_command(tr!("Звук", "Audio"), tr!("Настройки звука и SID…", "Audio & SID settings…"));
+    v.wait(|v| v.labels.contains_key("Master") && !v.labels.contains_key(tr!("Чтение настроек…", "Reading settings…")));
+    v.click("UltiSID");
+    v.wait(|v| v.labels.contains_key("6581") && v.labels.contains_key("8580"));
+    assert!(v.labels.contains_key(tr!("Микс Ultimate", "Ultimate mix")));
+    v.click("$D400  ›");
+    v.wait(|v| v.labels.contains_key("MOS 8580"));
+    v.click(tr!("Разделение и отражение адресов", "Split & mirror settings"));
+    v.wait(|v| v.labels.contains_key(tr!("Автоотражение адресов", "Auto address mirroring")));
+    v.click(tr!("Разделение и отражение адресов", "Split & mirror settings"));
+    v.click(tr!("Разъёмы · только чтение", "Socket details · read only"));
+    v.wait(|v| v.labels.contains_key("470 pF"));
+    assert_eq!(v.count("/v1/configs"), 0);
+    v.click(tr!("Автонастройка SID", "Automatic SID configuration"));
+    v.wait(|v| v.manual_sid && v.labels.contains_key(tr!(
+        "Плеер сохраняет ручные настройки SID.", "The player keeps your manual SID settings.")));
+    v.click(tr!("Микшер", "Mixer"));
+    v.wait(|v| v.labels.contains_key(tr!("Авто SID выкл.", "Auto SID off")));
+    for _ in 0..3 { v.frame(vec![]); }
+    let link = v.labels[tr!("Авто SID выкл.", "Auto SID off")];
+    let footer = v.labels[tr!("Обновить", "Refresh")];
+    assert!(link.x > 0. && link.x < v.size.x && link.y > 0. && link.y < footer.y,
+        "Auto SID link {link:?} must be visible above the footer {footer:?}");
+    v.click(tr!("Авто SID выкл.", "Auto SID off"));
+    v.wait(|v| v.labels.contains_key("MOS 8580"));
+    v.click(tr!("Обновить", "Refresh"));
+    v.wait(|v| v.count("/v1/configs/SID%20Sockets%20Configuration/*") == 2 && v.labels.contains_key("MOS 8580"));
+    assert_eq!(v.count("/v1/configs"), 1);
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
+    assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[test]
+fn audio_and_sid_controls_remain_reachable_when_live_view_is_resized() {
+    let mut v = Viewer::open();
+    v.menu_command(tr!("Звук", "Audio"), tr!("Настройки звука и SID…", "Audio & SID settings…"));
+    v.wait(|v| v.labels.contains_key("Master") && !v.labels.contains_key(tr!("Чтение настроек…", "Reading settings…")));
+
+    v.size = vec2(440., 405.);
+    for _ in 0..4 { v.frame(vec![]); }
+    let screen = Rect::from_min_size(pos2(0., 0.), v.size);
+    for (tab, content) in [
+        ("UltiSID", "6581"),
+        (tr!("Маршруты", "Routing"), "MOS 8580"),
+        (tr!("Микшер", "Mixer"), "Master"),
+    ] {
+        assert!(screen.contains(v.labels[tab]), "{tab} at {:?}", v.labels[tab]);
+        v.click(tab);
+        v.wait(|v| v.labels.contains_key(content));
+    }
+
+    v.size = vec2(610., 510.);
+    for _ in 0..4 { v.frame(vec![]); }
+    let screen = Rect::from_min_size(pos2(0., 0.), v.size);
+    let ask = tr!("Записать все настройки во флеш-память…", "Save all settings to flash…");
+    let close = tr!("Закрыть", "Close");
+    for action in [ask, tr!("Обновить", "Refresh"), close] {
+        assert!(screen.contains(v.labels[action]), "{action} at {:?}", v.labels[action]);
+    }
+    v.click(ask);
+    v.wait(|v| v.labels.contains_key(tr!("Отмена", "Cancel")));
+    for pressed in [true, false] {
+        v.frame(vec![egui::Event::Key {
+            key: Key::Escape, physical_key: Some(Key::Escape), pressed,
+            repeat: false, modifiers: Modifiers::NONE,
+        }]);
+    }
+    v.wait(|v| v.labels.contains_key(ask));
+    v.click(close);
+    v.wait(|v| !v.dialog.live_screen.as_ref().unwrap().sound_open());
+    assert_eq!(v.count("/v1/configs"), 0);
+    assert_eq!(v.count("/v1/configs:save_to_flash"), 0);
     assert_eq!(v.count("/v1/streams/video:stop"), 0);
 }
 
@@ -2728,6 +2958,170 @@ fn escape_dismisses_a_live_menu_and_mute_keeps_the_stream_running() {
     v.wait(|v| !v.labels.contains_key(mute));
     v.wait_for_running();
     assert_eq!(v.count("/v1/streams/video:stop"), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn firewall_success_notice_waits_for_the_new_streams_first_complete_frame() {
+    use crate::live_firewall::ApplyResult;
+    let success = tr!("Брандмауэр успешно настроен", "Firewall configured successfully");
+    let restarting = tr!("Перезапуск потока…", "Restarting stream…");
+    let mut v = Viewer::open();
+    v.size = vec2(360., 280.);
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.fullscreen = true;
+    screen.last_frame = Some(Instant::now()); // A frame from the previous session.
+    screen.configure_firewall();
+    screen.firewall.setup.as_mut().unwrap().simulate_apply(Ok(ApplyResult::Applied));
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().restart_pending);
+    assert!(v.labels.contains_key(success) && v.labels.contains_key(restarting));
+    v.wait(|v| v.count("/v1/streams/video:start") == 2
+        && v.dialog.live_screen.as_ref().unwrap().waiting_since.is_some());
+    assert!(v.labels[success].y < v.size.y / 2. && v.labels[restarting].y > v.size.y / 2.);
+
+    let destination = v.destinations["/v1/streams/video:start"];
+    let socket = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+    for y in (0..240u16).step_by(4) {
+        let mut packet = [0; 780];
+        let line = if y == 236 { y | 0x8000 } else { y };
+        packet[4..6].copy_from_slice(&line.to_le_bytes());
+        packet[6..12].copy_from_slice(&[0x80, 1, 4, 4, 0, 0]);
+        socket.send_to(&packet, destination).unwrap();
+        if y == 0 {
+            v.wait(|v| v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().silent_video_peer().is_none());
+            // A partial frame is still a partial frame, even after the silence deadline.
+            v.dialog.live_screen.as_mut().unwrap().waiting_since = Some(Instant::now() - VIDEO_TIMEOUT);
+            v.frame(vec![]);
+            assert!(v.labels.contains_key(success) && v.labels.contains_key(restarting));
+        }
+    }
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().last_frame.is_some());
+    assert!(!v.labels.contains_key(success) && !v.labels.contains_key(restarting));
+    assert!(!v.dialog.live_screen.as_ref().unwrap().firewall.restart_notice);
+}
+
+#[cfg(windows)]
+#[test]
+fn firewall_restart_notice_yields_to_no_video_help_on_timeout() {
+    use crate::live_firewall::ApplyResult;
+    let mut v = Viewer::open();
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.configure_firewall();
+    screen.firewall.setup.as_mut().unwrap().simulate_apply(Ok(ApplyResult::Applied));
+    v.wait(|v| v.count("/v1/streams/video:start") == 2
+        && v.dialog.live_screen.as_ref().unwrap().waiting_since.is_some());
+    let success = tr!("Брандмауэр успешно настроен", "Firewall configured successfully");
+    assert!(v.labels.contains_key(success));
+    v.dialog.live_screen.as_mut().unwrap().waiting_since = Some(Instant::now() - VIDEO_TIMEOUT);
+    v.wait(|v| v.labels.contains_key(tr!("Перезапустить поток", "Restart stream")));
+    assert!(!v.labels.contains_key(success));
+}
+
+#[cfg(windows)]
+#[test]
+fn firewall_save_restarts_once_without_a_click_and_resumes_native_sid() {
+    use crate::live_firewall::ApplyResult;
+    let mut v = Viewer::open();
+    v.wait(|v| v.destinations.contains_key("/v1/streams/audio:start"));
+    v.menu_command(tr!("Звук", "Audio"), tr!("Прямой эфир SID", "Native SID music"));
+    v.wait(|v| v.count("/v1/streams/debug:start") == 1);
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.configure_firewall();
+    screen.firewall.setup.as_mut().unwrap().simulate_apply(Ok(ApplyResult::Applied));
+    v.wait(|v| v.count("/v1/streams/debug:start") == 2);
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    assert!(!screen.restart_pending && !screen.firewall_open() && !screen.keyboard().firewall_busy);
+    assert!(screen.music.visible && screen.native_sid_active());
+    assert!(!v.labels.contains_key(tr!("Перезапустить поток", "Restart stream")));
+    for feed in ["video", "audio", "debug"] {
+        let events = v.requests.iter().filter(|r| r.starts_with(&format!("/v1/streams/{feed}:")))
+            .map(|r| r.rsplit(':').next().unwrap()).collect::<Vec<_>>();
+        assert_eq!(events, ["start", "stop", "start"], "{feed}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn firewall_save_leaves_a_stopped_stream_off_until_explicit_start() {
+    use crate::live_firewall::ApplyResult;
+    let mut v = Viewer::open();
+    v.menu_command(tr!("Поток", "Stream"), tr!("Остановить поток", "Stop stream"));
+    v.wait(|v| v.labels.contains_key(tr!("Трансляция остановлена.", "Stream stopped.")));
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.configure_firewall();
+    screen.firewall.setup.as_mut().unwrap().simulate_apply(Ok(ApplyResult::Applied));
+    let start = tr!("Запустить поток", "Start stream");
+    v.wait(|v| v.labels.contains_key(start));
+    assert_eq!(v.count("/v1/streams/video:start"), 1);
+    v.click(start);
+    v.wait(|v| v.count("/v1/streams/video:start") == 2);
+    assert_eq!(v.count("/v1/streams/video:stop"), 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn firewall_restart_waits_for_stop_and_keeps_fullscreen_settings() {
+    use crate::live_firewall::{Finding, Status};
+    use config::JoystickSource::{Keys, Off};
+    let mut v = Viewer::open();
+    v.wait(|v| v.dialog.live_screen.as_ref().unwrap().keyboard().host_captured());
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.firewall.status = Status::Checked(Finding::Configured);
+    let before = Instant::now() - VIDEO_TIMEOUT;
+    screen.waiting_since = Some(before);
+    screen.picture.hide_border = true;
+    screen.playback.volume = 37;
+    screen.set_latency(LatencyProfile::Balanced);
+    screen.keyboard().restore_ports([Off, Keys]);
+    let (picture, playback) = (screen.picture, screen.playback);
+    v.frame(game_key(Key::F11, false));
+    assert!(v.dialog.live_screen.as_ref().unwrap().fullscreen);
+    let restart = tr!("Перезапустить поток", "Restart stream");
+    v.wait(|v| v.labels.contains_key(restart));
+    v.click(restart);
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    assert!(screen.restart_pending && !screen.can_restart_stream());
+    screen.request_stream_restart(); // A repeated request during cleanup must not queue another start.
+    v.wait(|v| v.count("/v1/streams/video:start") == 2 && v.dialog.live_screen.as_ref()
+        .is_some_and(|s| s.waiting_since.is_some_and(|since| since > before)));
+    let video = v.requests.iter().map(String::as_str)
+        .filter(|path| path.starts_with("/v1/streams/video:")).collect::<Vec<_>>();
+    assert_eq!(video, ["/v1/streams/video:start", "/v1/streams/video:stop", "/v1/streams/video:start"]);
+    let screen = v.dialog.live_screen.as_ref().unwrap();
+    assert!(screen.fullscreen && !screen.restart_pending);
+    assert_eq!(v.fullscreen_commands, [true]);
+    assert_eq!((screen.picture, screen.playback), (picture, playback));
+    assert_eq!(screen.latency, LatencyProfile::Balanced);
+    assert_eq!(screen.keyboard().ports(), [Off, Keys]);
+    assert!(!v.labels.contains_key(restart));
+    assert!(!v.labels.contains_key(tr!("Брандмауэр успешно настроен", "Firewall configured successfully")));
+}
+
+#[cfg(windows)]
+#[test]
+fn closing_the_viewer_cancels_a_pending_firewall_restart() {
+    let mut v = Viewer::open();
+    let screen = v.dialog.live_screen.as_mut().unwrap();
+    screen.request_stream_restart();
+    assert!(screen.restart_pending);
+    v.close_requested = true;
+    v.wait(|v| v.dialog.live_screen.is_none());
+    assert_eq!(v.count("/v1/streams/video:start"), 1);
+    assert_eq!(v.count("/v1/streams/video:stop"), 1);
+    assert_eq!(v.count("/v1/streams/audio:start"), v.count("/v1/streams/audio:stop"));
+}
+
+#[test]
+fn connection_review_can_close_a_running_view_but_surfaces_a_rejected_stop(){
+    let mut v=Viewer::open();
+    v.reject_video_stop=true;
+    let screen=v.dialog.live_screen.as_mut().unwrap();
+    assert_eq!(screen.offline_block(),None);
+    assert!(!screen.request_close());
+    v.wait(|v|v.dialog.live_screen.as_ref().is_some_and(|s|s.stream_failure().is_some()));
+    assert_eq!(v.count("/v1/streams/video:stop"),1);
+    assert!(v.dialog.live_screen.as_ref().unwrap().stream_failure().unwrap().contains("Stream still active"));
 }
 
 #[test]

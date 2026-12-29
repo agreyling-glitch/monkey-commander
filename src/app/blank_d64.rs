@@ -41,6 +41,10 @@ impl BlankDialog {
     pub(super) fn busy(&self) -> bool { self.pending.is_some() }
 
     fn start(&mut self, ctx: &egui::Context) {
+        if let Err(error) = monkey_commander_infra::safety::check_file(&self.folder.join("blank.d64"), false) {
+            self.error = Some(error);
+            return;
+        }
         if self.busy() { return; }
         if !self.tapecart && let Err(e) = d64::validate_blank_fields(&self.filename, &self.label, &self.id) {
             self.error = Some(e);
@@ -145,7 +149,7 @@ impl MonkeyCommanderApp {
 }
 
 /// Reveal the new image even if the initiating pane previously marked or filtered other files.
-fn select_created(panel: &mut Panel, path: &Path, name: &str) {
+pub(super) fn select_created(panel: &mut Panel, path: &Path, name: &str) {
     if !panel.filter.is_empty() {
         use monkey_commander_domain::{Entry, entry::Filter};
         let entry = Entry::item(name.to_owned(), name, path.to_owned(), Default::default());

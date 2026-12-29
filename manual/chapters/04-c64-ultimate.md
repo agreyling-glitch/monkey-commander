@@ -5,8 +5,18 @@ Each connected pane controls one C64. Hover over its **C64** button beside Refre
 - For a live picture, open **Live View**. Its **Machine** menu brings the hardware controls into the viewer.
 - For a collection of games or saved sessions, open **Game Library**. This selects the C64 you came from.
 - For the current drives, cartridge and firmware, open **Information**. Reading the status leaves the running program alone.
+- To find a program inside a disk, open an SD or USB folder and choose **Tools → Disk tools → Search inside disks**. Connect both Ultimates and choose **All connected Ultimates** under **Source** to search both. You can keep Safe Mode on.
+- To keep dated copies of saves and disk images, choose **Back up to PC…**. Recover individual files with **Restore from PC…**.
 
 ## Identify the right machine
+
+Open **C64 → Information → Capabilities** and select the Ultimate on the left. Check its name, address, identity and active network route. Expand a row to see what Monkey Commander observed.
+
+- **Available** means the application has evidence for that feature on this login. An FTP listing confirms browsing. A drive reply confirms status access. Neither grants write permission.
+- **Unavailable** means a known requirement is missing. For example, Wi-Fi can carry file transfers even when there is no verified Ethernet route for Live View.
+- **Untested** means the app lacks evidence. A timeout or incomplete configuration reply cannot establish that a feature is missing. Use **Refresh status** to read the device, drive and configuration information again.
+
+Refresh never starts a stream, sends controller input, reads C64 memory, mounts a disk or resets the C64. Video, input and memory access are confirmed through ordinary use. A fresh login starts with fresh observations. **Last seen** identifies earlier results kept in memory while offline. See [Work offline with all Ultimates](#chapter-03).
 
 **Drives and peripherals** lists Drive A and B, their device numbers and mounted images. Hover over an image for its path. Check the software IEC drive’s type, partitions and last DOS status, and the emulated printer’s device number.
 
@@ -36,7 +46,40 @@ If you want a permanent copy on the C64, transfer it to the SD card or a USB dev
 
 ## Play a SID collection
 
-Press **F3** to read the SID’s title, credits and subtunes. A single file can hold the game’s title, level and high-score tunes. Choose **Play SID** and open the connected machine’s **C64** menu.
+Press **F3** to inspect a SID file. A single file can hold a game’s title, level and high-score tunes. To play one, right-click it, choose **Play SID**, check the machine and subtune, then confirm **Play on**. Starting a SID interrupts the program currently running on that machine.
+
+### Prepare music without interrupting a game
+
+Use **Add music** to choose files, **SID queue** to arrange them and **Playlists** to reuse a saved list. The highlighted name shows which view is open.
+
+1. Connect your Ultimate and open **Tools → SID player**. Select the playback device in the left column. Each verified Ultimate has its own queue. Switching devices only changes which queue you control.
+2. Choose **Add music**. **File pane** lists SID files in the two open folders. **Game Library** lists catalogued files on the PC and the selected Ultimate. **This PC → Browse** lets you choose another file. You can also right-click a SID in a pane and choose **Add to SID queue**. With multiple connected machines, select the destination for a PC file.
+3. Check the title, artist, SID model, clock and subtune. **Add to SID queue** keeps the current program running. **Play now** opens a review. Confirm only when you are ready to interrupt the displayed machine.
+4. In **SID queue**, select a row. Use the arrows to reorder it or the bin to remove it from the queue. Play a different file before removing the current one. **Previous file** and **Next file** move between queue entries. **Subtune** selects a song within one file. Changing the playing subtune opens a restart review.
+
+For example, start music on Brown Bread Bin, switch the controls to Goldie and prepare its queue while a game runs. Closing the player leaves the C64 running. Reopen **Tools → SID player** to return to the queues during this session.
+
+![SID queue showing Night Shift, the current subtune and the next files](../images/sid-queue.jpg "735 0 0 735 530 | 397 151 Change files with Previous file or Next file. | 658 150 Switch subtunes within this file. | 272 319 Follow the highlighted file in the queue.")
+
+**Playlists** live on this PC. Choose **Save playlist**, enter a new name and save before exiting Monkey Commander. The list stores the order, locations, device identity for Ultimate files and subtune numbers. It contains no music or login details. To reuse it, choose a playlist and **Append to queue**. Monkey Commander checks all entries before adding any. If a source is missing, reconnect the original machine or restore the file at its saved location. Reopening a list alone does not read the referenced files or start playback.
+
+**Playback safeguards.** The queue checks the device identity, device lock, Safe Mode and source again before sending the reviewed bytes. A changed file must be added again. An unreadable header, oversized file (over 1 MiB), unavailable subtune or rejected launch leaves the queue position unchanged. Read only blocks queue playback and saving a playlist. A device lock blocks queue playback on that machine. Protect Ultimate permits playback from memory without writing to device storage.
+
+### Follow playback in Live View or the tray
+
+Choose **Live View** in the player. **Open Live View** starts or focuses the selected Ultimate’s viewer. **Now playing** expands or hides the controls below the picture. Use **Previous** or **Next** for files and **Subtune** for a song within the current file. **Open SID queue** returns to that machine’s list. Review the machine and file in Monkey Commander before confirming a change.
+
+Right-click the Monkey Commander tray icon, choose the Ultimate if more than one is listed, then choose **SID controls…**. The compact panel opens in the main window. You can also open **Tray controls** from the SID player. Changing **Playback device** leaves both machines running. **Start queue** opens a review for the first file.
+
+### Advance at a known song length
+
+Manual advance is the default. To play a sequence, queue at least two files and start the first one manually. Choose **Timing settings** or **Auto-advance**, check the next file and enable **Advance automatically at the HVSC length**. This authorizes subsequent files in that queue without another prompt. The timer continues with the player closed or Monkey Commander hidden in the tray. Turning it off leaves the tune playing. Exiting the app cancels all timers.
+
+The PC estimates elapsed time from the acknowledged launch. The Ultimate does not report the actual position. A tune can still be playing at the recorded length. Turn the timer off before using another controller or starting a different program directly on the C64. Monkey Commander cannot detect every external change.
+
+The timer stops at the last file or on a subtune without a matching length. A dash indicates an unknown length. Editing the queue, changing playback manually, losing the connection or changing protection also stops timing. If a check or launch fails, inspect **Auto-advance**, correct the problem and start playback manually. The player never loops, retries a failed launch or resets the machine automatically.
+
+### Existing C64 playback controls
 
 Use **Previous subtune** or **Next subtune** to switch songs, **Pause / resume SID** for a break and **Fast forward SID** to skip ahead. The subtune number follows launches from this app. Changes made on the C64 may leave it out of step.
 
@@ -57,6 +100,10 @@ See **Live View** for stereo plots, the three voices, piano roll and SID Studio.
 
 ## Browse a disk without mounting it
 
+Press **F3** on an image in a connected Ultimate pane and choose **Check disk**, **Compare with other pane**, **BASIC & hex** or **Save listing**. Disk tools read a snapshot and leave both drives alone. You can compare standard 35-track D64s from two Ultimates or an Ultimate and your PC. Reopen the image after changing it elsewhere. **Search inside disks** can search both connected Ultimates directly.
+
+To reorganize a disk, use **F5** to copy the image to an ordinary PC folder, then select that local file and choose **F3 → Edit a copy…**. The editor only saves a new, verified local D64. It never writes back to the Ultimate, mounts a disk or resets the C64. See **File management → Edit a D64 working copy**.
+
 A disk image stores the contents of a floppy in one file. You can inspect local images with the C64 switched off.
 
 | Image | Typical drive |
@@ -67,6 +114,8 @@ A disk image stores the contents of a floppy in one file. You can inspect local 
 
 Use **F3** on a D64, D71 or D81 for its label, ID, DOS type, tracks, directory and free blocks when available. File sizes use disk blocks. Check the lock and unclosed flags. Control characters appear as hex values such as `[0D]`.
 
+In Disk tools, **Show in folder** takes you to the image on the source Ultimate. **Open in new tab** selects the image in a separate tab and keeps your search or directory open. Choose **Close** or press **Esc** when you want to use that tab. **Copy path** copies the full FTP address. Press **Alt+F7** and choose **Back to disk search** after visiting the folder to return to the same match. If the original connection changed, reconnect and scan again.
+
 Press **Enter** on a D64, D71 or D81 to browse its directory in a pane. Mark entries and press **F5** to extract them to the opposite folder. **Backspace** returns to the containing folder. G-series images are for mounting. G81 needs compatible firmware.
 
 Extract closed PRG, SEQ or USR files, or the record data of a REL file. REL side sectors hold indexes and stay in the image. Keep the whole disk for GEOS VLIR files, unclosed entries or programs that depend on track layout.
@@ -74,13 +123,15 @@ Extract closed PRG, SEQ or USR files, or the record data of a REL file. REL side
 ## Build a disk of your own
 
 1. **Create a blank disk**
-   In a local folder or connected Ultimate folder, choose **File → Create blank D64…**. Enter a filename such as `Practice.d64`, a label of up to 16 PETSCII characters and a two-character disk ID such as `01`.
+   On the PC choose **File → Create blank disk… → D64**. Enter `Practice`, a label of up to 16 PETSCII characters and a disk ID such as `01`. Choose **Create & verify**, then close the dialog. In a connected Ultimate folder the separate **File → Create blank D64…** command creates `Practice.d64` directly on the device when protection permits.
 2. **Open the new image**
    The selected 35-track disk starts with 664 blocks free. Press **Enter** to use it as your destination.
 3. **Copy programs**
    Press **Tab**. Mark the PRG programs or SEQ data files in the other pane and press **F5**. Check that the destination names the D64. Inspect the resulting directory before mounting it.
 
 Make a working copy first. Eject an image on the Ultimate before adding files. A mounted disk can still have pending writes. Only a standalone D64 accepts this import. D71, D81 and images in ZIPs support browsing and extraction.
+
+For scratched-file recovery, copy a standard D64 to the PC with **F5**, then choose **F3 → Recover files…** on the local image. For blank D71 and D81 images use **Create blank disk…** on the PC. You can transfer a verified image separately with **F5**. Neither operation writes to the Ultimate, mounts a disk or resets the machine.
 
 ### If Create or Copy is unavailable
 
@@ -107,6 +158,16 @@ Mounting puts the image into a virtual drive. The C64 can then load programs or 
 3. **Mount**
    Click **Mount disk** or **Replace disk**. Wait for the drive name and image to update. Open **C64 → Drives** to check it again later.
 
+### Recent mounts
+
+Open **C64 → Drives** in a connected pane or Live View, or open the tray controls for your Ultimate. Select a disk under **Recent mounts** for Drive A or B. Recent disks always open read-only. First save and eject a disk that is writable, temporary or of unknown status.
+
+Monkey Commander keeps up to ten local and on-device image paths for each drive on each verified Ultimate. Mount a disk in Drive A on Ethernet and reconnect over Wi-Fi. You’ll find it in Drive A’s list on the same machine. Drive B and your other C64 have their own lists. One-off memory uploads are excluded.
+
+On Windows, open the shield, click the machine name under **Device locks** and choose **Recent mounts**. In **Drives**, select the machine and drive before picking a disk. Hover over a name to see its path. Choose **Clear this drive’s history** to forget that list on both routes without deleting any files.
+
+Recent mounts are hidden while the ID is unavailable, another machine answers or an older address lock needs review. [Check a device or link an older lock](#chapter-02) first. Older address-based lists remain separate on this PC. Mount a trusted image again to add it to the verified device’s history.
+
 ### Choose what survives an eject
 
 | Mode | What happens to writes |
@@ -120,6 +181,19 @@ For a local image, **Read-only** and **Temporary** send the disk directly. For *
 Pick a permanent volume already on the C64. Keep the image extension and use a nonempty image up to 16 MiB. If uploading succeeds but mounting fails, check the reported path in the FTP pane. Mount that verified copy there to avoid creating another one.
 
 To resume a saved game, mount the copy in the C64’s FTP pane next time. The original PC image still contains the old data. Monkey Commander remembers the last successful mode for that device address, HTTP port and image path.
+
+### Save a game without changing the master
+
+Suppose you keep `Adventure.d64` on your PC and want to save progress on the Ultimate.
+
+1. **Protect the master**
+   Open the shield and choose **Protect originals**. Check that the target Ultimate says **Follow mode**. In **Permissions**, **Copy only** means you can mount a new working copy for writing.
+2. **Make a working disk**
+   Right-click the local image and choose **C64 Ultimate…**. Select the drive and **Read/write**. Choose a new destination such as `/SD/Monkey Commander/Disks/Adventure-play.d64` and select **Copy and mount**. Wait for the upload and verification to finish.
+3. **Save to the copy**
+   Start the game from that mounted disk. Use the game’s save command and wait for disk activity to stop before ejecting. The saved progress is on the Ultimate.
+
+To load the save later, open the working copy on the Ultimate. [Recent mounts](#chapter-04) always opens disks read-only. To keep writing to the same copy, check its path carefully, choose **Normal** with that Ultimate unlocked and mount the copy **Read/write**. Restore your preferred [Safe Mode](#chapter-02) after ejecting it.
 
 ## Start a program from a disk
 
@@ -141,21 +215,29 @@ A padlock shows the mode last applied in this connection. The firmware doesn’t
 
 ## Switch disks during a game
 
+Already have a grouped edition on the connected Ultimate? In **Game Library**, choose **Use as disk set**. You can start on any side, join a disk already in the drive or choose a program to run. See [Change disks during play](#chapter-06).
+
 In the C64 FTP pane, right-click a file like `Demo - side 1.d64` and choose **Create disk set…**. Matching numbered sides in that folder are grouped in order. For unrelated names, mark two or more different disk images in the same pane first.
 
-Enter a set name, use **Move up** and **Move down** to fix the order, choose Drive A or B and click **Save set**. Reopen the list under **C64 → Disk sets…**. An unrelated disk must be ejected before starting the set.
+Both routes open **Use as disk set**. Check the Ultimate and choose Drive A or B. Use the arrows beside a disk to change the order, or choose **Original order** to undo the moves. Select the side you want to start on. **Locate…** lets you replace a missing side on the same Ultimate.
+
+From the file pane you can give the set a name and click **Save set** before mounting anything. Reopen it under **C64 → Disk sets… → Saved disk sets**. If the drive contains an unrelated image, eject it before starting the set.
 
 Automatic grouping needs distinct side, disk, disc or part numbers. If a folder contains two editions of disk 1, mark just the matching files by hand. Give a different order on the same drive a new set name.
 
 ### Start or join a set
 
-- **Mount first disk** inserts disk 1. **Mount selected** inserts the highlighted side.
-- **Mount & Run** also replaces the running program with the first runnable PRG on disk 1 for D64, D71 or D81.
-- **Use mounted disk** joins the set at the matching side while the current program continues.
+![Choosing the first of three disks from the file pane](../images/disk-order.jpg "706 0 0 706 409 | 58 86 Choose the side to insert first. | 455 299 Check the read-only mount summary. | 590 351 Start set inserts the disk without running a program.")
+
+- **Start set** mounts the highlighted side read-only and leaves the running program alone. When another side is selected in the file pane, **Mount first disk** is a shortcut to disk 1.
+- **Mount & run…** opens **Play on**. Choose the starting disk and a readable PRG on a D64, D71 or D81. Blank names appear as **(unnamed)**. Check the PRG number to tell them apart. Only **Reset & run** replaces the running program. **Mount only** and **Back to disk order** never reset the C64.
+- **Join current** uses a matching mounted side without remounting it. In the file pane, check the reported disk number and save any changes before swapping. The library requires a known read-only mount.
 
 The set mounts disks read-only. Save changes before leaving a writable disk. When the game asks for the next side, choose **Next disk** or **Previous disk** on Live View’s bottom bar. Click **Disk 1 of 3** or the current position in Drives to pick a specific side.
 
 **Alt+Right** and **Alt+Left** also work in full screen and use Drive A first if both sets are active. You can pick a side from the C64 menu, sidebar or tray. The program keeps running. Follow its prompt after the swap.
+
+Sets started or joined from Game Library also appear in **C64 → Disk sets…**. If you already saved a different order under that name on the same drive, the library adds a number to the new name. Mounting a single disk from the library ends the active set on that drive and keeps the saved list.
 
 After reconnecting, controls return when the same drive reports the last confirmed image path. Reconnecting leaves the disk alone. **Forget set** removes the list and keeps the files and mounted disk.
 
@@ -220,6 +302,79 @@ Use **Ultimate Menu → Read current menu…** to inspect an already open menu. 
 
 **Navigation** offers Back, arrows and function keys. Use **Interactive viewer…** for text entry and prompts. Dismissing the popup leaves the firmware menu open. Choose **Close device menu** to return to the C64.
 
+## Back up selected folders
+
+For example, before updating firmware, save your game progress to disk and eject writable images. A folder backup captures files already on storage. Use [Back up expansion memory](#chapter-04) separately for live REU or GeoRAM contents.
+
+1. **Protect the Ultimate**
+   Select **Protect Ultimate** in the shield menu. Open **C64 → Back up to PC…** and check the source name and device ID. Monkey Commander only reads the source.
+2. **Choose a location on this PC**
+   Under **Backup location on This PC**, choose **Browse…** to select a local folder. Return to the same location each time to keep earlier versions and reuse unchanged files.
+3. **Choose what to keep**
+   Click a folder name to browse. Check its box to include that folder and all subfolders. For example, click **SD**, then check **Saves** to include just `/SD/Saves`. Under **Exclusions**, review **Skip log files**. Select **Configuration profile** to include the device settings as a separate JSON file.
+4. **Back up and verify**
+   Choose **Back up & verify** as soon as you have selected your folders or configuration profile. The Operations Queue scans the selection automatically before saving anything. Press **Ctrl+J** to follow the scan and expand **File results** during copying and verification. Wait for the dated backup to finish before disconnecting storage.
+
+**SD unavailable** means the Ultimate could not read the card. Monkey Commander leaves the unavailable slot out of new selections. Insert or check the card, then click **Refresh folders** beside **Storage**. If you already selected SD or a folder on it, the backup stops until you reconnect the card or explicitly remove the selection.
+
+**Check files** is an optional preview. **This backup** shows how much space the new files need on your PC and counts new, changed and reusable files. **Included** shows the file count and size for each folder. **Partial** means you selected subfolders inside that folder. Expand **Reviewed files** or **Excluded** to check individual paths. The preview creates no backup. Changing the selection or location clears it.
+
+![A checked backup with one new file, two changed files and seven reusable files](../images/backup-summary.jpg "702 0 0 702 443 | 305 42 The PC needs 227 KB for this update. | 520 100 Seven verified files can be reused. | 460 365 Expand the review to see individual files.")
+
+The progress bar moves while Monkey Commander discovers folders. Once the file count is known, the bar and percentage track the current stage. Hover over a shortened path to read it in full. If the scan stops, use **Show in folder** in the preview or queue to inspect the affected location.
+
+Both routes check the source and require SHA-256 verification. Reading a large collection can take time even when few files need copying. If a reviewed file changes, the scan cannot verify a folder or the device identity changes, the backup stops. Check the message, correct the problem and use **Review backup** in the queue to try again.
+
+Every completed backup records the device, date, file paths, sizes and SHA-256 hashes. Removing a file from the Ultimate leaves earlier backups intact. Empty folders have no files to recover.
+
+> [!IMPORTANT]
+> Keep the whole PC backup folder together. The dated records in `snapshots` share verified file contents in `objects`. Deleting or renaming one of those files can damage several backups. Use a test restore to get ordinary files you can open.
+
+The optional device profile excludes network settings, credentials and SID sockets. Monkey Commander skips known credential filenames. Review your own folders before sharing a backup. A filename check cannot detect passwords inside an ordinary text file.
+
+## Restore selected files
+
+For example, to bring back yesterday’s save without changing the rest of the game, select just its save disk.
+
+1. **Choose the backup**
+   Open **C64 → Restore from PC…**. Select the same PC backup folder. Each dated backup shows the local date and time above the device name. Check the time when you have several backups from the same day. A check mark identifies the selected backup. Pick the folder containing the save under **Inside this backup**.
+2. **Compare the destination**
+   Under **Compare with**, choose the receiving Ultimate. Wait for verification to finish. Only missing files are selected initially. Choose **Clear** and check just the save you need. Check your selection again after changing folders, switching devices or checking hashes.
+
+![Restore compares four files and selects the missing disk](../images/restore-check.jpg "704 0 0 704 421 | 503 60 Check hashes resolves uncertain matches. | 274 243 Only the missing disk is selected here.")
+
+| Result | What to do |
+|---|---|
+| **Missing** | Select the file to create it. |
+| **Different** | Check the name carefully before choosing to replace the current file. |
+| **Identical** | The file already matches. Leave it in place. |
+| **Uncertain** | Choose **Check hashes** to compare contents before deciding. |
+| **Blocked** | Resolve the reported problem before trying again. |
+
+### Test a restore on this PC
+
+Choose **Tools → Restore from PC…** to work offline. Select **This PC · Offline test** under **Compare with**. All files in the current view start checked. Clear any you want to leave out.
+
+Click **Test restore to folder…**, choose a local parent folder and click **Test & verify**. Monkey Commander checks the backup and writes the selected files to a new folder, then verifies them again. Press **Ctrl+J** and choose **Open folder** to inspect the recovered files without connecting a C64.
+
+The PC test is optional. Keep it separate from the backup folder. To recover the configuration profile, restore its JSON file to the PC, then use **Configuration… → Open JSON…** and [Restore selected settings](#chapter-04).
+
+Use the PC test for empty files and for protected content such as firmware, ROMs, cartridges, expansion images and Monkey Freeze saves. These files cannot go directly to the Ultimate through a folder restore.
+
+### Restore to an Ultimate
+
+Save any changes and eject affected images first. Check the device lock and [Safe Mode](#chapter-02). **Protect Ultimate** prevents writing to the device. On an unlocked Ultimate, **Protect originals** lets you recover missing files while blocking replacements. For a disk image replacement, use **Normal**.
+
+Choose **Review restore…**. Check the backup date and source on the left, then check the destination and replacement count. **Only these files** lists the selected paths and their combined size. Confirm any replacements and any change of device. Choose **Restore selected**. Monkey Commander saves and verifies the displaced files on the PC before replacing them, then checks the restored files against the backup.
+
+Other files on the Ultimate stay in place. The operation never mounts a disk or resets the machine. Return to your preferred protection level after checking the result.
+
+### Roll back a replacement
+
+Press **Ctrl+J** and choose **Review rollback…** on the completed restore. You can also open **Restore from PC…** and choose the dated **Rollback** entry. Reconnect the original receiving Ultimate.
+
+Select the previous versions you need, click **Review rollback…** and check the destination. Confirm the replacements and choose **Restore originals**. Rollback protects edits made since the restore and leaves newly added files in place. See [Backup or restore stopped](#chapter-09) if the current contents have changed.
+
 ## Save device settings
 
 Open **C64 → Configuration…**. Choose **Refresh** to read the connected device. **All settings**, **Machine**, **Drives**, **Audio & SID** and **Live View** group related values. Available controls depend on the firmware.
@@ -251,6 +406,17 @@ Monkey Commander skips unsupported values, saves a recovery profile before writi
 **Save to flash** replaces the entire startup configuration with current device settings. This includes changes outside the selected profile. **Reload from flash** discards unsaved settings. **Factory defaults** resets settings in memory until you choose to save them.
 
 These actions can affect network access. Keep a record of your network settings and access to the physical C64. A recovery profile cannot recreate excluded settings or the previous flash contents.
+
+## Compare saved profiles offline
+
+Choose **Tools → Compare saved profiles…** or **Configuration → Profiles → Compare saved…**. You can compare settings with both Ultimates turned off.
+
+1. Pick a profile in **Saved profile** and another in **Compare with**. You can include a recovery snapshot. **Open JSON…** reads a local file for this comparison without adding it to your saved profiles.
+2. **Differences only** starts on. Clear it to see matching settings too. The comparison groups settings by category and highlights changed values. **Unknown** means a setting is missing, unsupported or stored in incompatible formats. It stays visible and does not mean **Off**.
+3. Choose an **Optional baseline** to mark which values differ from a known setup. For example, compare two gaming profiles against your everyday setup. The diamond markers follow the baseline. The filter and totals still compare the first two profiles.
+4. Use **Swap sides** to reverse the first two columns while keeping the baseline.
+
+This is a read-only view. It cannot apply settings, reset the C64 or write to flash. **Portable library…** opens the [Game Library](#chapter-06) archive tools separately.
 
 ## Prepare a firmware update
 

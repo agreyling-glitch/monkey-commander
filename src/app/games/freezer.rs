@@ -99,6 +99,7 @@ struct Card {
 }
 #[derive(Default)]
 pub(super) struct Browser {
+    pub(super) isolated: bool,
     pub(super) cover_notice: Option<String>,
     pub root: PathBuf,
     pub previous_saves: u8,
@@ -170,6 +171,13 @@ fn scan(roots: Vec<PathBuf>) -> (Vec<Card>, usize) {
     (cards, bad)
 }
 impl Browser {
+    pub(super) fn portable_saves(&self) -> Vec<SavedGame> {
+        self.cards.iter().filter(|card| card.save.eligible.is_ok()
+            && card.save.game.source == "PRG"
+            && history::kind(&card.save.path, card.save.slot) != Some(history::Kind::Backup))
+            .map(|card| card.save.clone()).collect()
+    }
+
     pub(super) fn dismiss(&mut self) {
         self.visible = false;
         self.cover_notice = None;

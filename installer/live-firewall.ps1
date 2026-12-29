@@ -1,20 +1,29 @@
 # Embedded in the executable. The helper supplies data separately from the script.
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
-Add-Type -AssemblyName System.Windows.Forms
+$mode = $env:MC_RULE_MODE
+if ($mode -notin @('installer', 'review', 'confirm', 'apply')) { exit 1 }
 $title = 'Monkey Commander - Live screen firewall'
 $app = $env:MC_RULE_PROGRAM
 if ($app.StartsWith('\\?\')) { $app = $app.Substring(4) }
-$apply = $env:MC_RULE_APPLY -eq '1'
+$failure = 1
+# Live View reads this pipe on a worker. Do not depend on the console code
+# page for Unicode adapter names or portable installation paths.
+function Write-SetupResult([string]$text) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($text)
+    [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)
+}
 try {
     $address = $env:MC_RULE_HOST
-    if (-not $apply) {
-        Add-Type -AssemblyName Microsoft.VisualBasic
+    if ($mode -in @('installer', 'review')) {
         # Live screen can supply a hostname; the rule must use one specific IPv4 address.
         if ($address -and -not ($address -as [ipaddress])) {
             $resolved = [Net.Dns]::GetHostAddresses($address) | Where-Object AddressFamily -eq InterNetwork | Select-Object -First 1
             if ($resolved) { $address = $resolved.IPAddressToString }
         }
+    }
+    if ($mode -eq 'installer') {
+        Add-Type -AssemblyName Microsoft.VisualBasic
         $address = [Microsoft.VisualBasic.Interaction]::InputBox('Enter the wired IPv4 address of your C64 Ultimate.', $title, $address)
         if (-not $address) { exit 0 }
     }
@@ -25,22 +34,54 @@ try {
     }
     $address = $ip.IPAddressToString
     $route = Find-NetRoute -RemoteIPAddress $address | Select-Object -First 1
-    if (-not $route) { throw 'No network route to this Ultimate was found.' }
+    if (-not $route -or $route.InterfaceIndex -le 0) { throw 'No network route to this Ultimate was found.' }
     $connection = Get-NetConnectionProfile -InterfaceIndex $route.InterfaceIndex | Select-Object -First 1
     $profile = [string]$connection.NetworkCategory
     if ($profile -eq 'DomainAuthenticated') { $profile = 'Domain' }
-    if ($profile -notin @('Domain','Private','Public')) { throw 'Windows could not determine the network profile.' }
-    if (-not $apply) {
-        $message = "Allow Live screen video, sound and Native SID from $address on $($connection.InterfaceAlias) ($profile)?`n`nProgram: $app`nInbound UDP source ports: 53248 (video), 54272 (audio), 6510 (Native SID)"
-        if ([Windows.Forms.MessageBox]::Show($message, $title, 'YesNo', 'Question', 'Button2') -ne 'Yes') { exit 0 }
-        $child = Start-Process -FilePath $app -ArgumentList @('--apply-live-firewall', $address, $route.InterfaceIndex, $profile) -Verb RunAs -Wait -PassThru
-        if ($child.ExitCode -ne 0) { exit 1 }
-        [void][Windows.Forms.MessageBox]::Show('The video, audio and Native SID rules are ready. Start or restart the live stream.', $title)
+    if ($profile -notin @('Domain','Private','Public') -or -not $connection.InterfaceAlias) {
+        throw 'Windows could not determine the network profile.'
+    }
+    if ($mode -eq 'review') {
+        Write-SetupResult (@{
+            address=$address; interface=$connection.InterfaceAlias; index=[uint32]$route.InterfaceIndex
+            profile=$profile; program=$app
+        } | ConvertTo-Json -Compress)
         exit 0
     }
-    if ($route.InterfaceIndex -ne [int]$env:MC_RULE_INDEX -or $profile -ne $env:MC_RULE_PROFILE) {
-        throw 'The network changed. Open Configure firewall again to confirm the new connection.'
+    $changed = 'The network changed. Review the connection again before allowing video.'
+    if ($mode -eq 'installer') {
+        Add-Type -AssemblyName System.Windows.Forms
+        $message = "Allow Live screen video, sound and Native SID from $address on $($connection.InterfaceAlias) ($profile)?`n`nProgram: $app`nInbound UDP source ports: 53248 (video), 54272 (audio), 6510 (Native SID)"
+        if ([Windows.Forms.MessageBox]::Show($message, $title, 'YesNo', 'Question', 'Button2') -ne 'Yes') { exit 0 }
+    } elseif ($route.InterfaceIndex -ne [uint32]$env:MC_RULE_INDEX -or $profile -ne $env:MC_RULE_PROFILE -or
+        ($mode -eq 'confirm' -and ($connection.InterfaceAlias -ne $env:MC_RULE_INTERFACE -or $app -ne $env:MC_RULE_REVIEWED_PROGRAM))) {
+        $failure = 3
+        throw $changed
     }
+    if ($mode -in @('installer', 'confirm')) {
+        # Start the helper through the Windows shell so a declined UAC prompt
+        # retains its native error code. Only validated tokens enter Arguments.
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.UseShellExecute = $true
+        $start.Verb = 'RunAs'
+        $start.FileName = $app
+        $start.Arguments = @('--apply-live-firewall', $address, [uint32]$route.InterfaceIndex, $profile) -join ' '
+        try {
+            $child = [Diagnostics.Process]::Start($start)
+        } catch {
+            if ($_.Exception.GetBaseException().NativeErrorCode -eq 1223) { exit 1223 }
+            throw
+        }
+        $child.WaitForExit()
+        if ($child.ExitCode -eq 3) { throw $changed }
+        if ($child.ExitCode -eq 4) { throw 'An unrelated firewall rule uses the same name.' }
+        if ($child.ExitCode -ne 0) { throw 'Windows could not update the firewall rules. Check administrator access and firewall policy.' }
+        if ($mode -eq 'installer') {
+            [void][Windows.Forms.MessageBox]::Show('The video, audio and Native SID rules are ready. Start or restart the live stream.', $title)
+        }
+        exit 0
+    }
+    if ($mode -ne 'apply') { exit 1 }
     $group = 'Monkey Commander Live screen'
     $key = [Text.Encoding]::UTF8.GetBytes($app.ToUpperInvariant())
     $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($key)).Replace('-','')
@@ -55,7 +96,10 @@ try {
             }
             $existing = Get-NetFirewallRule -PolicyStore PersistentStore -Name $name -ErrorAction SilentlyContinue
             if ($existing) {
-                if ($existing.Group -ne $group) { throw 'An unrelated firewall rule uses the same name.' }
+                if ($existing.Group -ne $group) {
+                    $failure = 4
+                    throw 'An unrelated firewall rule uses the same name.'
+                }
                 Set-NetFirewallRule @scope -PolicyStore PersistentStore | Out-Null
             } else {
                 New-NetFirewallRule @scope -PolicyStore PersistentStore -Group $group -DisplayName "Monkey Commander Live $($stream[0]) ($address)" | Out-Null
@@ -67,7 +111,12 @@ try {
         throw
     }
 } catch {
-    [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, $title, 'OK', 'Error')
-    exit 1
+    if ($mode -eq 'installer') {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][Windows.Forms.MessageBox]::Show($_.Exception.Message, $title, 'OK', 'Error')
+    } elseif ($mode -ne 'apply') {
+        Write-SetupResult $_.Exception.Message
+    }
+    exit $failure
 }
 exit 0

@@ -46,7 +46,10 @@ impl UltimateDialog {
             let ctx = ui.ctx().clone();
             self.profile.track(ui, screen.fullscreen || screen.in_game(), close);
             let step=screen.keyboard().disk_step.take();
-            let keyboard_escape = screen.take_keyboard_escape();
+            // The inline firewall form owns Esc, including in Gaming Mode.
+            let firewall_open = screen.firewall_open();
+            let escape = escape && !firewall_open;
+            let keyboard_escape = screen.take_keyboard_escape() && !firewall_open;
             let dismiss_drawer = drawer.is_some() && (escape || keyboard_escape);
             let escape = escape && drawer.is_none();
             let keyboard_escape = keyboard_escape && drawer.is_none();
@@ -81,7 +84,10 @@ impl UltimateDialog {
                     dialog_header(ui, Glyph::Game, BLUE(), "C64 Ultimate", Some(&address));
                     if let Some(status) = &self.status {
                         egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 180.0).max(80.0))
-                            .show(ui, |ui| status.information(ui, &screen.control_target.client));
+                            .show(ui, |ui| {
+                                connections::view::live_capabilities(ui,&screen.control_target,status,&mut self.live_capability);
+                                status.information(ui, &screen.control_target.client)
+                            });
                     }
                     self.command_feedback(ui);
                     buttons_row(ui, |ui| { dismiss |= ui.button(tr!("Закрыть", "Close")).clicked(); });
@@ -108,7 +114,7 @@ impl UltimateDialog {
             if (escape || keyboard_escape) && menu_open {
                 egui::Popup::close_all(&ctx);
             }
-            if drawer.is_none() && screen.in_game() && !close && !screen.frozen_game() {
+            if !firewall_open && drawer.is_none() && screen.in_game() && !close && !screen.frozen_game() {
                 let fresh_escape = escape && !ui.input(|i| i.events.iter().any(|e| matches!(e,
                     egui::Event::Key { key: Key::Escape, pressed: true, repeat: true, .. })));
                 screen.game_input(ui, !menu_open && (keyboard_escape || fresh_escape));
@@ -135,6 +141,7 @@ impl UltimateDialog {
                 Some(PaneCommand::DriveCommand(drive, control)) => request = Some(Request::DriveCommand(drive, control)),
                 Some(PaneCommand::Performance(change)) => request = Some(Request::Performance(change)),
                 Some(PaneCommand::Remount(drive, image, mode)) => request = Some(Request::Remount(drive, image, mode)),
+                Some(PaneCommand::Recent(drive, item)) => request = Some(Request::Recent(drive, item)),
                 Some(PaneCommand::Wake) => request = Some(Request::Wake),
                 Some(PaneCommand::VideoStandard(mode)) => request = Some(Request::SetVideoStandard(mode)),
                 Some(PaneCommand::Joystick(mode)) => request = Some(Request::SetJoystickMode(mode)),

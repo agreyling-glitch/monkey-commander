@@ -28,6 +28,10 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **Auto fallback** — The alternate connection route tried at login if the preferred interface fails. Live View still uses Ethernet. [03](#chapter-03)
 
+**Auto-advance** — An optional SID player timer that starts the next queued file at a known song length. [Advance at a known song length](#chapter-04).
+
+**Backup** — A dated copy of selected Ultimate files or settings on the PC. A restore can be tested in a folder first. [Back up selected folders](#chapter-04).
+
 **Badline** — A video line on which the VIC-II takes extra memory cycles. Keeping the normal timing helps programs that rely on exact screen positions. [04](#chapter-04)
 
 **Bank** — A block of memory that hardware can switch into an address range. Different cartridge banks can appear at the same address at different times. [04](#chapter-04)
@@ -140,11 +144,15 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **KiB, MiB and GiB** — Binary size units. One KiB is 1,024 bytes. One MiB is 1,024 KiB. One GiB is 1,024 MiB. [12](#chapter-12)
 
+**Koala** — A C64 multicolour picture format. The viewer can display its pixels at double width or fit them to a 4:3 screen. [View Koala pictures](#chapter-02).
+
 ## L–N
 
 **LAN** — Local area network. Keep device control and debug streams on a trusted network. [01](#chapter-01)
 
 **Latency** — The delay between an event and seeing or hearing the result. The audio buffer is only one part of it. [12](#chapter-12)
+
+**LNX, Lynx** — A Commodore archive containing files such as PRG programs and SEQ notes. Open the local archive to preview and mark entries for extraction. [Browse a Commodore Lynx archive](#chapter-02).
 
 **Load address** — Where a PRG begins loading in C64 memory. A typical BASIC V2 program starts at $0801. [14](#chapter-14)
 
@@ -168,6 +176,8 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **OneLoad64** — A collection of single-load editions. One game can have PRG, CRT and BIN versions with different launch and save options. [06](#chapter-06)
 
+**Operation queue** — The list of transfers and their results. Press **Ctrl+J** to check an individual file. [Follow the queue](#chapter-02).
+
 **P00** — A PC64 container for a PRG. The wrapper carries extra information including a Commodore filename. [04](#chapter-04)
 
 **PAL** — A video timing standard with about 50 frames per second. Some game checkpoint routines require PAL. [13](#chapter-13)
@@ -175,6 +185,8 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 **Pane** — One file list in the main window. The active pane usually supplies the files and the opposite pane supplies the destination. [02](#chapter-02)
 
 **PETSCII** — Commodore’s character encoding. The same key can produce different letters or symbols depending on the character set and modifiers. [05](#chapter-05)
+
+**Portable library** — A package for moving selected catalogue data and included files to another PC. [Take your library to another PC](#chapter-06).
 
 **Port** — A physical or logical connection. Joystick port 2 selects a controller input. TCP port 21 identifies a network service. [01](#chapter-01)
 
@@ -194,6 +206,8 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **REST API** — A set of web requests for reading and controlling a device. The version of the API differs from the firmware version. [13](#chapter-13)
 
+**Restore** — Copy selected files from a backup to a PC or Ultimate. Review the destination and any replacements first. [Restore selected files](#chapter-04).
+
 **RESTORE** — A physical C64 key. In Live View, F12 sends RESTORE when the keyboard is captured. A settings restore is a separate operation. [08](#chapter-08)
 
 **REU** — RAM Expansion Unit. It transfers blocks between expansion and C64 memory. A raw REU file contains memory bytes only. [04](#chapter-04)
@@ -204,13 +218,19 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 ## S
 
+**Safe Mode** — Rules applied by Monkey Commander to limit operations. A separate device lock can protect one Ultimate. [Safe Mode](#chapter-02).
+
 **SD card** — Removable storage in the Ultimate, normally shown as /SD. Keep a second copy of irreplaceable files. [01](#chapter-01)
 
 **SEQ** — A sequential Commodore data file. You can add suitable SEQ files to a standalone D64. [04](#chapter-04)
 
 **SFTP** — SSH File Transfer Protocol. It uses an SSH server and is distinct from FTP and FTPS. [03](#chapter-03)
 
+**SHA-256** — A checksum used to compare two sets of bytes. A match can confirm a copy but cannot establish whether the program is trustworthy. [Check a download or copy](#chapter-02).
+
 **SID** — Sound Interface Device, the C64 sound chip. A .sid file contains music data and playback information. [05](#chapter-05)
+
+**SID queue** — The ordered files and subtunes for one playback device. [Play a SID collection](#chapter-04).
 
 **Slot** — A named position for a saved game. Save history can retain older versions after you replace the current one. [10](#chapter-10)
 
@@ -244,7 +264,7 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **VIC-II** — The C64’s video chip. Its timing affects the screen and the CPU time available to programs. [12](#chapter-12)
 
-**VICE** — A Commodore emulator. A VICE-tested game has been checked in emulation. Hardware results are recorded separately. [10](#chapter-10)
+**VICE** — A Commodore emulator installed separately on the PC. Use Game Library to launch a temporary copy of a local D64 or PRG. Emulator results and hardware tests are recorded separately. [Play a local game in VICE](#chapter-06).
 
 **Volume** — A storage area such as an SD card or USB drive. In audio settings the same word means output level. [03](#chapter-03)
 

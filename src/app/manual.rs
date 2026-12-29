@@ -95,6 +95,7 @@ fn is_original_chapter(name: &str, source: &str) -> bool {
     include_str!("../../manual/0.14.0.sha256")
         .lines()
         .chain(include_str!("../../manual/0.15.0.sha256").lines())
+        .chain(include_str!("../../manual/0.16.0.sha256").lines())
         .any(|line| line == entry)
 }
 
@@ -363,6 +364,32 @@ async fn chapters(State(root): State<PathBuf>, headers: HeaderMap) -> Result<Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Share the application's renderer and embedded stock chapters with the
+    // standalone manuals. Never export a user's editable guide directory.
+    #[test]
+    #[ignore = "run by manual/export.cjs"]
+    fn export_guide_chapters() {
+        let mut chapters = STARTER
+            .iter()
+            .filter_map(|(name, bytes)| {
+                let file = name.strip_prefix("chapters/")?;
+                allowed(file, ".md").then(|| Chapter {
+                    file: file.to_owned(),
+                    html: markdown(std::str::from_utf8(bytes).unwrap()),
+                })
+            })
+            .collect::<Vec<_>>();
+        chapters.sort_by(|a, b| a.file.cmp(&b.file));
+        assert!(!chapters.is_empty());
+        fs::create_dir_all("target/guide").unwrap();
+        fs::write(
+            "target/guide/chapters.json",
+            serde_json::to_vec(&chapters).unwrap(),
+        )
+        .unwrap();
+    }
+
     #[test]
     fn guide_highlights_keep_code_literal() {
         let page = markdown("==🔴The user guide is a work in progress !!!==\n\nA ==note== and `==code==`\n\n```\n==literal==\n```");

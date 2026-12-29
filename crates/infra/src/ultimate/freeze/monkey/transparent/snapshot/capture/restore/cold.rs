@@ -37,6 +37,13 @@ impl SavedGame {
         Ok(meta)
     }
 
+    /// Only complete PRG saves that support standalone restore belong in a library archive.
+    pub fn standalone(bytes: &[u8]) -> Result<(Identity, u8)> {
+        let meta = Self::metadata(bytes)?;
+        State::decode(bytes, &meta.game, meta.slot)?.check_cold_timing()?;
+        Ok((meta.game, meta.slot))
+    }
+
     /// Validate portable snapshots before deriving any destination path.
     pub fn portable(path: &Path) -> Result<(Identity, u8, Vec<u8>)> {
         let b = Preview::read(path)?;

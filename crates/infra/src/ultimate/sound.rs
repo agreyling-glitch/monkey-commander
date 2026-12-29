@@ -3,7 +3,7 @@ use super::{UltimateClient, read_response};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Mixer,
     UltiSid,
@@ -225,6 +225,7 @@ impl UltimateClient {
     /// Explicitly saves every category, including non-audio settings.
     pub fn save_configuration_to_flash(&self) -> Result<(), String> {
         let _guard = self.lock_mount_changes()?;
+        self.check_storage(false, false)?;
         self.put_machine_or_drive_command("configs:save_to_flash", false)
             .map(|_| ())
     }

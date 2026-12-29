@@ -4,6 +4,9 @@ use super::{
 };
 use std::path::Path;
 
+mod library;
+pub use library::LibraryDiskAction;
+
 /// Device disk sets accept existing, literal paths from the Ultimate FTP pane.
 pub fn is_disk_set_image(path: &str) -> bool {
     path.strip_prefix('/').is_some_and(|rest| {
@@ -144,6 +147,7 @@ impl UltimateClient {
         expected: &DriveStatus,
     ) -> Result<(), String> {
         use std::io::Read;
+        self.check_storage(true, true)?;
         let connected =
             || crate::ftp::ultimate_client(site).is_some_and(|c| std::ptr::eq(c.as_ref(), self));
         if !connected() {
@@ -204,12 +208,12 @@ impl UltimateClient {
             if !connected() || self.disk_set_drive(expected.drive)? != *expected {
                 return Err("The connection or mounted disk changed.".into());
             }
-            self.perform_media(
+            self.perform_with_policy(
                 MediaAction::Mount {
                     drive: expected.drive,
                     mode: MountMode::ReadWrite,
                 },
-                &MediaSource::Device(destination.to_owned()),
+                &MediaSource::Device(destination.to_owned()), None, true,
             )?;
             if !self
                 .disk_set_drive(expected.drive)?
@@ -217,6 +221,7 @@ impl UltimateClient {
             {
                 return Err("The Ultimate did not confirm the requested image.".into());
             }
+            self.remember_disk(expected.drive, &MediaSource::Device(destination.to_owned()));
             Ok(())
         };
         mount().map_err(|e| format!("Copied to {destination}. Mount not confirmed: {e}"))
@@ -231,6 +236,23 @@ impl UltimateClient {
         image: &str,
     ) -> Result<(), String> {
         self.checked_mount(drive, expected, image, MountMode::ReadOnly)
+    }
+
+    /// Recent mounts never inherit writable mode. Check the current disk while
+    /// holding the same lock used by eject, disk-set swaps and FTP publication.
+    pub fn mount_recent(&self, drive: Drive, item: &crate::safety::Recent) -> Result<(), String> {
+        self.check_reconnect(false)?;
+        let _guard = self.lock_mount_changes()?;
+        if !self.recent(drive).contains(item) {
+            return Err("This recent disk is no longer listed for this drive.".into());
+        }
+        let source = item.source()?;
+        let current = self.disk_set_drive(drive)?;
+        if (!current.image_file.is_empty() || !current.image_path.is_empty())
+            && self.last_mount_mode(&current) != Some(MountMode::ReadOnly) {
+            return Err("Save any changes and eject the current disk before mounting a recent disk.".into());
+        }
+        self.perform_media(MediaAction::Mount { drive, mode: MountMode::ReadOnly }, &source)
     }
 
     pub fn remount_image(&self, drive: Drive, image: &str, mode: MountMode) -> Result<(), String> {
@@ -257,6 +279,19 @@ impl UltimateClient {
         expected: Option<&str>,
         image: &str,
     ) -> Result<String, String> {
+        self.mount_and_run_set_program(site, drive, expected, image, None)
+    }
+
+    /// A reviewed program is pinned to its directory slot and exact disk bytes.
+    /// Callers without a review retain the original first-program behavior.
+    pub fn mount_and_run_set_program(
+        &self,
+        site: &monkey_commander_domain::remote::Site,
+        drive: Drive,
+        expected: Option<&str>,
+        image: &str,
+        reviewed: Option<(usize, &[u8])>,
+    ) -> Result<String, String> {
         if !is_disk_set_image(image) {
             return Err("Choose an image on this Ultimate.".into());
         }
@@ -268,8 +303,16 @@ impl UltimateClient {
         if bytes.len() > format.max_bytes() || (size != 0 && size != bytes.len() as u64) {
             return Err("Incomplete or oversized disk image.".into());
         }
-        let (name, program) = Self::disk_start_program(&path, &bytes, None)?;
+        if reviewed.is_some_and(|(_, original)| original != bytes.as_slice()) {
+            return Err("The disk changed. Refresh and review the program again.".into());
+        }
+        let (name, program) = Self::disk_start_program(&path, &bytes, reviewed.map(|(slot, _)| slot))?;
         let _guard = self.lock_mount_changes()?;
+        if reviewed.is_some()
+            && !crate::ftp::ultimate_client(site).is_some_and(|c| std::ptr::eq(c.as_ref(), self))
+        {
+            return Err("Reconnect to the original Ultimate and review the disk again.".into());
+        }
         self.checked_mount_locked(drive, expected, image, MountMode::ReadOnly)?;
         self.run_disk_program(name, program)
     }
@@ -295,13 +338,16 @@ impl UltimateClient {
                     .into(),
             );
         }
-        self.perform_media(
-            MediaAction::Mount { drive, mode },
-            &MediaSource::Device(image.to_owned()),
-        )?;
+        self.mount_device_locked(drive, image, mode)
+    }
+
+    fn mount_device_locked(&self, drive: Drive, image: &str, mode: MountMode) -> Result<(), String> {
+        let source = MediaSource::Device(image.to_owned());
+        self.perform_with_policy(MediaAction::Mount { drive, mode }, &source, None, false)?;
         if !self.disk_set_drive(drive)?.matches_image(image) {
             return Err("The Ultimate accepted the mount but did not confirm the requested disk in the selected drive.".into());
         }
+        self.remember_disk(drive, &source);
         Ok(())
     }
 }

@@ -365,6 +365,7 @@ fn download(
     monitor: &Monitor<'_>,
     validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
+    crate::safety::check_file(path, replace).map_err(io::Error::other)?;
     safe_write::write_staged_checked(
         path,
         replace,
@@ -390,6 +391,8 @@ pub fn export(
 ) -> Result<String> {
     monitor.check()?;
     let _guard = client.lock_mount_changes()?;
+    crate::safety::check_file(path, replace)?;
+    client.check_storage(false, true)?;
     let phase = match (export_extension(expected, path)?, mode(expected)?) {
         ("georam", Mode::Disabled) => "Save shared memory (expansion disabled)",
         ("georam", _) => "Save GeoRAM",
@@ -510,6 +513,7 @@ fn export_locked(
 ) -> Capture<String> {
     export_extension(expected, path)?;
     monitor.check()?;
+    client.check_storage(false, true)?;
     monitor.stage(format!("{phase} · Checking settings…"));
     safe_write::check_target(path).map_err(|e| e.to_string())?;
     let size = capacity(expected)?;

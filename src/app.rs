@@ -33,6 +33,8 @@ mod duplicates;
 mod folder_picker;
 use folder_picker::FolderPicker;
 mod find;
+mod disk_tools;
+mod sid_player;
 mod menubar;
 mod about;
 mod manual;
@@ -40,11 +42,19 @@ mod changelog;
 mod sunset;
 mod rename;
 mod preview;
+mod media_window;
+mod lynx;
 mod checksum;
+mod transfer_dialog;
+mod name_review;
+mod transfer_queue;
+mod backup;
+mod repeat;
 mod archive_edits;
 use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat, ArchivePassword, ZipAes};
 mod columns;
 mod remote;
+mod reveal;
 mod identity;
 mod ultimate;
 #[cfg(windows)]
@@ -158,6 +168,7 @@ pub enum Action {
     AddFavorite,
     NewFile,
     CreateBlankD64,
+    CreateBlankDisk,
     CreateBlankTapecart,
     CreateWindows,
     Quit,
@@ -217,6 +228,14 @@ pub enum Action {
     ConnectSaved { index: usize, wake: bool },
     EditConnection(usize),
     UltimateLibrary(monkey_commander_domain::remote::Site),
+    StorageBackup(monkey_commander_domain::remote::Site),
+    StorageRestore(Option<monkey_commander_domain::remote::Site>),
+    RepeatCopy,
+    DiskTools,
+    UltimateConnections,
+    SidPlayer,
+    QueueSid(monkey_commander_domain::remote::Site,PathBuf),
+    CompareProfiles,
     Assembly64,
     GameLibrary,
     UpdateHvsc,
@@ -347,9 +366,12 @@ enum Modal {
     PlaceEdit(Box<PlaceEditor>),
     Columns(columns::ColumnsDialog),
     Input { kind: InputKind, title: String, label: String, text: String, first: bool, error: Option<String> },
-    Transfer { mv: bool, sources: Vec<PathBuf>, dest: String, disk_image: Option<PathBuf>, overwrite: bool, first: bool },
+    Transfer { mv: bool, sources: Vec<PathBuf>, dest: String, disk_image: Option<PathBuf>, options: transfer_dialog::Options, first: bool },
     ConfirmDelete { sources: Vec<PathBuf>, permanent: bool, archive: Option<PathBuf> },
     Preview(Box<preview::Preview>),
+    Lynx(Box<lynx::Browser>),
+    DiskTools(Box<disk_tools::Dialog>),
+    SidPlayer,
     Editor { path: PathBuf, text: String, original: String, confirm_close: bool, archived: bool },
     SavingArchiveText { job: monkey_commander_core::job::Job, path: PathBuf, text: String, original: String, close: bool },
     Message { title: String, text: String },
@@ -360,6 +382,9 @@ enum Modal {
     MultiRename(Box<rename::RenameDialog>),
     Connect(Box<remote::ConnectDialog>),
     Assembly64(Box<assembly64::Browser>),
+    Edition(Box<games::delivery::Panel>),
+    Storage(Box<backup::Dialog>),
+    Repeat(Box<repeat::Dialog>),
     Ultimate(Box<ultimate::UltimateDialog>),
     #[cfg(windows)]
     TrayDrives(tray_controls::DrivePanel),
@@ -605,6 +630,10 @@ pub struct MonkeyCommanderApp {
     queue: Queue,
     /// Expanded queue panel is shown (Ctrl+J).
     queue_open: bool,
+    repeats: repeat::History,
+    transfer_review: Option<transfer_queue::Review>,
+    editions: HashMap<u64, games::delivery::Delivery>,
+    backups: HashMap<u64, backup::Receipt>,
     /// Quit was confirmed; close as soon as the running task has stopped.
     quitting: bool,
     allow_close: bool,
@@ -620,6 +649,7 @@ pub struct MonkeyCommanderApp {
     /// queue no longer uses them (see `release_idle_sites`).
     idle_sites: Vec<monkey_commander_domain::remote::Site>,
     ultimate_sessions: Vec<remote::UltimateTarget>,
+    connection_history: Vec<ultimate::connections::LastSeen>,
     ultimate_watches: std::collections::HashMap<monkey_commander_domain::remote::Site, remote::SessionWatch>,
     nas_sessions: remote::NasSessions,
     sidebar_login: Option<remote::SidebarLogin>,
@@ -629,6 +659,7 @@ pub struct MonkeyCommanderApp {
     detached_ultimate: Vec<Box<ultimate::UltimateDialog>>,
     ultimate_menu: Option<ultimate::MenuViewer>,
     ultimate_config: Option<ultimate::Configuration>,
+    profile_comparison: Option<ultimate::configuration::ProfileComparison>,
     ultimate_lighting: Option<ultimate::lighting::Panel>,
     quick_windows: Vec<ultimate::quick::Panel>,
     ultimate_reu: Option<ultimate::Configuration>,
@@ -657,6 +688,10 @@ pub struct MonkeyCommanderApp {
     assembly_browser: Option<Box<assembly64::Browser>>,
     hvsc_update: Option<std::sync::mpsc::Receiver<Result<usize, String>>>,
     find: Option<Box<find::FindDialog>>,
+    /// Last disk search after leaving Disk tools, without retaining open image buffers.
+    disk_search: Option<Box<disk_tools::SavedSearch>>,
+    sid_player: sid_player::Player,
+    disk_draft: Option<Box<disk_tools::Editor>>,
     /// Reopen the search dialog once the dialog shown on top of it (viewer) closes.
     resume_find: bool,
     /// Files being dragged with the mouse inside the window.
@@ -819,12 +854,15 @@ fn clipboard_operation(files: crate::clipboard::Files, dest: &std::path::Path) -
 
 impl MonkeyCommanderApp {
     pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>) -> Self {
-        Self::with_settings(cc, start, Settings::load())
+        let settings=Settings::load();
+        ultimate::connections::initialize(&settings);
+        Self::with_settings(cc, start, settings)
     }
 
     fn with_settings(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, settings: Settings) -> Self {
         let home = config::home();
         theme::apply(&cc.egui_ctx, &settings.appearance);
+        hotkeys::configure_quit(&cc.egui_ctx);
         hotkeys::install(hotkeys::Keymap::with_overrides(&settings.hotkeys));
         let archive_prompts = monkey_commander_infra::archive::passwords::install(waker(&cc.egui_ctx));
         let services = monkey_commander_infra::services(waker(&cc.egui_ctx));
@@ -865,8 +903,13 @@ impl MonkeyCommanderApp {
             modal: Modal::None,
             queue: Queue::default(),
             queue_open: false,
+            repeats: Default::default(),
+            transfer_review: None,
+            editions: HashMap::new(),
+            backups: HashMap::new(),
             idle_sites: Vec::new(),
             ultimate_sessions: Vec::new(),
+            connection_history: Vec::new(),
             ultimate_watches: Default::default(),
             nas_sessions: Default::default(),
             sidebar_login: None,
@@ -875,6 +918,7 @@ impl MonkeyCommanderApp {
             detached_ultimate: Vec::new(),
             ultimate_menu: None,
             ultimate_config: None,
+            profile_comparison: None,
             ultimate_lighting: None,
             quick_windows: Vec::new(),
             ultimate_reu: None,
@@ -905,8 +949,11 @@ impl MonkeyCommanderApp {
             file_icons: crate::file_icons::FileIcons::new(&cc.egui_ctx),
             assembly_browser: None,
             hvsc_update: None,
+            sid_player: Default::default(),
             find: None,
             resume_find: false,
+            disk_search: None,
+            disk_draft: None,
             file_drag: None,
             quick_view: None,
             zones: [None, None],
@@ -1142,6 +1189,11 @@ impl MonkeyCommanderApp {
             side.cur = i;
             return;
         }
+        self.insert_folder_tab(path);
+    }
+
+    fn insert_folder_tab(&mut self, path: PathBuf) {
+        let side = &mut self.sides[self.active];
         let mut p = Panel::new(path, self.settings.show_hidden, self.services.clone());
         p.filter_regex = self.settings.regex;
         p.filter_case = self.settings.case_sensitive;
@@ -1172,6 +1224,7 @@ impl MonkeyCommanderApp {
 
     /// Tray icon, close-to-tray and folders handed over by another launch.
     fn tray_frame(&mut self, ctx: &egui::Context) {
+        self.sid_player.poll_timers(ctx, &self.ultimate_sessions, &mut self.games);
         if !self.tray_ready && self.hwnd != 0 {
             crate::tray::install(self.hwnd, ctx);
             self.tray_ready = true;
@@ -1297,8 +1350,13 @@ impl MonkeyCommanderApp {
     }
 
     fn text_focus(&self, ctx: &egui::Context) -> bool {
-        ctx.memory(|m| m.focused())
+        self.editing_transfer_names(ctx) || ctx.memory(|m| m.focused())
             .is_some_and(|f| f == path_edit_id(0) || f == path_edit_id(1))
+    }
+
+    fn editing_transfer_names(&self, ctx: &egui::Context) -> bool {
+        ctx.egui_wants_keyboard_input() && self.queue.running()
+            .is_some_and(|t| matches!(&t.state, State::Running(job) if job.name_review.is_some()))
     }
 
     fn idle(&self) -> bool {
@@ -1393,6 +1451,20 @@ impl MonkeyCommanderApp {
     // ───────────────────────────── actions ─────────────────────────────
 
     fn run(&mut self, a: Action, ctx: &egui::Context) {
+        use monkey_commander_infra::safety::{self, Mode};
+        let policy = safety::mode();
+        if policy != Mode::Normal && matches!(a, Action::WindowsMenu | Action::FolderWindowsMenu |
+            Action::WindowsMenuOf(_) | Action::CreateWindows | Action::OpenTerminal | Action::ClipboardCut) {
+            self.toast("Safe Mode · External write commands and Cut require Normal mode.", true);
+            return;
+        }
+        if policy == Mode::ReadOnly && matches!(a, Action::Edit | Action::EditBuiltin | Action::Rename |
+            Action::MultiRename | Action::Move | Action::Delete | Action::DeletePermanent | Action::NewFile |
+            Action::MkDir | Action::ClipboardPaste | Action::UndoDelete | Action::Pack(_) | Action::Unzip |
+            Action::ConvertImages) {
+            self.toast("Safe Mode · Read only. File changes are blocked.", true);
+            return;
+        }
         if self.ap_ref().lists_roots() && matches!(a, Action::Pack(_) | Action::ConvertImages) {
             self.toast(tr!("Сначала откройте папку", "Open a folder first"), true);
             return;
@@ -1493,6 +1565,14 @@ impl MonkeyCommanderApp {
                 }
             }
             Action::GameLibrary => self.games.open(),
+            Action::StorageBackup(site) => self.open_storage_backup(&site),
+            Action::StorageRestore(site) => self.open_storage_restore(site.as_ref()),
+            Action::RepeatCopy => self.open_repeat(None),
+            Action::DiskTools => self.open_disk_tools(disk_tools::Page::Search, None, None),
+            Action::SidPlayer => self.open_sid(None,None,false,sid_player::Intent::Inspect),
+            Action::UltimateConnections => self.open_connections(),
+            Action::QueueSid(site,path) => self.open_sid(Some(path),Some(site),false,sid_player::Intent::Add),
+            Action::CompareProfiles => self.compare_saved_profiles(),
             Action::UpdateHvsc => {
                 if self.hvsc_update.is_some() { return; }
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -1507,9 +1587,10 @@ impl MonkeyCommanderApp {
             Action::Ultimate(source) => self.open_ultimate(source),
             Action::RunPrg(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunPrg),
             Action::RunCart(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::RunCrt),
-            Action::PlaySid(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::PlaySid),
+            Action::PlaySid(site, path) => self.open_sid(Some(path),Some(site),false,sid_player::Intent::Play),
             Action::PlayMod(site, path) => self.run_media(ctx, &site, &path, monkey_commander_infra::ultimate::MediaAction::PlayMod),
             Action::UltimatePane(site, cmd) => self.run_ultimate_pane(ctx, &site, cmd),
+            Action::CreateBlankDisk => self.open_disk_tools(disk_tools::Page::Create, None, None),
             Action::CreateBlankD64 | Action::CreateBlankTapecart => self.open_blank_image(a == Action::CreateBlankTapecart),
             Action::UltimateDiskSet(paths) => self.open_ultimate_disk_set(paths),
             Action::DisconnectNas(site) => self.disconnect_nas(site, ctx),
@@ -1861,6 +1942,7 @@ impl MonkeyCommanderApp {
             }
             Action::Edit | Action::EditBuiltin => {
                 let Some(e) = self.ap_ref().current().cloned() else { return };
+                if let Err(error) = safety::check_file(&e.path, true) { self.toast(error, true); return; }
                 if e.is_dir || e.is_drive {
                     self.toast(tr!("Папку нельзя редактировать", "A folder cannot be edited"), true);
                 } else if a == Action::EditBuiltin {
@@ -1890,9 +1972,11 @@ impl MonkeyCommanderApp {
                     return;
                 }
                 let disk_image = (a == Action::Copy && (d64_import_target(&other, true) || monkey_commander_infra::tapecart::is_destination(&other))).then(|| other.clone());
-                if disk_image.is_none() && !(a == Action::Copy && monkey_commander_infra::archive::update_target(&other).is_some()) && monkey_commander_infra::archive::location(&other).is_some() { other.clear(); }
+                let archive = disk_image.is_none() && a == Action::Copy && monkey_commander_infra::archive::update_target(&other).is_some();
+                if disk_image.is_none() && !archive && monkey_commander_infra::archive::location(&other).is_some() { other.clear(); }
                 let dest = remote::shown(&other);
-                self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, disk_image, overwrite: false, first: true };
+                let options = transfer_dialog::Options::new(self, &sources, archive.then_some(other));
+                self.modal = Modal::Transfer { mv: a == Action::Move, sources, dest, disk_image, options, first: true };
             }
             Action::ClipboardCopy | Action::ClipboardCut => {
                 let paths = self.ap_ref().targets();
@@ -1924,7 +2008,7 @@ impl MonkeyCommanderApp {
                         });
                         if conflicts {
                             self.modal = Modal::Transfer { mv, sources: sources.clone(), disk_image: None,
-                                dest: dest.display().to_string(), overwrite: false, first: true };
+                                dest: dest.display().to_string(), options: transfer_dialog::Options::new(self, sources, None), first: true };
                         } else {
                             self.enqueue(spec);
                         }
@@ -1947,6 +2031,9 @@ impl MonkeyCommanderApp {
 
     fn open_current(&mut self) {
         let Some(e) = self.ap_ref().current().cloned() else { return };
+        if !e.is_dir && monkey_commander_infra::lynx::matches(&e.path) {
+            return self.open_lynx(e.path);
+        }
         if let Some(folder) = browsable_path(&e) {
             let r = self.ap().navigate(folder);
             self.report(r);
@@ -1961,6 +2048,9 @@ impl MonkeyCommanderApp {
     }
 
     fn view_file(&mut self, path: PathBuf) {
+        if monkey_commander_infra::lynx::matches(&path) {
+            return self.open_lynx(path);
+        }
         let name = monkey_commander_domain::remote::file_name(&path)
             .unwrap_or_else(|| path.file_name().unwrap_or_default().to_string_lossy().into_owned());
         if cfg!(windows) && matches!(FileKind::from_name(&name), FileKind::Image | FileKind::Video | FileKind::Audio) {
@@ -2039,6 +2129,7 @@ impl MonkeyCommanderApp {
                 return Ok(());
             }
             InputKind::Rename(old) => {
+                monkey_commander_infra::safety::check_file(old, true)?;
                 if name.contains(['/', '\\']) {
                     return Err(tr!("Имя не может содержать косую черту", "Name cannot contain a slash").into());
                 }
@@ -2054,6 +2145,7 @@ impl MonkeyCommanderApp {
                     return Ok(());
                 }
                 let new = old.with_file_name(name);
+                monkey_commander_infra::safety::check_file(&new, false)?;
                 let old_name = old.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if new.exists() && old_name != name.to_lowercase() {
                     return Err(trf!("«{name}» уже существует", "“{name}” already exists"));
@@ -2084,6 +2176,7 @@ impl MonkeyCommanderApp {
                 return Ok(());
             }
             InputKind::MkDir if is_remote(&dir) => {
+                monkey_commander_infra::safety::check_file(&dir, false)?;
                 let mut p = dir.clone();
                 for seg in name.split(['/', '\\']).filter(|s| !s.is_empty()) {
                     p = monkey_commander_domain::remote::join(&p, seg).unwrap_or_default();
@@ -2096,6 +2189,7 @@ impl MonkeyCommanderApp {
             }
             InputKind::MkDir => {
                 let p = dir.join(name);
+                monkey_commander_infra::safety::check_file(&p, false)?;
                 if p.exists() {
                     return Err(trf!("«{name}» уже существует", "“{name}” already exists"));
                 }
@@ -2103,6 +2197,7 @@ impl MonkeyCommanderApp {
                 select = name.split(['/', '\\']).next().unwrap_or(name).to_string();
             }
             InputKind::NewFile => {
+                monkey_commander_infra::safety::check_file(&dir.join(name), false)?;
                 if name.contains(['/', '\\']) {
                     return Err(tr!("Имя не может содержать косую черту", "Name cannot contain a slash").into());
                 }
@@ -2126,10 +2221,22 @@ impl MonkeyCommanderApp {
 
     /// Add an operation to the queue; it starts right away if nothing else is running.
     fn enqueue(&mut self, spec: OpSpec) {
+        self.enqueue_with_options(spec, true, false);
+    }
+
+    fn enqueue_transfer(&mut self, spec: OpSpec, verify: bool) {
+        self.enqueue_with_options(spec, verify, true);
+    }
+
+    fn enqueue_with_options(&mut self, spec: OpSpec, verify: bool, show_results: bool) {
         if let Err(error) = fsops::validate_operation(&spec) { self.toast(error, true); return; }
         let busy = self.queue.is_active();
         let title = spec.title();
-        self.queue.push(spec);
+        self.queue.push_transfer(spec, verify);
+        if show_results && verify {
+            self.repeats.capture(self.queue.tasks.last().unwrap(), &self.ultimate_sessions);
+        }
+        if show_results { self.queue_open = true; }
         self.ap().marked.clear();
         if busy {
             self.toast(trf!("Добавлено в очередь: {title}", "Added to queue: {title}"), false);
@@ -2142,10 +2249,32 @@ impl MonkeyCommanderApp {
         if finished.is_empty() {
             return;
         }
+        let mut repeat_warning = None;
+        for job in &finished {
+            if let Some(task) = self.queue.tasks.iter().find(|t| t.id == job.id)
+                && let Err(e) = self.repeats.finish(task)
+            {
+                repeat_warning = Some(e);
+            }
+        }
         if !self.idle_sites.is_empty() {
             self.release_idle_sites();
         }
-        let dirs: Vec<PathBuf> = finished.iter().flat_map(|f| f.spec.touched_dirs()).collect();
+        let mut dirs: Vec<PathBuf> = finished.iter().flat_map(|f| f.spec.touched_dirs()).collect();
+        // Restores can populate several nested folders, even when a later
+        // file fails. Refresh open tabs on the receiving Ultimate as well.
+        for f in &finished {
+            if (self.backups.contains_key(&f.id) || self.repeats.reviewed(f.id))
+                && let OpSpec::Copy { dest, .. } = &f.spec
+                && let Some((site, _)) = monkey_commander_domain::remote::split(dest)
+            {
+                for tab in self.sides.iter().flat_map(|side| &side.tabs) {
+                    if monkey_commander_domain::remote::split(&tab.path).is_some_and(|(s, _)| s == site) {
+                        dirs.push(tab.path.clone());
+                    }
+                }
+            }
+        }
         self.reload_dirs(&dirs);
         if let Some(preview) = &mut self.quick_view {
             for job in &finished {
@@ -2202,6 +2331,7 @@ impl MonkeyCommanderApp {
             };
             self.toast = Some(if undo { Toast { error, ..Toast::undo(text) } } else { Toast::new(text, error) });
         }
+        if let Some(e) = repeat_warning { self.toast(e, true); }
     }
 
     // ───────────────────────────── layout ─────────────────────────────
@@ -2439,7 +2569,8 @@ impl MonkeyCommanderApp {
                         }
                     }
                     if let Some(action) = remote::connection_shortcuts(
-                        ui, &self.settings.connections, &cur, labels, w,
+                        ui, identity::Directory { saved: &self.settings.connections, live: &self.ultimate_sessions },
+                        &cur, labels, w,
                         self.sidebar_login.as_ref(),
                         |profile| remote::connected_site(profile, &self.ultimate_sessions, &self.nas_sessions),
                         |ui, site| {
@@ -2483,6 +2614,9 @@ impl MonkeyCommanderApp {
                         if let Some(q) = &mut self.quick_view {
                             #[allow(deprecated)]
                             ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(pr), |ui| q.ui(ui, pr, panel, icons));
+                            if idle && let Some((path,choice))=q.full_picture.take() {
+                                self.modal=Modal::Preview(Box::new(preview::Preview::from_quick_picture(path,choice)));
+                            }
                         }
                         continue;
                     }
@@ -2512,7 +2646,7 @@ impl MonkeyCommanderApp {
                 for (i, out) in outs {
                     if let Some(sources) = out.drag_start {
                         self.active = i;
-                        let allow_shell_move = self.ctx.input(|input| crate::dnd::is_move(input.modifiers.command, input.modifiers.shift));
+                        let allow_shell_move = monkey_commander_infra::safety::mode() == monkey_commander_infra::safety::Mode::Normal && self.ctx.input(|input| crate::dnd::is_move(input.modifiers.command, input.modifiers.shift));
                         self.file_drag = Some(drag::FileDrag { sources, from: i, allow_shell_move });
                     }
                     if out.clicked || !out.actions.is_empty() {
@@ -3314,8 +3448,9 @@ impl MonkeyCommanderApp {
                     !cancel
                 }
             }
-            Modal::Transfer { mv, sources, dest, disk_image, overwrite, first } => {
+            Modal::Transfer { mv, sources, dest, disk_image, options, first } => {
                 let mut submit = false;
+                let (mut reverse, mut inspect) = (false, false);
                 let mut cancel = esc;
                 let what = if sources.len() == 1 {
                     format!("\u{201c}{}\u{201d}", sources[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
@@ -3323,7 +3458,7 @@ impl MonkeyCommanderApp {
                     items_text(sources.len() as u64)
                 };
                 let into_image = selected_disk_destination(disk_image.as_deref(), dest).is_some();
-                let extracting = !into_image && sources.iter().any(|s| monkey_commander_infra::archive::is_member(s));
+                let extracting = !into_image && options.extracting;
                 let (title, glyph, color) = if extracting { (tr!("Извлечь", "Extract"), Glyph::Unpack, BLUE()) } else if *mv { (tr!("Переместить", "Move"), Glyph::ArrowRight, GREEN) } else { (tr!("Копировать", "Copy"), Glyph::Copy, BLUE()) };
                 let into_tapecart = into_image && disk_image.as_deref().is_some_and(monkey_commander_domain::paths::is_tapecart);
                 let heading = if into_tapecart { trf!("Копировать {what} в Tapecart", "Copy {what} into Tapecart") } else if into_image { trf!("Копировать {what} в D64", "Copy {what} into D64") } else { format!("{title} {what}") };
@@ -3332,9 +3467,16 @@ impl MonkeyCommanderApp {
                 } else if into_image {
                     tr!("Образ диска для файлов PRG и SEQ", "Destination disk image for PRG and SEQ files")
                 } else { tr!("Папка назначения", "Destination folder") };
+                let target = transfer_dialog::destination(&self.ap_ref().path, dest, disk_image.as_deref());
+                let transfer = !into_image && options.remote_transfer(&target);
                 dialog(ctx, "transfer", 520.0, |ui| {
-                    dialog_header(ui, glyph, color, &heading, Some(destination_label));
-                    let r = ui.add(egui::TextEdit::singleline(dest).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)).font(regular(15.0)));
+                    if transfer {
+                        let devices = identity::Directory { saved: &self.settings.connections, live: &self.ultimate_sessions };
+                        options.header(ui, devices, sources, &target, &heading, glyph, color, *mv);
+                    } else {
+                        dialog_header(ui, glyph, color, &heading, Some(destination_label));
+                    }
+                    let r = ui.add(egui::TextEdit::singleline(dest).id_salt("transfer-destination").desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)).font(regular(15.0)));
                     if *first {
                         *first = false;
                         r.request_focus();
@@ -3344,28 +3486,49 @@ impl MonkeyCommanderApp {
                     }
                     ui.add_space(8.0);
                     let replace_label = if into_image { tr!("Заменять файлы с таким же именем в образе", "Overwrite matching files in the disk image") } else { tr!("Заменять существующие файлы", "Overwrite existing files") };
-                    ui.checkbox(overwrite, replace_label);
+                    let mut blocked = false;
+                    let mut summary = None;
+                    let target = if r.changed() { transfer_dialog::destination(&self.ap_ref().path, dest, disk_image.as_deref()) } else { target };
+                    let transfer = selected_disk_destination(disk_image.as_deref(), dest).is_none() && options.remote_transfer(&target);
+                    if transfer {
+                        (reverse, inspect) = options.connection_row(ui, self, sources, &target, *mv);
+                        let decision = options.controls(ui, sources, &target, *mv);
+                        blocked = decision.is_err();
+                        summary = decision.ok();
+                    } else {
+                        ui.checkbox(&mut options.overwrite, replace_label);
+                    }
                     ui.add_space(14.0);
+                    if transfer { ui.separator(); }
                     buttons_row(ui, |ui| {
-                        if btn(ui, title, color, Color32::WHITE).clicked() {
+                        if ui.add_enabled_ui(!blocked, |ui| btn(ui, title, color, theme::on_accent(color))).inner.clicked() {
                             submit = true;
                         }
                         if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() {
                             cancel = true;
                         }
+                        if transfer {
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                let text = summary.unwrap_or_else(|| tr!("Передача запрещена", "Transfer blocked").into());
+                                let color = if blocked { identity::ink(RED) } else { TEXT_SOFT() };
+                                ui.label(RichText::new(text).font(regular(12.)).color(color));
+                            });
+                        }
                     });
+                    submit &= !blocked;
                 });
-                if submit {
+                if inspect {
+                    false
+                } else if reverse && !cancel {
+                    // Rebuild the dialog from the opposite pane's actual selection.
+                    // Don't reuse the old destination, overwrite choice or submit event.
+                    self.run(Action::SwitchPanel, ctx);
+                    self.run(Action::Copy, ctx);
+                    false
+                } else if submit {
                     let selected = selected_disk_destination(disk_image.as_deref(), dest);
-                    let mut d = selected.map(Path::to_owned).unwrap_or_else(|| PathBuf::from(dest.trim()));
-                    if is_remote(&d) || monkey_commander_domain::remote::is_d64_view(&d) {
-                        d = monkey_commander_domain::remote::normalize(&d).unwrap_or(d);
-                    } else if selected.is_none() && !d.as_os_str().is_empty() && d.is_relative() {
-                        d = match monkey_commander_domain::remote::join(&self.ap_ref().path, &d.to_string_lossy()) {
-                            Some(r) => r,
-                            None => self.ap_ref().path.join(d),
-                        };
-                    }
+                    let d = transfer_dialog::destination(&self.ap_ref().path, dest, disk_image.as_deref());
+                    let overwrite = options.overwrite;
                     let importing_files = sources.iter().any(|source| source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("prg") || ext.eq_ignore_ascii_case("seq")));
                     let import = !*mv && (selected.is_some() || d64_import_target(&d, importing_files) || monkey_commander_infra::tapecart::is_destination(&d));
                     if d.as_os_str().is_empty() {
@@ -3375,21 +3538,22 @@ impl MonkeyCommanderApp {
                         self.toast(tr!("Откройте образ или папку D64 в другой панели и нажмите F5.", "Open the D64 image or folder in the opposite pane, then press F5."), true);
                         true
                     } else if !*mv && !import && monkey_commander_infra::archive::update_target(&d).is_some() {
-                        self.enqueue(OpSpec::UpdateArchive { sources: std::mem::take(sources), dest: d, overwrite: *overwrite });
+                        self.enqueue(OpSpec::UpdateArchive { sources: std::mem::take(sources), dest: d, overwrite });
                         false
                     } else if !import && (monkey_commander_domain::remote::is_d64_view(&d) || monkey_commander_infra::archive::location(&d).is_some()) {
                         self.toast(tr!("Выберите папку назначения вне образа диска или архива", "Choose a destination outside the disk image or archive."), true);
                         true
                     } else {
                         let sources = std::mem::take(sources);
-                        let overwrite = *overwrite;
-                        self.enqueue(if import {
+                        let remote = !import && xfer::involves_remote(&sources, Some(&d));
+                        let spec = if import {
                             OpSpec::ImportDiskImage { sources, dest: d, overwrite }
                         } else if *mv {
                             OpSpec::Move { sources, dest: d, overwrite }
                         } else {
                             OpSpec::Copy { sources, dest: d, overwrite }
-                        });
+                        };
+                        if remote { self.enqueue_transfer(spec, *mv || options.verify); } else { self.enqueue(spec); }
                         false
                     }
                 } else {
@@ -3464,6 +3628,15 @@ impl MonkeyCommanderApp {
             }
             Modal::Checksum(calculator) => calculator.show(ctx, esc),
             Modal::Preview(viewer) => self.preview_ui(ctx, viewer, esc),
+            Modal::Lynx(browser) => {
+                let keep = browser.show(ctx, esc);
+                if let Some(dest) = browser.refresh.take() {
+                    self.reload_dirs(&[dest]);
+                }
+                keep
+            }
+            Modal::DiskTools(panel) => panel.show(self, ctx, esc),
+            Modal::SidPlayer => self.sid_window(ctx,esc),
             Modal::SavingArchiveText { job, path, text, original, close } => {
                 job.poll();
                 if let Some(result) = job.finished.take() {
@@ -3533,7 +3706,11 @@ impl MonkeyCommanderApp {
                     });
                 });
                 let mut keep = true;
-                if save && *archived && text != original {
+                if save && let Err(error) = monkey_commander_infra::safety::check_file(path, true) {
+                    self.toast(error, true);
+                    discard = false;
+                    close = false;
+                } else if save && *archived && text != original {
                     let member = path.clone();
                     let before = original.clone();
                     let after = text.clone();
@@ -3652,6 +3829,9 @@ impl MonkeyCommanderApp {
             Modal::MultiRename(d) => self.multi_rename_ui(ctx, d, esc, enter),
             Modal::Connect(d) => self.connect_ui(ctx, d, esc, enter),
             Modal::Assembly64(d) => self.assembly_ui(ctx, d, esc, enter),
+            Modal::Edition(panel) => panel.show(self, ctx, esc),
+            Modal::Storage(panel) => panel.show(self, ctx, esc),
+            Modal::Repeat(panel) => panel.show(self, ctx, esc),
             Modal::Ultimate(d) => self.ultimate_ui(ctx, d, esc),
             #[cfg(windows)]
             Modal::TrayDrives(panel) => panel.show(self, ctx, esc),
@@ -3692,6 +3872,10 @@ impl MonkeyCommanderApp {
 
     /// Floating queue card above the F-key bar: compact while collapsed, full list when open.
     fn queue_ui(&mut self, ctx: &egui::Context) {
+        if !self.queue_open { self.transfer_review = None; }
+        if let Some(review) = &mut self.transfer_review {
+            review.poll(&mut self.queue);
+        }
         let active = self.queue.is_active();
         if !self.queue_open && !active {
             return;
@@ -3701,7 +3885,11 @@ impl MonkeyCommanderApp {
         }
         let mut ops = Vec::new();
         let open = self.queue_open;
-        let queue = &self.queue;
+        let library_queue = open && games::workspace::wide(ctx) && self.games.visible
+            && self.games.finder_available() && self.transfer_review.is_none() && self.has_edition();
+        let queue = &mut self.queue;
+        let devices = identity::Directory { saved: &self.settings.connections, live: &self.ultimate_sessions };
+        let review = &mut self.transfer_review;
         egui::Area::new(Id::unique("queue"))
             .order(egui::Order::Middle)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -66.0))
@@ -3713,11 +3901,43 @@ impl MonkeyCommanderApp {
                     .shadow(ctx.global_style().visuals.popup_shadow)
                     .inner_margin(Margin::same(14))
                     .show(ui, |ui| {
-                        ui.set_width(420.0);
-                        if open {
-                            queue_full(ui, queue, &mut ops);
+                        ui.set_width(if open { 438.0 } else { 420.0 });
+                        // A collapsed queue must still surface a pending review.
+                        if let Some(task) = queue.tasks.iter_mut().find(|t| matches!(&t.state, State::Running(job) if job.name_review.is_some()))
+                            && let State::Running(job) = &mut task.state
+                            && let Some(names) = job.name_review.as_mut()
+                        {
+                            ui.add(egui::Label::new(RichText::new(&task.title).strong()).truncate())
+                                .on_hover_text(&task.title);
+                            let mv = matches!(task.spec, OpSpec::Move { .. });
+                            if let Some(approve) = ui.push_id(task.id, |ui| name_review::show(ui, names, mv)).inner {
+                                let replacements = approve.then(|| std::mem::take(&mut names.replacements));
+                                job.answer_names(replacements);
+                            }
+                            return;
+                        }
+                        if library_queue {
+                            use games::workspace::{self, Nav, Page};
+                            ui.set_width((ctx.content_rect().width()-68.).min(954.));
+                            let (mut body, nav) = workspace::begin(ui, &mut self.games, devices.live, Page::Results, true);
+                            queue_full(&mut body, queue, devices, None, &self.editions, &self.backups, &self.repeats, &mut ops);
+                            workspace::finish(ui,body,&self.ultimate_sessions,Page::Results);
+                            match nav {
+                                Nav::Details => {
+                                    self.games.focus = true;
+                                    ops.push(QueueOp::Close);
+                                }
+                                Nav::Page(Page::Finder) => {
+                                    ops.push(QueueOp::Close);
+                                    self.actions.push(Action::CommandFinder);
+                                }
+                                Nav::Queue => ops.push(QueueOp::Close),
+                                _ => {}
+                            }
+                        } else if open {
+                            queue_full(ui, queue, devices, review.as_mut(), &self.editions, &self.backups, &self.repeats, &mut ops);
                         } else {
-                            queue_compact(ui, queue, &mut ops);
+                            queue_compact(ui, queue, &self.backups, &mut ops);
                         }
                     });
             });
@@ -3728,12 +3948,49 @@ impl MonkeyCommanderApp {
         for op in ops {
             match op {
                 QueueOp::Open => self.queue_open = true,
+                QueueOp::Repeat(id) => self.open_repeat(id),
                 QueueOp::Close => self.queue_open = false,
                 QueueOp::Pause => self.queue.paused = !self.queue.paused,
-                QueueOp::ClearFinished => self.queue.clear_finished(),
+                QueueOp::ClearFinished => {
+                    self.queue.clear_finished();
+                    self.editions.retain(|id, _| self.queue.tasks.iter().any(|t| t.id == *id));
+                    self.backups.retain(|id, _| self.queue.tasks.iter().any(|t| t.id == *id));
+                    self.repeats.prune(&self.queue);
+                }
+                QueueOp::ReviewLaunch(id) => self.review_edition(id),
+                QueueOp::Storage(id) => self.review_storage(id),
+                QueueOp::StorageLocation(id) => self.show_backup_location(id),
                 QueueOp::Cancel(id) => self.queue.cancel(id),
                 QueueOp::Retry(id) => self.queue.retry(id),
-                QueueOp::Remove(id) => self.queue.remove(id),
+                QueueOp::Review(id) => {
+                    if let Some(task) = self.queue.tasks.iter().find(|t| t.id == id && t.is_finished()) {
+                        self.transfer_review = Some(transfer_queue::Review::start(task, &self.ctx, self.editions.get(&id)));
+                    }
+                }
+                QueueOp::Back => self.transfer_review = None,
+                QueueOp::RetryFiles(id, selected) => {
+                    self.transfer_review = None;
+                    self.queue.retry_files(id, selected);
+                    self.ctx.request_repaint();
+                }
+                QueueOp::ShowInFolder { folder, name } => self.show_in_folder(folder, name),
+                QueueOp::Destination(path) => {
+                    self.queue_open = false;
+                    if self.settings.dual && self.sides[1-self.active].panel().path == path {
+                        self.active = 1-self.active;
+                        self.quick_view = None;
+                    } else if self.ap_ref().path != path {
+                        self.open_in_new_tab(path);
+                    }
+                }
+                QueueOp::Remove(id) => {
+                    self.queue.remove(id);
+                    if !self.queue.tasks.iter().any(|t| t.id == id) {
+                        self.editions.remove(&id);
+                        self.backups.remove(&id);
+                        self.repeats.prune(&self.queue);
+                    }
+                }
                 QueueOp::Up(id) => self.queue.shift(id, true),
                 QueueOp::Down(id) => self.queue.shift(id, false),
             }
@@ -3847,6 +4104,9 @@ impl eframe::App for MonkeyCommanderApp {
             for dialog in &mut self.detached_ultimate { dialog.release_keyboard(); }
             self.save_session();
             crate::tray::hide_window();
+        } else if close && matches!(&self.modal, Modal::Lynx(d) if d.busy()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.toast("Wait for archive verification or cancel the copy before closing.", true);
         } else if close && matches!(&self.modal, Modal::CreateBlankD64(d) if d.busy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.toast(tr!("Дождитесь завершения создания образа D64", "Wait for the D64 image to finish saving"), false);
@@ -3903,7 +4163,7 @@ impl eframe::App for MonkeyCommanderApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.idle() {
-            self.handle_keys(ctx);
+            if !self.editing_transfer_names(ctx) { self.handle_keys(ctx); }
             // Keyboard commands run before drawing, so this very frame shows the moved
             // cursor. Deferred to the end of the frame they used to show up only on the
             // next input event: egui removes a consumed key from the frame's events and
@@ -4083,7 +4343,7 @@ fn pane_ui(ui: &mut Ui, side: &mut Side, active: bool, idx: usize, col_widths: &
     toolbar(ui, panel, idx, tool_r, device.as_ref(), ultimate, sets, &mut out);
     table(ui, panel, active, idx, table_r, col_widths, layout, &mut out, file_icons, devices.live);
     out.zone.area = full;
-    footer(ui, panel, foot_r);
+    footer(ui, panel, foot_r, ultimate);
     out
 }
 
@@ -5454,7 +5714,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
     }
 }
 
-fn footer(ui: &mut Ui, panel: &Panel, rect: Rect) {
+fn footer(ui: &mut Ui, panel: &Panel, rect: Rect, ultimate: Option<&remote::UltimateTarget>) {
     let p = ui.painter().clone();
     p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, BORDER()));
     let cy = rect.center().y;
@@ -5477,7 +5737,6 @@ fn footer(ui: &mut Ui, panel: &Panel, rect: Rect) {
         p.line_segment([pos2(x + 12.0, cy - 9.0), pos2(x + 12.0, cy + 9.0)], Stroke::new(1.0, BORDER()));
         x = p.text(pos2(x + 24.0, cy), Align2::LEFT_CENTER, tr!("Загрузка…", "Loading…"), regular(14.0), MUTED()).right();
     }
-    let _ = x;
     let mut rx = rect.right() - 16.0;
     if !panel.lists_roots() {
         let r = p.text(pos2(rx, cy), Align2::RIGHT_CENTER, trf!("Всего {}", "Total {}", format_size(panel.bytes)), regular(14.0), TEXT_SOFT());
@@ -5488,6 +5747,9 @@ fn footer(ui: &mut Ui, panel: &Panel, rect: Rect) {
             let br = Rect::from_min_size(pos2(rx - 12.0 - 60.0, cy - 3.0), vec2(60.0, 6.0));
             icons::bar(&p, br, used, if used > 0.9 { RED } else { BLUE() });
             p.text(pos2(br.left() - 8.0, cy), Align2::RIGHT_CENTER, trf!("Свободно {}", "{} free", format_size(free)), regular(14.0), TEXT_SOFT());
+        } else if let Some(target) = ultimate {
+            let space = Rect::from_min_max(pos2(x + 14., rect.top()), pos2(rx, rect.bottom()));
+            menubar::protection::pane_status(&p, target, space);
         }
     }
 }
@@ -6155,12 +6417,21 @@ fn dialog_header(ui: &mut Ui, g: Glyph, color: Color32, title: &str, subtitle: O
 // ───────────────────────────── operation queue ─────────────────────────────
 
 enum QueueOp {
+    Repeat(Option<u64>),
+    StorageLocation(u64),
+    ShowInFolder { folder: PathBuf, name: Option<String> },
+    Storage(u64),
+    ReviewLaunch(u64),
     Open,
     Close,
     Pause,
     ClearFinished,
     Cancel(u64),
     Retry(u64),
+    Review(u64),
+    Back,
+    RetryFiles(u64, Vec<usize>),
+    Destination(PathBuf),
     Remove(u64),
     Up(u64),
     Down(u64),
@@ -6341,7 +6612,7 @@ fn progress_text(t: &Task) -> String {
 }
 
 /// One line of the queue: kind icon, title, status / progress and per-task buttons.
-fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, ops: &mut Vec<QueueOp>) {
+fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, receipt: Option<&backup::Receipt>, ops: &mut Vec<QueueOp>) {
     let (g, color) = kind_look(t.spec.kind());
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
@@ -6351,10 +6622,15 @@ fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, ops
         ui.vertical(|ui| {
             ui.set_width(ui.available_width() - buttons_w);
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add(egui::Label::new(RichText::new(t.title.as_str()).color(TEXT()).size(13.5)).truncate());
+            ui.add(egui::Label::new(RichText::new(t.title.as_str()).color(TEXT()).size(13.5)).truncate()).on_hover_text(&t.title);
+            // Results and backup receipts already show the full error, even
+            // when a backup stopped during its scan before planning file rows.
+            if (!t.results().is_empty() && matches!(t.state, State::Done(_) | State::Failed(_)))
+                || (t.review_required && matches!(t.state, State::Failed(_))) { return; }
             let (status, col) = match &t.state {
                 State::Pending => (tr!("Ожидает", "Pending").to_string(), MUTED()),
                 State::Running(job) => {
+                    if receipt.is_some_and(|r| r.progress(ui)) { return; }
                     let (br, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
                     icons::bar(ui.painter(), br, job.fraction(), color);
                     let cur = if job.current.is_empty() { String::new() } else { format!(" · {}", job.current) };
@@ -6364,13 +6640,13 @@ fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, ops
                 State::Failed(e) => (e.clone(), RED),
                 State::Cancelled => (tr!("Отменено", "Cancelled").to_string(), MUTED()),
             };
-            ui.add(egui::Label::new(RichText::new(status).color(col).size(12.0)).truncate());
+            ui.add(egui::Label::new(RichText::new(&status).color(col).size(12.0)).truncate()).on_hover_text(status);
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             match &t.state {
                 State::Running(_) => {
-                    if icon_btn(ui, Glyph::Close, RED, tr!("Отменить", "Undo")).clicked() {
+                    if icon_btn(ui, Glyph::Close, RED, tr!("Отменить", "Cancel transfer")).clicked() {
                         ops.push(QueueOp::Cancel(t.id));
                     }
                 }
@@ -6394,7 +6670,7 @@ fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, ops
                     if icon_btn(ui, Glyph::Close, MUTED(), tr!("Убрать из списка", "Remove from list")).clicked() {
                         ops.push(QueueOp::Remove(t.id));
                     }
-                    if icon_btn(ui, Glyph::Refresh, BLUE(), tr!("Повторить", "Retry")).clicked() {
+                    if !t.review_required && t.results().is_empty() && icon_btn(ui, Glyph::Refresh, BLUE(), tr!("Повторить", "Retry")).clicked() {
                         ops.push(QueueOp::Retry(t.id));
                     }
                 }
@@ -6403,13 +6679,15 @@ fn queue_row(ui: &mut Ui, t: &Task, first_pending: bool, last_pending: bool, ops
     });
 }
 
-fn queue_full(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
+fn queue_full(ui: &mut Ui, q: &Queue, devices: identity::Directory<'_>, review: Option<&mut transfer_queue::Review>, editions: &HashMap<u64, games::delivery::Delivery>, backups: &HashMap<u64, backup::Receipt>, repeats: &repeat::History, ops: &mut Vec<QueueOp>) {
     let pending = q.pending_count();
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(tr!("Очередь операций", "Operation queue")).font(semibold(16.0)).color(TEXT()));
+            ui.label(RichText::new(tr!("Очередь операций", "Operations Queue")).font(semibold(16.0)).color(TEXT()));
             let sub = match (q.running().is_some(), pending, q.paused) {
+                (false, 0, _) if q.tasks.iter().any(|t| matches!(t.state, State::Failed(_))) =>
+                    tr!("Есть ошибки", "Operations need attention").into(),
                 (false, 0, _) => tr!("Нет активных операций", "No active operations").to_string(),
                 (_, n, true) => trf!("Пауза · ожидает: {n}", "Paused · pending: {n}"),
                 (true, 0, _) => tr!("Выполняется 1 операция", "1 operation running").to_string(),
@@ -6421,7 +6699,7 @@ fn queue_full(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
             if icon_btn(ui, Glyph::ChevronDown, TEXT_SOFT(), tr!("Свернуть (Ctrl+J)", "Collapse (Ctrl+J)")).clicked() {
                 ops.push(QueueOp::Close);
             }
-            if q.paused || pending > 0 {
+            if q.paused || pending > 0 || q.running().is_some() {
                 let (label, fg) = if q.paused { (tr!("Продолжить", "Resume"), BLUE()) } else { (tr!("Пауза", "Pause"), TEXT_SOFT()) };
                 if small_btn(ui, label, fg).on_hover_text(tr!("Текущая операция доработает, следующие не начнутся", "The current operation will finish, the next ones won’t start")).clicked() {
                     ops.push(QueueOp::Pause);
@@ -6430,19 +6708,38 @@ fn queue_full(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
         });
     });
     ui.add_space(8.0);
+    if let Some(review) = review {
+        review.show(ui, q, devices, ops);
+        return;
+    }
+    if small_btn(ui, "Repeat copy…", BLUE()).clicked() {
+        ops.push(QueueOp::Repeat(None));
+    }
     if q.tasks.is_empty() {
         ui.add_space(6.0);
         ui.label(RichText::new(tr!("Копирование, перемещение, удаление и архивы попадают сюда и выполняются по очереди.", "Copying, moving, deleting and archives go here and run one after another.")).size(12.5).color(MUTED()));
         return;
     }
     let pend_ids: Vec<u64> = q.tasks.iter().filter(|t| matches!(t.state, State::Pending)).map(|t| t.id).collect();
-    egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+    let reserve = if ui.available_width() > 460. { 340. } else { 225. };
+    let height = (ui.ctx().content_rect().height() - reserve).clamp(145., 520.);
+    egui::ScrollArea::vertical().max_height(height).auto_shrink([false, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
         // running and waiting first, then the history (newest on top)
         let live = q.tasks.iter().filter(|t| !t.is_finished());
         let done = q.tasks.iter().rev().filter(|t| t.is_finished());
         for t in live.chain(done) {
-            queue_row(ui, t, pend_ids.first() == Some(&t.id), pend_ids.last() == Some(&t.id), ops);
+            ui.push_id(t.id, |ui| {
+                queue_row(ui, t, pend_ids.first() == Some(&t.id), pend_ids.last() == Some(&t.id), backups.get(&t.id), ops);
+                transfer_queue::results(ui, t, backups.contains_key(&t.id), devices, ops);
+                repeats.row(ui, t, ops);
+                if let Some(receipt) = backups.get(&t.id) {
+                    receipt.row(ui, t, ops);
+                }
+                if let Some(delivery) = editions.get(&t.id) {
+                    delivery.row(ui, t, devices.live, ops);
+                }
+            });
         }
     });
     if q.has_finished() {
@@ -6455,9 +6752,9 @@ fn queue_full(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
     }
 }
 
-fn queue_compact(ui: &mut Ui, q: &Queue, ops: &mut Vec<QueueOp>) {
+fn queue_compact(ui: &mut Ui, q: &Queue, backups: &HashMap<u64, backup::Receipt>, ops: &mut Vec<QueueOp>) {
     let Some(t) = q.running().or_else(|| q.tasks.iter().find(|t| matches!(t.state, State::Pending))) else { return };
-    queue_row(ui, t, true, true, ops);
+    queue_row(ui, t, true, true, backups.get(&t.id), ops);
     let more = q.pending_count() - usize::from(matches!(t.state, State::Pending));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -6797,6 +7094,36 @@ mod clipboard_tests {
 mod appearance_tests {
     use super::*;
     use theme::{ColorPreset, ThemeMode};
+
+    // Exercise the painted labels, including badges that are absent from the accessibility tree.
+    pub(super) fn assert_task_labels(expected: &[&str], mut draw: impl FnMut(&egui::Context)) {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx, &Default::default());
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(1402., 892.))),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |_| draw(&ctx));
+            out.textures_delta.clear();
+            labels.clear();
+            for shape in out.shapes {
+                if let egui::Shape::Text(text) = shape.shape {
+                    labels.push(text.galley.job.text.clone());
+                }
+            }
+        }
+        for &label in expected {
+            assert!(labels.iter().any(|s| s == label), "Missing {label} in {labels:?}");
+        }
+        for text in labels {
+            if let Some((letter, digits)) = text.as_bytes().split_last() {
+                let badge = letter.is_ascii_uppercase() && !digits.is_empty() && digits.iter().all(u8::is_ascii_digit);
+                assert!(!badge, "Unexpected roadmap badge {text} in {expected:?}");
+            }
+        }
+    }
 
     #[test]
     fn pane_divider_drags_clamps_and_resets() {

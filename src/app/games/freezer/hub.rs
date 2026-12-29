@@ -229,6 +229,7 @@ pub(super) enum Intent {
 }
 impl Browser {
     fn roots(&self) -> Vec<PathBuf> {
+        if self.isolated { return vec![self.root.clone()]; }
         let mut roots = vec![
             self.root.clone(),
             config::home().join("Monkey Freeze").join("Games"),

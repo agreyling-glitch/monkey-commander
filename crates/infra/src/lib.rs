@@ -14,6 +14,7 @@ pub mod drives;
 pub mod duplicates;
 pub mod creds;
 pub mod fsops;
+pub mod safety;
 pub mod ftp;
 pub mod heif;
 pub mod hvsc;
@@ -21,6 +22,7 @@ pub mod iconsrc;
 pub mod net;
 pub mod pick;
 pub mod imgconv;
+pub mod lynx;
 pub mod mtp;
 pub mod rename;
 mod safe_write;
@@ -58,6 +60,7 @@ pub fn write_settings_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Res
 
 /// Publish a new file only after its contents are complete.
 pub fn write_new_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    safety::check_file(path, false).map_err(std::io::Error::other)?;
     use std::io::Write;
     safe_write::create_staged(path, |file, _| file.write_all(bytes))
 }

@@ -14,7 +14,17 @@ Use **Live View reference** for exact settings, performance readings and recordi
 
 ![Pixel sunset over a mountain lake](../images/sunset.png)
 
-The sunset appears before the first frame, after the stream stops or after four seconds without a new frame. Read the status bar. Check the Ultimate’s wired address and **Stream → Configure firewall…** on Windows. See **Getting started** for the connection checks.
+The sunset appears before the first frame, after the stream stops or after four seconds without a new frame. Read the status bar for the stream’s current state.
+
+On Windows, if the Ultimate accepts the stream request but no video packets arrive within four seconds, Live View checks for a matching firewall rule. If one already exists, check Ethernet and click **Restart stream**. If you see **Configure firewall…**, review the C64’s wired address and the rules in the viewer.
+
+**Dismiss** hides the connection help for this stream. Use **Show help** in the status bar to bring it back. See [Allow Live View through Windows Firewall](#chapter-01) for the full walkthrough.
+
+After Windows saves the rules for this C64, Live View restarts the active stream automatically. The confirmation disappears when the first complete frame arrives. If no video packets arrive, connection help takes its place.
+
+![Live View confirming firewall setup while the stream restarts](../images/live-firewall-restart.png)
+
+Native SID resumes if it was running. Live View skips the restart during recording, replay buffering or game tracking. A stopped stream stays stopped until you click **Start stream**.
 
 ## Watch two C64s at once
 
@@ -179,18 +189,55 @@ Under **Media → Audio**, adjust the PC volume or balance, mute playback, swap 
 
 ### Change the Ultimate mix
 
-**Audio mixer…** shows incoming levels before PC controls. Set volume, pan and mute per source. **Stereo SID** separates the two chips and **Mono SID** centres them. **Music only** mutes drive and tape sounds. **Real SID only** needs a working physical chip. **UltiSID only** selects emulation. **Default** restores mixer defaults.
-
-**UltiSID settings…** adjusts each emulated chip’s filter, resonance, combined waveforms and digital sample level. Use **SID addressing…** for routing. **Automatic SID configuration…** lets the player override manual choices for a tune. **SID socket information…** is read-only.
+Open **Media → Audio → Audio & SID settings…**. The left and right meters on all three tabs show the incoming mix before PC playback controls. **Refresh** reads the current settings from the C64. Click any screenshot below to enlarge it.
 
 > [!WARNING]
-> Hardware edits apply immediately and affect incoming audio, including recordings. **Refresh** reads current settings. **Save configuration to flash…** saves all current Ultimate settings after confirmation, including unrelated changes.
+> Changes apply immediately on the C64 and affect recordings. To keep them after a restart, choose **Save all settings to flash…**. Confirm only if you want to save the **entire Ultimate configuration**, including changes outside Audio.
+
+### Mixer
+
+![Mixer tab with six presets, a master volume slider and separate volume, pan and mute controls for the two UltiSIDs and both sockets](../images/live-sid-mixer.png)
+
+Use **Master** for overall volume. Adjust each source with its sliders and click the speaker to mute or unmute it. Choose **Sampler, drives & tape** to see the other channels.
+
+### Mixer presets
+
+| Preset | What it changes |
+| --- | --- |
+| **Stereo SID** | Pans the two SIDs left and right. |
+| **Mono SID** | Centres both SIDs. |
+| **Music only** | Mutes the drives and tape. |
+| **Real SID only** | Uses the sockets. Requires a working physical SID. |
+| **UltiSID only** | Uses the emulated chips. |
+| **Default** | Restores the mixer defaults. |
+
+### UltiSID
+
+![UltiSID tab comparing the filter curve, resonance, combined waveforms and digital sample level for both emulated chips](../images/live-sid-ultisid.png)
+
+Each column controls one emulated chip. Choose a value in that chip’s column to change its sound. Click a **SID address** such as **$D400** to open **Routing & sockets**.
+
+### Routing & sockets
+
+![Routing and sockets tab with automatic SID configuration enabled, four base addresses and read-only chip detection](../images/live-sid-routing.png)
+
+Choose a **Base address** for each source. The **Chip** column shows which chips the C64 detects. Open **Split & mirror settings** for address ranges or **Socket details** for read-only information.
+
+With **Automatic SID configuration** enabled, the player can override chip selection, addresses and pan for each tune. Click **Auto SID on** in Mixer or UltiSID to jump to this setting.
 
 ## Watch the music
 
 Play a SID file on the Ultimate, then open **Media → Audio → SID visualiser**. Drag the top edge to resize the panel. **Spectrum** shows 64 bands per channel. **Scope** graphs the actual stereo signal. **Waterfall** traces frequency over time, newest at the top. The meters show average power and peak markers.
 
 These readings follow the live mix before PC volume, mute and hum, even during replay. **Lights** makes the screen surround respond to the music. **Audio-reactive lighting** works with the panel hidden. For physical LEDs use **Machine → C64 → Lighting…**.
+
+### Now playing
+
+Click **Now playing** on the Live View status bar to show the current SID, estimated time and next file for this machine. Click it again to hide the drawer. **Open SID queue** brings the player forward. File and subtune changes open a playback review there.
+
+In **Tools → SID player → Live View**, choose **SID Studio** to open the register display or **Hardware mixer** to inspect the device mix. The player shares the open Live View stream. Closing the drawer leaves the stream and playback running.
+
+If the next tune starts while the drawer is closed, check [Advance at a known song length](#chapter-04). Switch off **Auto-advance** before starting a game on that C64.
 
 ### Native SID music
 

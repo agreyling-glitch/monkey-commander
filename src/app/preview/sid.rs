@@ -45,7 +45,25 @@ pub(in crate::app) fn describe(data: &[u8]) -> io::Result<(String, String)> {
     describe_sid(data, true)
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::app) struct Metadata {
+    pub title: String,
+    pub author: String,
+    pub release: String,
+    pub format: String,
+    pub model: String,
+    pub clock: String,
+    pub songs: u16,
+    pub start: u16,
+    pub times: Option<monkey_commander_infra::hvsc::Lengths>,
+}
+
 fn describe_sid(data: &[u8], complete: bool) -> io::Result<(String, String)> {
+    let (description, meta) = inspect(data, complete)?;
+    Ok((description, meta.format))
+}
+
+pub(in crate::app) fn inspect(data: &[u8], complete: bool) -> io::Result<(String, Metadata)> {
     let invalid = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -152,13 +170,14 @@ fn describe_sid(data: &[u8], complete: bool) -> io::Result<(String, String)> {
         tr!("Адрес загрузки", "Load address"),
         addr(load)
     );
-    if complete && let Some(times) = monkey_commander_infra::hvsc::lookup(data) {
+    let times = complete.then(|| monkey_commander_infra::hvsc::lookup(data)).flatten();
+    if let Some(times) = &times {
         text.push_str(tr!("\n\nДлительность подмелодий (HVSC)\n", "\n\nSubtune lengths (HVSC)\n"));
         text.push_str(&times.display());
     } else {
         text.push_str(tr!("\n\nДлительности HVSC недоступны", "\n\nHVSC timings unavailable"));
     }
-    Ok((text, info))
+    Ok((text, Metadata {title, author, release, format: info, model: models[model].into(), clock: clock.into(), songs, start, times}))
 }
 
 #[cfg(test)]

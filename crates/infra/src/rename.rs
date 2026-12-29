@@ -26,6 +26,10 @@ fn roll_back(done: &[(PathBuf, PathBuf)]) {
 /// Rename every `(from, to)`. Returns the pairs that were applied (all of them), or
 /// an error after restoring the original names.
 pub fn rename_batch(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+    for (from, to) in pairs {
+        crate::safety::check_file(from, true)?;
+        crate::safety::check_file(to, false)?;
+    }
     let pairs: Vec<(PathBuf, PathBuf)> = pairs.iter().filter(|(a, b)| a != b).cloned().collect();
     #[cfg(windows)]
     for (from, to) in &pairs {

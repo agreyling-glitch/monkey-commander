@@ -222,6 +222,7 @@ enum Outcome {
 /// and renamed at the end, so a failure never leaves a half-written file and the
 /// source can be its own target (re-compressing JPEGs in place).
 fn convert_one(item: &Item, o: &ConvertOptions) -> Result<Outcome, String> {
+    crate::safety::check_file(&item.dst, o.overwrite)?;
     if item.dst.exists() && !o.overwrite {
         return Ok(Outcome::Skipped);
     }

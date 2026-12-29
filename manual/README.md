@@ -10,7 +10,7 @@ Use **A−** and **A+** in the toolbar to adjust chapter text from 14 to 24 px. 
 2. Save the file as UTF-8. The visible guide checks for changes every two seconds and keeps your place in the chapter.
 3. Use **Ctrl+F** to search, the arrow keys to turn pages, and Print to produce a paper copy or PDF.
 
-A debug build in this checkout reads [chapters](chapters/) directly. Installed and portable builds seed `%APPDATA%\Monkey Commander\manual\` with the bundled chapters and images on first use. The reader checks the filename and original SHA-256 digest for [0.14.0 drafts](0.14.0.sha256) and the [0.15.0 chapters](0.15.0.sha256) on getting started, file management, connections, the Game Library, Assembly64 and keyboard shortcuts after normalizing Windows line endings. The list includes the Library Sources and missing file previews. Only unchanged copies update automatically. Personal edits and additional chapters stay in place. Back up that directory before changing machines. To get a new bundled copy of a chapter you edited, move the edited file outside the chapters directory and reopen the guide after restarting the app.
+A debug build in this checkout reads [chapters](chapters/) directly. Installed and portable builds seed `%APPDATA%\Monkey Commander\manual\` with the bundled chapters and images on first use. After normalizing Windows line endings, the reader checks the filename and original SHA-256 digest against the lists for [0.14.0](0.14.0.sha256), [0.15.0](0.15.0.sha256) and [0.16.0](0.16.0.sha256). Only unchanged copies update automatically. Personal edits and additional chapters stay in place. Back up that directory before changing machines. To get a new bundled copy of a chapter you edited, move the edited file outside the chapters directory and reopen the guide after restarting the app.
 
 ## Writing pages
 
@@ -41,6 +41,16 @@ A debug build in this checkout reads [chapters](chapters/) directly. Installed a
 > [!TIP]
 > Press F11 for full screen.
 ```
+
+## Build the standalone HTML and PDF
+
+From the repository root on Windows, run `node manual/export.cjs` with the project’s Rust dependencies cached, Playwright available to Node and Microsoft Edge installed. The exporter runs an explicit Cargo test to render the embedded stock chapters with the application’s Markdown rules. It never reads the editable user profile.
+
+The exporter embeds the reader, its licence and the referenced pictures in one HTML file. It opens that file in headless Edge offline, checks the illustrations and internal links, and prints the default 17 px layout. It writes both editions to `output/pdf`, `release` and `website/downloads`. Review the PDFs and test Contents and Search in the HTML file before distribution.
+
+Use `data-section` with the exact section heading before the PDF `href` on the homepage. Export updates the page count and these links from `target/guide/pages.json`. PDF viewers count the cover as page 1. The printed page number starts with the contents.
+
+Before changing a bundled chapter, record the SHA-256 of the previous stock UTF-8 source with LF line endings in the version’s chapter hash list. This lets the app update known originals while preserving edited chapters. Give replacement pictures new filenames so existing reader folders receive them.
 
 ## Reader files
 

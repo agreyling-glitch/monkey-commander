@@ -3,6 +3,8 @@ use super::*;
 mod firmware;
 mod profiles;
 mod reu;
+mod saved_comparison;
+pub(in crate::app) use saved_comparison::ProfileComparison;
 use monkey_commander_infra::pick::ultimate_json;
 use monkey_commander_infra::ultimate::configuration::{
     Action as Op, Current, Local, Snapshot, Values,
@@ -53,15 +55,24 @@ pub(in crate::app) struct Configuration {
 }
 
 // Older profile files carry no separate recovery flag.
-fn is_recovery(s: &Snapshot) -> bool {
+pub(in crate::app) fn is_recovery(s: &Snapshot) -> bool {
     s.name.strip_prefix("Recovery · ") == Some(s.created.as_str())
         && s.description.starts_with("Automatic backup before ")
 }
 
 pub(in crate::app) fn library(dir: &Path) -> Result<Library, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    read_library(dir)
+}
+
+pub(in crate::app) fn read_library(dir: &Path) -> Result<Library, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
     let mut profiles = vec![];
-    for item in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+    for item in entries {
         let item = item.map_err(|e| e.to_string())?;
         let path = item.path();
         if item.file_type().is_ok_and(|t| t.is_file())
@@ -132,6 +143,12 @@ impl MonkeyCommanderApp {
         }
         self.settings_window(ctx, false);
         self.settings_window(ctx, true);
+        if self.ultimate_config.as_mut().is_some_and(|panel| {
+            std::mem::take(&mut panel.profiles.compare_saved)
+        }) {
+            self.compare_saved_profiles();
+        }
+        self.saved_comparison_ui(ctx);
     }
 
     fn settings_window(&mut self, ctx: &egui::Context, reu: bool) {
@@ -1095,7 +1112,7 @@ fn tool(ui: &mut Ui, g: Glyph, title: &str, enabled: bool, active: bool) -> Resp
     );
     response
 }
-fn nav(ui: &mut Ui, g: Glyph, title: &str, badge: &str, active: bool) -> Response {
+pub(in crate::app) fn nav(ui: &mut Ui, g: Glyph, title: &str, badge: &str, active: bool) -> Response {
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, title));
     let p = ui.painter();
@@ -1127,6 +1144,24 @@ fn nav(ui: &mut Ui, g: Glyph, title: &str, badge: &str, active: bool) -> Respons
     response
 }
 
+fn cell(ui: &mut Ui, r: Rect, x: f32, end: f32, text: &str, color: Color32, bold: bool) {
+    let rect = Rect::from_min_max(
+        pos2(r.left() + x, r.top()),
+        pos2(r.left() + end - 5., r.bottom()),
+    );
+    place(
+        ui,
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| {
+            let font = if bold { semibold(12.) } else { regular(13.) };
+            ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).truncate())
+                .on_hover_text(text);
+        },
+    );
+}
+
 fn comparison(
     ui: &mut Ui,
     mut rows: Vec<Row>,
@@ -1152,23 +1187,6 @@ fn comparison(
         return;
     }
     let width = (ui.available_width() - 21.).max(180.);
-    let cell = |ui: &mut Ui, r: Rect, x: f32, end: f32, text: &str, color: Color32, bold: bool| {
-        let rect = Rect::from_min_max(
-            pos2(r.left() + x, r.top()),
-            pos2(r.left() + end - 5., r.bottom()),
-        );
-        place(
-            ui,
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                let font = if bold { semibold(12.) } else { regular(13.) };
-                ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).truncate())
-                    .on_hover_text(text);
-            },
-        );
-    };
     let left = if compare { 34. } else { 10. };
     let now = if compare {
         left + (width - left) * 0.42

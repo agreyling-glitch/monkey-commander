@@ -6,6 +6,107 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-28
+
+### Added
+
+- Browse local Commodore Lynx (.lnx) archives read-only, mark PRG and SEQ entries, and preview PETSCII text, hex bytes and program load addresses with F3.
+- Extract marked entries or the current file to a local PC folder with F5. Review PC filenames, keep both or skip conflicts, follow progress, cancel and see per-file results. Source rechecks, mandatory SHA-256 readback and Safe Mode protect the transfer. Existing files and the source archive stay unchanged.
+
+- **Game Library → Play on…** can start a local D64 or PRG in a trusted VICE installation. Review the application and file for each launch, attach a disk with or without autostart and use a disposable copy. The default Ultimate stays unchanged.
+- **Koala picture preview** in F3 and Quick View displays C64 multicolour pictures with a palette, aspect options and hex fallback. A possible picture stored as a PRG requires manual selection. Preview never executes the file.
+
+- **C64 → Information → Capabilities** shows which features have been observed on the selected Ultimate and network route. Expand a row for the evidence or reason. Read-only refresh leaves programs, input, memory and streams alone.
+- **Tools → Ultimate connections** reviews active work before going offline across all Ultimates. Check a queued operation and return to the review without interrupting it. Transfers and verification must finish first. Confirmation stops Live View and disarms SID timers. Device access remains paused across restarts until you resume and reconnect. Local files, NAS connections and protection preferences stay available.
+- **Now playing in Live View** shares the selected Ultimate’s SID queue, current subtune, estimated progress and next file. Open the queue, SID Studio or hardware mixer from the player. **SID controls** in the Windows tray opens a compact device selector with playback reviews.
+- **Auto-advance** is optional for each playback session. A known HVSC subtune length can start the next verified file while Monkey Commander is in the tray. Queue edits, interrupted playback, connection or protection changes and failed checks stop timing. There is no automatic retry, reset or loop.
+
+- **Tools → SID player** reads PSID and RSID details, default subtunes and HVSC lengths from file panes, This PC and Game Library. Choose **Add to SID queue** to prepare music without interrupting the Ultimate.
+- **Separate SID queues and saved playlists** support file changes, reordering and individual subtunes per verified Ultimate. Review the target before playback. Monkey Commander checks the identity, protection settings and file contents again and advances only on an acknowledged manual launch. Saved lists keep references on the PC.
+
+- **Recover files** scans scratched slots on local 35-track D64s. Inspect the sector chain and see why a candidate is blocked. Export only intact, unambiguous chains as SHA-256-verified raw `.bin` files in new PC folders. Recovery leaves the original directory untouched and never runs the result.
+
+- **File → Create blank disk** creates new local D64, D71 and D81 images. It checks the empty directory, header, allocation map, free space and SHA-256 readback before saving. Safe Mode and no-overwrite checks apply. Existing D71 and D81 images stay read-only, and direct Ultimate D64 creation remains available.
+
+- **Edit a copy** stages changes to a checked 35-track D64 on the PC. Move files, rename entries, edit the label and ID, or scratch a file with confirmation. Compare with the original, undo or redo changes and resume one draft from Disk tools during the session.
+
+- **Review & save** shows the resulting order, first entry, names, header and free blocks. **Save as & verify** requires a new local filename. It rechecks the source, destination and Safe Mode, verifies the directory, allocation, retained file contents and SHA-256 readback, and never overwrites a file. Ultimate and archive sources stay read-only.
+
+- **Disk tools** now resizes as a whole. In disk search results and the disk directory, use **Show in folder**, **Open in new tab** or **Copy path** for the selected image. After navigating to the pane, **Alt+F7 → Back to disk search** restores the selected match without rescanning. For images inside a ZIP, navigation selects the archive and the copied path includes the member.
+
+- Drag anywhere on the dotted corner grip to resize embedded windows. **Find files** explains why **Files to pane** is disabled when there are no results.
+
+- **Search inside disks** now reads D64, D71 and D81 directories on a connected Ultimate or across all connected Ultimates. Results show device names and storage paths. A progress bar tracks discovery and image reads. Cancel keeps completed matches marked as partial. Disk tools explain disabled actions on hover.
+
+- Disk tools now share a read-only workspace for highlighted directory searches, disk checks, side-by-side byte comparisons, BASIC and hex previews, and listing exports. The collapsible track map shows both ends of a file loop. Changed files show the first differing byte and its location on each disk.
+
+- Back up to PC, Restore from PC, saved profiles, Portable library and Repeat copy now keep the source and review details together. Backup previews show partial folder selections and per-folder totals. Restore confirmation keeps the date, destination and selected files visible. Repeat copy groups the comparison and review controls together.
+- Portable library measures the selected catalogue, converted covers, named profiles and supported saves in the background and shows their uncompressed sizes before export and after verification.
+
+- **Game Library → + → Scan USB folder…** browses the selected Ultimate’s USB drives and scans one drive or folder with its subfolders. The library remembers the source and keeps existing favourites, profiles and play history.
+- **Create disk set…**, **C64 → Disk sets…** and the Game Library share the disk order, starting side, drive, missing disk and program reviews. Select a side by its filename or folder. Blank program names show **(unnamed)** beside the PRG number. The file pane retains named sets, first-disk mounting, joining and live swaps. **Start set** mounts read-only. Running a selected program requires **Reset & run** and a fresh check of the reviewed image.
+- **Game Library** keeps the cover, version picker, connected Ultimates, **Commands** and **Queue** alongside disk and copy reviews on larger windows. The command finder and the selected version’s queue show the same context. Compact windows retain the existing controls.
+- **Use as disk set** highlights the starting side and keeps the order and drive when you switch to **Play on** and back. Separate **Mount only** and **Mount & run** choices explain the reset, and the program list highlights the selected directory entry. Live View shows the current disk filename.
+- **Copy to and play** shows a verification bar and a separate launch review in the Operations Queue. The original stays selected. Completing the copy never runs or mounts anything.
+
+- **Disk search** in Find files and Tools searches D64, D71 and D81 entries, labels and IDs, including optional ZIP members on this PC. Open the matching directory slot or preview the entry without launching it.
+- **Read-only disk checks and comparison** in F3 inspect standard 35-track D64 chains, allocation and sector errors, with a collapsible track map and file-by-file differences across panes. GEOS and other special entries are identified separately from structural warnings. Other supported layouts show directory-only results.
+- **BASIC V2 preview and disk listings** add line-to-hex navigation, PETSCII viewing and new-file-only CSV or text export for matches and selected disks.
+
+- **Repeat copy…** in Tools and the Operations Queue saves one-way folder comparisons for a PC and an Ultimate or two verified Ultimates. Save a completed verified folder copy or start from two panes. Review exclusions, compatible destination names and optional hash comparisons. Only new files start selected. Replacements require fresh confirmation, copied files require SHA-256 verification and destination-only files are kept.
+- **Compare saved profiles…** compares two local Ultimate configurations offline with an optional baseline, a differences filter and explicit unknown values. Viewing a profile never applies it to a device.
+- **Portable library…** creates and verifies a catalogue ZIP with optional artwork, named profiles and selected standalone Monkey Freeze saves. Preview and relink media before importing into a separate library folder. Switch between the imported copy and the main library without replacing either.
+- **Review Ultimate names** checks file and folder names before an Ultimate copy or move writes anything. The Operations Queue offers editable ASCII replacements, checks for conflicting names and keeps the approved destinations for retries. **Copy to and play…** offers compatible folder and file names in the Game Library review.
+- **Backup progress** shows a moving bar during folder discovery and a file count and percentage for each measured stage in **Check files** and the Operations Queue. **Show in folder** opens the problem location and selects a known filename. Transfer errors also offer **Show destination** when available.
+- **Back up to PC…** detects an unavailable SD slot, explains FTP 451 and lets you refresh after inserting a card. Unavailable SD storage stays out of new selections. A previously selected folder must be reconnected or explicitly removed.
+- **Back up to PC…** creates dated backups of selected Ultimate folders and an optional configuration profile. **Back up & verify** scans automatically in the Operations Queue. **Check files** optionally previews changes. Both paths keep mandatory SHA-256 checks, reuse verified file contents and preserve earlier versions without writing to the source.
+- Ultimate backups retain the original FTP bytes of accented filenames. When a device reports only `?`, the backup stops and displays the folder, size and available modification time so the affected file can be identified on a PC.
+- **Restore from PC…** compares files with a verified Ultimate and offers an offline test restore into a new PC folder. Only missing files start selected on a device. Replacements require confirmation and a verified rollback copy. **Review rollback…** checks for later edits before restoring previous versions. Restores never remove unrelated files, mount disks or reset the C64.
+- **Command finder** (**Ctrl+P**) now searches recent mounts by Ultimate, drive, filename and path, shows why an action is unavailable and offers a checked read-only mount review. Open it from the Game Library for the selected version’s launch, disk set, copy and queue actions.
+- **Copy to and play…** copies a PRG or disk edition from a PC, another Ultimate or Assembly64 to a fresh Ultimate folder. Review the names, disks and optional release extras before copying. The Operations Queue requires SHA-256 verification of every selected file and checks the original device and contents again before launch. Completion never mounts a disk, starts a program or resets the C64.
+- In the Game Library, **Use as disk set** checks the disks in one version on a verified Ultimate. Reorder the sides, locate missing images and choose a starting disk. **Start set** mounts it read-only without a reset. **Join current** adopts a confirmed read-only side without remounting it. Use the existing Live View and tray controls for swaps.
+- **Play on** now shows the destination and drive before mounting a library disk. Choose **Mount only** or pick a readable PRG from a D64, D71 or D81 and confirm **Reset & run**. The drive and the reviewed image are checked again before launch.
+- Safe Mode now follows a verified Ultimate across Ethernet and Wi-Fi. Click a name under **Device locks** to open the optional details panel, check the active connection and firmware, or review an older address lock before linking it.
+- **Recent mounts** shares each drive’s list across verified connections to the same C64. The Windows **Drives** dialog lets you switch device and drive. Older address-based lists stay separate.
+- **F5 Copy** and **F6 Move** show the active route, device ID status and which lock blocks a transfer. **Device locks** opens the relevant details. **Reverse direction** in Copy reviews the other pane’s selection before you confirm.
+- Ultimate logins check saved device IDs before opening a file session. A mismatch blocks the connection, including fallback. An unavailable ID blocks writes and hides recent mounts until verified.
+- **F5 Copy** between a PC and a server or between servers now shows the transfer direction and checks new copies by default. Clear **Verify after copy** for a faster transfer of new files. Replacements always get a SHA-256 check.
+- **F6 Move** checks both the destination and the unchanged source before removing each original when a remote move needs a copy. Same-server renames still use the direct route.
+- **Ctrl+J → File results** expands and collapses per-file progress, verification, skips and errors. **Retry incomplete…** rechecks uncertain uploads and lets you choose which unfinished files to send. **Open destination** takes you to the receiving folder.
+- FTP and FTPS file transfers now upload to a temporary folder before publishing a complete file. A failed replacement keeps the previous version or identifies the recovery location if the server cannot confirm a rollback.
+- The user guide now covers choosing a Safe Mode, backing up an Ultimate, locking one device during a transfer, saving to a working disk and resolving blocked writes.
+- Safe Mode now shows a short explanation beside each choice, a count of saved device locks and an optional **Permissions** panel with examples for the active mode.
+- The menu bar shield offers five Safe Mode choices and independent storage locks for connected Ultimates. File operations check the current protection when queued and again when started.
+- **C64 → Drives → Recent mounts** and the tray remember up to ten disks per drive and Ultimate. Recent mounts open read-only. Save and eject a writable, temporary or unrecognized disk first.
+
+- On Windows, Live View checks for a matching firewall rule if no video packets arrive within four seconds of the Ultimate accepting a stream. The sunset screen offers **Configure firewall…** when the rule is missing or can’t be verified.
+- Live View offers **Restart stream** when a matching video rule exists. The wired IP field and rule confirmation now appear in the viewer. Windows still asks for administrator approval to save the rules.
+- Live View automatically restarts the active stream once Windows saves the rules for the current C64. It resumes Native SID if it was running. Stopped streams, recordings and replay buffers stay undisturbed.
+- A translucent confirmation in Live View shows that firewall setup succeeded while the stream restarts. It clears with the first complete video frame or gives way to connection help if no packets arrive.
+- Click a disconnected C64 in the Connections sidebar to wake it automatically if it has a saved Wi-Fi MAC and neither address responds. The shortcut shows progress through login. Right-click and choose **Connect** to skip wake.
+- Live View’s **Media → Audio → Audio & SID settings…** brings the hardware mixer, UltiSID controls and SID routing together. Stereo meters stay visible across all three tabs. Saving the entire Ultimate configuration to flash requires a separate confirmation in the window.
+- The Live View chapter of the User guide now shows the **Mixer**, **UltiSID** and **Routing & sockets** tabs and explains all six mixer presets. Click a screenshot to enlarge it.
+
+### Changed
+
+- Updated all 15 User Guide chapters, including disk search navigation, verified backups, VICE setup and a hands-on Lynx extraction project. Added annotated screenshots, shortcut tables and troubleshooting advice.
+- Refreshed the standalone HTML and PDF guides and the website’s illustrated walkthroughs. The redesigned homepage offers a five-part screenshot tour, a guide to the new tools and direct downloads for the Windows installer and portable ZIP.
+- Reduced the download size by bundling only artwork used by the current user guide.
+
+### Fixed
+
+- Kept bold shortcuts inline in numbered instructions and the illustrated missing-games review visible at the largest guide text size.
+
+- **Ctrl+Q** switches from the picture viewer to Quick View without closing Monkey Commander. Dialogs also ignore the framework’s default Quit shortcut while a file loads.
+
+- **Disk tools and SID player** now show task names without development labels. The disk editor, recovery and creation screens keep their keyboard shortcuts and safety reminders in the footer.
+
+- **Open in new tab** now keeps Disk tools open on the same search result or directory entry, with the scroll position intact. After closing Disk tools, **Alt+F7 → Back to disk search** restores the most recent matches without rescanning.
+
+- **Restore from PC** shows each backup’s local date and time above the device name so long names no longer hide the date. A check mark identifies the selected snapshot.
+
+- **F5 Copy** and **F6 Move** now explain when an FTP server accepts a zero-byte upload without creating the file. The queue marks it **Failed** even with verification off. The source and any existing destination file stay intact.
+
 ## [0.16.0] — 2026-12-26
 
 ### Added

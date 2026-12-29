@@ -157,6 +157,19 @@ impl UltimateClient {
         if !target.absolute || !target.parts.last().is_some_and(|s| s.ends_with(".D64")) {
             return Err("Select a D64 by its absolute path on the Ultimate.".into());
         }
+        self.check_unmounted(&target)
+    }
+
+    /// Restore can replace several disk formats, not just editable D64s.
+    pub(crate) fn ensure_restore_unmounted(&self, device_path: &str) -> Result<(), String> {
+        let target = DevicePath::parse(device_path)?;
+        if !target.absolute || target.parts.len() < 2 {
+            return Err("Select an absolute image path on the Ultimate.".into());
+        }
+        self.check_unmounted(&target)
+    }
+
+    fn check_unmounted(&self, target: &DevicePath) -> Result<(), String> {
         let drives: Drives = self.get("drives")?;
         let mut seen = HashSet::new();
         let mut saw_floppy = false;
@@ -175,7 +188,7 @@ impl UltimateClient {
                     || report.image_file.is_some()
                     || report.image_path.is_some();
                 if floppy {
-                    report.check_image(&target, &name)?;
+                    report.check_image(target, &name)?;
                     saw_floppy = true;
                 }
                 if let Some(partitions) = report.partitions {

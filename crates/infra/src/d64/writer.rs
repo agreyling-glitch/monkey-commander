@@ -119,7 +119,7 @@ fn is_free(image: &[u8], address: Address) -> bool {
     image[byte] & bit != 0
 }
 
-fn set_free(image: &mut [u8], address: Address, free: bool) {
+pub(super) fn set_free(image: &mut [u8], address: Address, free: bool) {
     let (count, byte, bit) = bam_bit(address);
     debug_assert_ne!(image[byte] & bit != 0, free);
     if free {

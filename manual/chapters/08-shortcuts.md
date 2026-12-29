@@ -4,7 +4,13 @@ These are the defaults. In the main window, press **F1** to see your current ass
 
 ## Find a command
 
-Press **Ctrl+P**. Type a command name or shortcut, such as `rename` or `F5`. Choose a menu to narrow the list. Use **↑** and **↓** to select a command, **Enter** to run it or **Esc** to close the finder.
+Press **Ctrl+P** in the main window or Game Library. Type a command name or shortcut, such as `rename` or `F5`. Choose a menu to narrow the list to its commands, or choose **All** to include connected Ultimates and the selected library version. Use **↑** and **↓** to move between available commands, **Enter** to open one or **Esc** to close the finder.
+
+**Find a recent disk.** Try a filename, part of a folder, a device name or several words together, such as `night drive b`. Each result identifies the Ultimate and drive. Click a row to see the path and check the device address, especially when two machines have the same image. Choose **Review mount**, check the current disk, then choose **Mount read-only** to confirm. This leaves the C64 running. Choose **Back** to return to the list.
+
+**Use the selected version.** Leave Game Library open on a disk edition or PRG. Search for the title, `play on`, `disk set` or `copy to and play`. The available actions depend on the source and destination. **Review set** opens the side order for an existing set. **Review copy** lets you check the destination and required files. Copies always include verification. Open the transfer in **Operations Queue** to review the results and decide when to start. A completed copy never resets the C64 automatically.
+
+Click an unavailable result to see why it is blocked. A disabled drive must be enabled first. Save changes and eject a writable or unrecognized disk before replacing it. Search for `device locks` to review protection on a particular Ultimate. If the connection or selected version changes, reopen the finder.
 
 If a command is disabled, check the active pane, folder type and selection. For example, open a folder inside a network share before creating a file.
 
@@ -73,7 +79,7 @@ If a command is disabled, check the active pane, folder type and selection. For 
 | Ctrl+Z | Undo a supported action |
 | Ctrl+M | Multi-rename |
 | Alt+F5 | Create ZIP |
-| Alt+F6 | Extract archives |
+| Alt+F6 | Unpack supported general archives. For Lynx, use F5 inside the archive. |
 | Ctrl+Shift+E | Convert images |
 
 Clipboard keys work on text when a text field has focus. For FTP, FTPS, SFTP and portable devices, use **F5** and **F6** to transfer files.
@@ -121,6 +127,24 @@ Test the new key with the file list focused. If the old key still works, check t
 **Built-in viewer** closes with **F3**, **Esc** or **F10**. In the hex viewer, **Ctrl+G** jumps to an offset or PRG address. **Ctrl+F** finds hex bytes or PETSCII. In the search field, **Enter** and **Shift+Enter** cycle through hits. **Ctrl+C** copies selected bytes as hex.
 
 **Built-in editor** saves with **Ctrl+S** or **F2**. **Esc** or **F10** closes it. In **Multi-rename**, **Enter** applies the previewed changes and **Esc** cancels.
+
+### Inside disk images
+
+Press **Alt+F7** in a folder and select **Inside disk images**. In the results, **Enter** opens the disk directory. **F3** previews the matched entry. **Back to search** restores the list. Use **Open in new tab** to select the containing image while keeping the results open. See [Find a disk image in the file pane](#chapter-02).
+
+### Inside a Lynx archive
+
+Select a local **.lnx** file and press **Enter** or **F3** to open it. The keys below apply inside the archive.
+
+| Key | Action |
+|---|---|
+| ↑ or ↓ | Change the highlighted entry |
+| Insert | Mark or unmark that entry without moving |
+| F3 | Switch between the list and the read-only preview |
+| F5 | Review marked entries, or the current one if none are marked |
+| Esc | Go back, close the list or request cancellation during a copy |
+
+Choose **Copy & verify** in the review to write files. See [Browse a Commodore Lynx archive](#chapter-02).
 
 ## Live View
 
@@ -176,11 +200,13 @@ Use these keys with the cover shelf or inspector selected. Click a game to leave
 
 | Key | Action |
 |---|---|
+| Ctrl+P | Open the command finder with the selected version. |
+| Ctrl+J | Open the Operations Queue to review transfers. |
 | Ctrl+F | Focus the search box and select the current search text. |
 | ← and → | Move one title at a time in the filtered list. |
 | ↑ and ↓ | Move one row on the shelf or one title in the inspector. |
 | Shift+F10 | Open the same menu as right-click or **•••**. |
-| Enter | Use the first launch command for the current file. A D64 mounts and runs. Other disk formats mount in A. |
+| Enter | Open **Play on** to review the selected disk, drive and action. For a PRG, use the usual **Play** shortcut. |
 | Ctrl+D | Add the title to Favourites or remove its star. |
 | F2 | Rename the title across versions. Press Enter to apply the name. |
 | F3 | Enlarge available artwork. Use ← and → to browse and Esc to close. |

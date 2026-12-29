@@ -2,6 +2,12 @@
 
 The static site is prepared for `https://commander.monkeytactics.com/`. It works without a framework or external assets.
 
+The homepage uses `home.css` with the pixel landscape in `assets/sunset.png` and the transparent foreground in `assets/sunset-desk.png`. Keep the full workspace tour and guide article IDs stable so saved links continue to open the correct topic. The social preview uses `assets/c64-studio.png`.
+
+The download preparation script also fills in the size and SHA-256 digest on each package card. After preparing downloads, run `./website/publish-cloudflare.ps1 -StageOnly` to validate the public files, sizes, hashes and version locally. It returns a staging directory without contacting Cloudflare.
+
+While Wrangler is running locally, use `node website/test-home.cjs` with Playwright and Microsoft Edge to check the tours, screenshot viewer, guide, mobile navigation, legacy links and both Windows downloads. Install 7-Zip on the Windows build machine if the default portable x64 ZIP exceeds 25 MiB. The release script can then fit more data into an Explorer-compatible ZIP using Deflate.
+
 The Changelog page is generated from the repository’s CHANGELOG.md during publishing. For a local preview, run `./website/build-changelog.ps1` with PowerShell 7 and open `website/changelog.html`. Edit the Markdown to update both the website and the in-app page.
 
 For a live local preview, run the following from the repository root in PowerShell 7 with Wrangler installed. Open `http://127.0.0.1:8787/` and leave the terminal running. Stop any previous preview on that port first. The local compatibility date matches the installed development runtime. Production uses `website/wrangler.jsonc`.
@@ -11,7 +17,9 @@ For a live local preview, run the following from the repository root in PowerShe
 wrangler dev --local --name monkey-commander --assets ./website --ip 127.0.0.1 --port 8787 --compatibility-date 2026-07-29 --live-reload
 ```
 
-After a local x64 release build, export the illustrated manual to `output/pdf/Monkey-Commander-User-Guide.pdf` and run `./website/prepare-download.ps1` in PowerShell. It copies the guide, verifies and copies the versioned MSI and ZIP, writes their public SHA-256 files and generates the version manifest used by the download page and older versions of Monkey Commander. The generated downloads are excluded from Git. Check the chapter links in `index.html` whenever the PDF pagination changes.
+For a documentation refresh, follow the [manual export instructions](../manual/README.md#build-the-standalone-html-and-pdf). Run `node manual/export.cjs` from the repository root. It updates the offline HTML and PDF downloads, the PDF page count and the homepage links marked with `data-section`. Use `./website/build-changelog.ps1` for the local release notes. Neither command publishes the site or changes the application packages.
+
+When preparing a Windows release, run `./website/prepare-download.ps1` in PowerShell after building the packages and both guides. It copies both editions, verifies and copies the versioned MSI and ZIP, writes their public SHA-256 files and generates the version manifest used by the download page and older versions of Monkey Commander. The generated downloads are excluded from Git. Add any new public screenshots to the explicit list in `publish-cloudflare.ps1`.
 
 From the repository root, use `./website/publish-cloudflare.ps1 -DryRun` to check the package and `./website/publish-cloudflare.ps1` to publish it with an authenticated Wrangler CLI. The script verifies both downloads and stages the public files. The Worker serves them at `commander.monkeytactics.com` through a Cloudflare-managed custom domain. Windows builds and site uploads run locally.
 
@@ -22,7 +30,7 @@ When updating the app’s license or attribution files, update the corresponding
 The shared MonkeyTactics footer uses local copies of the main site’s `assets/css/shared/site-footer.css` and `favicon.svg` (here `site-footer.css` and `assets/monkeytactics.svg`). Keep the static footer in `index.html`, `changelog.template.html` and `third-party-notices.html` in sync. Main-site links use absolute URLs. The Monkey Commander application link returns to the local homepage. App-specific notices, guide and checksums stay in the resources row above the shared footer.
 
 <details>
-<summary>Hero artwork production notes</summary>
+<summary>Social preview artwork production notes</summary>
 
 `assets/c64-studio.png` was generated with the built-in image-generation tool. The project mascot is the app’s own artwork.
 

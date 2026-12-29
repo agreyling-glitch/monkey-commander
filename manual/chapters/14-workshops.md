@@ -43,7 +43,7 @@ Try a second address. For a PRG loaded at `$0801`, file offset `$0012` correspon
 **Result** — A standalone D64 with a program you can extract unchanged. Use a small PRG of your own and a regular local folder. Make sure no disk with the proposed name already exists.
 
 1. **Prepare the image**
-   Put the folder containing the PRG on the left. On the right, open `C64 Lab` and choose **File → Create blank D64…**. Use `Lesson.d64`, label `LESSON` and disk ID `01`.
+   Put the folder containing the PRG on the left. On the right, open `C64 Lab` and choose **File → Create blank disk… → D64**. Use filename `Lesson`, label `LESSON` and disk ID `01`. Choose **Create & verify**, then close the dialog.
 2. **Check the blank**
    Press **F3** on the new image. Look for the label, ID and 664 free blocks. Close the preview and press **Enter** to open the image as a folder.
 3. **Add the program**
@@ -109,11 +109,11 @@ For other devices and filenames, see the C64-Wiki references for [SAVE](https://
 2. **Build the set**
    Right-click the first image and choose **Create disk set…**. Check both sides and their order. If the names did not match automatically, mark both images and create the set manually. Save it for Drive A.
 3. **Start once**
-   In **Disk sets…**, choose **Mount & Run** if the first program is the loader. Otherwise mount the first disk and use the game’s instructions. Check for disk 1 of 2 in Live View.
+   In **Disk sets…**, select disk 1. Choose **Mount & run…**, select the loader and confirm **Reset & run**. To load manually, choose **Start set** instead and follow the game’s instructions. Check for disk 1 of 2 in Live View.
 4. **Wait for the prompt**
    When the drive is idle and the game asks for side 2, click **Next disk**. Confirm disk 2 of 2, then press the key requested by the game.
 
-If the prompt stays, check the drive, edition and actual filename in **Drives**. A game might ask for the back of disk 1 before disk 2. Pick the exact side from the position button. Using **Mount & Run** again would restart the game.
+If the prompt stays, check the drive, edition and actual filename in **Drives**. A game might ask for the back of disk 1 before disk 2. Pick the exact side from the position button. Using **Reset & run** again would restart the game.
 
 ## 6 · Compare two C64s side by side
 
@@ -197,3 +197,20 @@ Use **Go live** to catch up. Turn off Instant replay when you no longer need the
    Close the comparison without applying it. After a later update, run the comparison again. Check missing values, changed names and defaults before choosing individual settings.
 
 The profile answers “How was this C64 configured?” The file copy answers “Where is my program?” An expansion image or a tested game save answers a different recovery question. Keep each item you need.
+
+## 11 · Extract a program and its notes
+
+Use a local Lynx archive containing a PRG and a SEQ. This exercise needs no C64. It leaves the archive and any earlier copies intact.
+
+1. **Prepare two panes**
+   Open a new `C64 Lab` subfolder on the right. On the left, open the .lnx with **Enter**.
+2. **Read the notes**
+   Highlight the SEQ and press **F3**. Switch between **Text** and **Hex**. Press **Insert** to mark the notes and **F3** to return.
+3. **Add the program**
+   Move to the PRG and press **Insert**. Check that two entries are marked. Press **F5** and review the proposed names.
+4. **Verify both copies**
+   Check the destination, choose **Copy & verify**, then **Show in panes**. Look for both saved files. No program starts.
+5. **Try a name conflict**
+   Review the same entries again. **Keep both** suggests numbered filenames. Switch to **Skip existing**. If both names exist, there is nothing left to copy. Go back without starting another transfer.
+
+If you can see names but cannot preview or extract, see [A Lynx archive will not open or extract](#chapter-09).

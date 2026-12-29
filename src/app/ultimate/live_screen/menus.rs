@@ -105,7 +105,7 @@ impl LiveScreen {
     ) -> bool {
         let running = matches!(status, VideoStatus::Waiting);
         let finished = matches!(status, VideoStatus::Stopped | VideoStatus::Failed(_));
-        let available = !close && !self.closing && self.folder_picker.is_none();
+        let available = !close && !self.closing && !self.restart_pending && self.folder_picker.is_none();
         let mut restart = false;
         bar(ui, "ultimate-live-menubar", |ui| {
             let width = ui.available_width();
@@ -139,6 +139,12 @@ impl LiveScreen {
                     session.stop();
                     ui.close();
                 }
+                #[cfg(windows)]
+                if menubar::context_item(ui, Glyph::Gear, firewall::action_label(), "",
+                    available && !powering_off && !self.firewall_open(), false).clicked() {
+                    self.configure_firewall();
+                    ui.close();
+                }
                 menu_sep(ui);
                 if menubar::context_item(ui, Glyph::Game, tr!("Игровой режим", "Gaming Mode"),
                     "Ctrl+F11", available && running && !powering_off, false).clicked() {
@@ -170,14 +176,6 @@ impl LiveScreen {
                 if menubar::context_item(ui, Glyph::Gear, tr!("Настройки экрана C64…", "Live View settings…"), "", available, false).clicked() {
                     self.release_keyboard();
                     self.profile_open = true;
-                    ui.close();
-                }
-                #[cfg(windows)]
-                if menubar::context_item(ui, Glyph::Gear, tr!("Настроить брандмауэр…", "Configure firewall…"), "", available, false).clicked() {
-                    self.release_keyboard();
-                    if let Err(err) = crate::live_firewall::open(&self.target.site.host) {
-                        self.keyboard().error = Some(err.to_string());
-                    }
                     ui.close();
                 }
                 if let Ok(session) = &self.session {
@@ -358,7 +356,7 @@ impl LiveScreen {
         restart
     }
 
-    pub(super) fn show_status(&mut self, ui: &mut Ui, status: &VideoStatus) {
+    pub(super) fn show_status(&mut self, ui: &mut Ui, status: &VideoStatus, silent: bool) {
         if self.folder_picker.is_some() {
             ui.spinner();
             ui.label(tr!("Выбор папки…", "Choosing folder…"));
@@ -368,6 +366,10 @@ impl LiveScreen {
         if self.recording.is_some() { ui.colored_label(RED, tr!("● Запись", "● Recording")); }
         if let Some(message) = &self.capture_message { ui.label(message); }
         match status {
+            _ if self.restart_pending => {
+                ui.spinner();
+                ui.weak(tr!("Перезапуск потока…", "Restarting stream…"));
+            }
             VideoStatus::Starting => {
                 ui.weak(tr!("Запуск трансляции…", "Starting stream…"));
             }
@@ -381,10 +383,21 @@ impl LiveScreen {
                 ui.colored_label(RED, error);
             }
             VideoStatus::Waiting => {
-                if self.last_frame.unwrap_or(self.started).elapsed() >= Duration::from_secs(4) {
+                if silent {
+                    #[cfg(windows)]
+                    self.firewall_status(ui);
+                    #[cfg(not(windows))]
                     ui.colored_label(YELLOW, tr!(
-                        "Нет новых кадров. Проверьте Ethernet-подключение Ultimate и разрешите Monkey Commander получать UDP в локальной сети.",
-                        "No new frames. Check the Ultimate’s Ethernet connection and allow Monkey Commander to receive UDP on your local network."));
+                        "Нет видеопакетов. Проверьте Ethernet и доступ для входящего UDP.",
+                        "No video packets. Check Ethernet and allow incoming UDP."));
+                } else if self.video_timed_out() {
+                    ui.colored_label(YELLOW, if self.last_frame.is_some() {
+                        tr!("Нет новых кадров. Проверьте Ethernet-подключение Ultimate.",
+                            "No new frames. Check the Ultimate’s Ethernet connection.")
+                    } else {
+                        tr!("Видеопакеты поступают, но нет полного кадра. Проверьте Ethernet.",
+                            "Video packets received, but no complete frame. Check Ethernet.")
+                    });
                 } else if self.texture.is_none() {
                     ui.weak(tr!(
                         "Ожидание первого кадра…",

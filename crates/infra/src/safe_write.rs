@@ -60,8 +60,16 @@ pub(crate) fn create_staged(
     target: &Path,
     write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
+    create_staged_checked(target, write, || Ok(()))
+}
+
+pub(crate) fn create_staged_checked(
+    target: &Path,
+    write: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+    before_commit: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     check_target(target)?;
-    stage_in(parent_folder(target), target, false, write, || Ok(()))
+    stage_in(parent_folder(target), target, false, write, before_commit)
 }
 
 fn parent_folder(target: &Path) -> &Path {
@@ -87,30 +95,7 @@ fn stage_in(
     } else {
         None
     };
-    #[cfg(windows)]
-    let mut staging = {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
-        // Keep the unfinished data private even in a shared destination folder.
-        tempfile::Builder::new().make_in(parent, |name| {
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .share_mode(FILE_SHARE_DELETE)
-                .open(name)
-        })?
-    };
-    #[cfg(not(windows))]
-    let mut staging = {
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        if previous.is_none() {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o666));
-        }
-        builder.tempfile_in(parent)?
-    };
+    let mut staging = staging_file(parent, previous.is_none())?;
     let staging_path = staging.path().to_owned();
     write(staging.as_file_mut(), &staging_path)?;
     staging.as_file_mut().flush()?;
@@ -143,6 +128,34 @@ fn stage_in(
         .persist_noclobber(target)
         .map(|_| ())
         .map_err(|err| err.error)
+}
+
+/// Stage in the destination directory, including for verified multi-file batches.
+pub(crate) fn staging_file(parent: &Path, _new: bool) -> io::Result<tempfile::NamedTempFile> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+        // Keep the unfinished data private even in a shared destination folder.
+        tempfile::Builder::new().make_in(parent, |name| {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .share_mode(FILE_SHARE_DELETE)
+                .open(name)
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        if _new {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o666));
+        }
+        builder.tempfile_in(parent)
+    }
 }
 
 /// ReplaceFileW preserves the existing DACL and named streams. Supplying a backup

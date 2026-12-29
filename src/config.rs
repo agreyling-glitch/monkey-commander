@@ -195,6 +195,7 @@ pub struct Settings {
     /// Font, corner rounding and colour theme.
     pub appearance: Appearance,
     pub live_capture: LiveCapture,
+    pub backup_folder: Option<PathBuf>,
     pub(crate) live_profiles: live_profiles::Profiles,
     pub live_audio: Playback,
     pub quick_commands: Vec<QuickCommand>,
@@ -376,6 +377,7 @@ impl Default for Settings {
             hotkeys: Default::default(),
             appearance: Appearance::default(),
             live_capture: LiveCapture::default(),
+            backup_folder: None,
             live_profiles: Default::default(),
             live_audio: Playback::default(),
             quick_commands: quick::presets(),
@@ -499,6 +501,7 @@ impl Settings {
                     s.live_joysticks = [a, if a == b || matches!(b, JoystickSource::Mouse(_)) { JoystickSource::Off } else { b }];
                 }
                 ["live_monitor_frame", "0"] => s.live_picture.monitor_frame = false,
+                ["backup_folder", path] if !path.is_empty() => s.backup_folder = Some(unesc(path).into()),
                 ["live_capture", enabled, path] if !path.is_empty() => {
                     s.live_capture.enabled = flag(enabled);
                     s.live_capture.folder = Some(unesc(path).into());
@@ -804,6 +807,9 @@ language	{}
         ));
         out.push_str(&self.live_preferences_text());
         self.live_profiles.write(&mut out);
+        if let Some(folder) = &self.backup_folder {
+            out.push_str(&format!("backup_folder\t{}\n", esc(&folder.to_string_lossy())));
+        }
         if let Some(folder) = &self.live_capture.folder {
             out.push_str(&format!("live_capture\t{}\t{}\n", b(self.live_capture.enabled), esc(&folder.to_string_lossy())));
         }
@@ -1111,6 +1117,7 @@ mod tests {
         let mut s = Settings::default();
         s.close_to_tray = true;
         s.live_capture.lossless_audio = true;
+        s.backup_folder = Some(PathBuf::from(r"C:\C64\Backups"));
         s.live_capture.recording = monkey_commander_infra::ultimate::recording::Options {
             displayed: true, heard: true, resolution: monkey_commander_infra::ultimate::recording::Resolution::Uhd,
         };
@@ -1133,6 +1140,7 @@ mod tests {
         };
         let r = Settings::from_text(&s.to_text());
         assert_eq!(r.live_capture, s.live_capture);
+        assert_eq!(r.backup_folder, s.backup_folder);
         assert_eq!(r.live_audio, s.live_audio);
         assert_eq!(r.live_picture, s.live_picture);
         assert_eq!(d.live_picture, LivePicture::default());

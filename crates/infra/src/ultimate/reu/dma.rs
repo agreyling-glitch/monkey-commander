@@ -394,6 +394,7 @@ fn write_locked(
     monitor.stage("Connecting to the Ultimate DMA service…");
     let original = wanted.clone();
     let count = plan.prepare(&mut wanted)?;
+    let _activity = client.activity().map_err(|e| e.to_string())?;
     let mut stream = connect(site, &expected.firmware)?;
     let root = Remote::open(site.clone(), "/".into()).map_err(|e| e.to_string())?;
     active(&root, client)?;

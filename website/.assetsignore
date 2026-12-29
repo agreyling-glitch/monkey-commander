@@ -1,6 +1,7 @@
 .wrangler/
 .assetsignore
 *.ps1
+*.cjs
 *.jsonc
 *.template.html
 README.md

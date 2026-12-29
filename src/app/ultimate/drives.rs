@@ -1,5 +1,6 @@
 //! Drive menus share the mount worker with the file pane. Read status on open.
 use super::*;
+use monkey_commander_infra::safety::{Identity, Recent};
 use monkey_commander_infra::ultimate::{DriveModel, DriveStatus};
 
 pub(super) fn key(target: &UltimateTarget, image: &str) -> String {
@@ -303,7 +304,9 @@ impl Options {
                 ui.horizontal_wrapped(|ui| {
                     let mode = &mut self.remount.as_mut().unwrap().1;
                     modes(ui, mode);
-                    if ui.button(tr!("Переподключить", "Remount")).clicked() {
+                    let blocked = (*mode == MountMode::ReadWrite).then(||target.client.check_storage(true,false).err()).flatten();
+                    if ui.add_enabled(blocked.is_none(), egui::Button::new(tr!("Переподключить", "Remount")))
+                        .on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
                         request = Some(Request::Remount(drive, image, *mode));
                     }
                 });
@@ -353,9 +356,11 @@ impl Options {
             } else {
                 tr!("Подключить диск", "Mount disk")
             };
+            let blocked = (mode == MountMode::ReadWrite).then(||target.client.check_storage(true,copy).err()).flatten();
+            if let Some(reason) = &blocked {ui.colored_label(ORANGE,reason);}
             if ui
                 .add_enabled(
-                    !copy || (self.browser.is_none() && !self.destination.is_empty()),
+                    blocked.is_none() && (!copy || (self.browser.is_none() && !self.destination.is_empty())),
                     egui::Button::new(text),
                 )
                 .clicked()
@@ -581,7 +586,9 @@ fn drive_card(
                             crate::theme::FIELD_BORDER()
                         },
                     ));
-                if ui.add_enabled(ready, button).clicked() {
+                let blocked = (next == MountMode::ReadWrite).then(||target.client.check_storage(true,false).err()).flatten();
+                if ui.add_enabled(ready && blocked.is_none(), button)
+                    .on_disabled_hover_text(blocked.unwrap_or_default()).clicked() {
                     command = Some(PaneCommand::Remount(disk.drive, image.clone(), next));
                 }
             };
@@ -622,6 +629,161 @@ type Snapshot = MenuSnapshot<Vec<DriveStatus>>;
 
 pub(super) const WIDTH: f32 = 318.;
 
+pub(super) fn history_warning(state: Identity) -> Option<&'static str> {
+    match state {
+        Identity::AddressOnly => Some(tr!(
+            "Недавние диски скрыты. Проверьте защиту по адресу в меню защиты.",
+            "Recent mounts hidden. Review the address lock in Safe Mode."
+        )),
+        Identity::Missing => Some(tr!(
+            "ID недоступен. Недавние диски скрыты.",
+            "Device ID unavailable. Recent mounts hidden."
+        )),
+        Identity::Conflict => Some(tr!(
+            "Конфликт ID. Недавние диски скрыты.",
+            "Device ID conflict. Recent mounts hidden."
+        )),
+        Identity::Verified | Identity::Unchecked => None,
+    }
+}
+
+fn recent_items(ui: &mut Ui, target: &UltimateTarget, drive: Drive, entries: Vec<Recent>, ready: bool) -> Option<PaneCommand> {
+    ui.set_max_width(345.);
+    ui.weak(tr!("Подключить только для чтения", "Mount read-only"));
+    for item in entries {
+        let response = ui.add_enabled(ready, egui::Button::new(item.label()).truncate())
+            .on_hover_text(item.path().display().to_string());
+        if response.clicked() {
+            ui.close();
+            return Some(PaneCommand::Recent(drive, item));
+        }
+    }
+    ui.separator();
+    if ui.button(tr!("Очистить список", "Clear this drive’s history")).clicked() {
+        target.client.clear_recent(drive);
+        ui.close();
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub(in crate::app) fn recent_menu(ui: &mut Ui, target: &UltimateTarget) -> Option<PaneCommand> {
+    if let Some(reason) = history_warning(target.client.protection_details().state) {
+        ui.weak(reason);
+        return None;
+    }
+    for drive in [Drive::A, Drive::B] {
+        let entries = target.client.recent(drive);
+        if entries.is_empty() {
+            ui.add_enabled(false, egui::Button::new(drive_name(drive)));
+        } else if let Some(cmd) = ui.menu_button(drive_name(drive), |ui| {
+            recent_items(ui, target, drive, entries, true)
+        }).inner.flatten() {
+            return Some(cmd);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+pub(super) fn tab(ui: &mut Ui, width: f32, title: &str, icon: Glyph, color: Color32, selected: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 34.), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, title));
+    let p = ui.painter();
+    if selected || response.hovered() || response.has_focus() {
+        p.rect_filled(rect, 5., if selected { BLUE_SOFT() } else { HOVER() });
+    }
+    if selected {
+        p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(2., BLUE()));
+    }
+    let font = semibold(13.);
+    let text = elide_right(p, title, &font, width - 36.);
+    let ink = if selected { BLUE() } else { TEXT() };
+    let label = p.text(rect.center() + vec2(11., 0.), Align2::CENTER_CENTER, text, font, ink);
+    let tile = Rect::from_center_size(label.left_center() - vec2(14., 0.), vec2(15., 15.));
+    icons::glyph(p, tile, icon, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(windows)]
+fn select_drive(ui: &mut Ui, id: Id, drives: &[DriveStatus]) -> Option<Drive> {
+    let mut selected = ui.data(|d| d.get_temp::<Drive>(id))
+        .filter(|drive| drives.iter().any(|disk| disk.drive == *drive))
+        .unwrap_or(drives.first()?.drive);
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.5;
+        for disk in drives {
+            let mut title = drive_name(disk.drive).to_owned();
+            if let Some(bus) = disk.bus_id {
+                title.push_str(&format!(" · {bus}"));
+            }
+            if tab(ui, width, &title, Glyph::Drive, TEXT_SOFT(), disk.drive == selected).clicked() {
+                selected = disk.drive;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, selected));
+    Some(selected)
+}
+
+#[cfg(any(windows, test))]
+fn is_mounted(disk: &DriveStatus, recent: &Recent) -> bool {
+    matches!(recent, Recent::Device(path) if disk.matches_image(path))
+}
+
+#[cfg(windows)]
+fn inline_recent(ui: &mut Ui, target: &UltimateTarget, disk: &DriveStatus) -> Option<PaneCommand> {
+    ui.add_space(6.);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tr!("Недавние диски", "Recent mounts")).font(semibold(13.)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(RichText::new(label(MountMode::ReadOnly)).color(identity::ink(GREEN)).font(semibold(12.)));
+        });
+    });
+    let entries = target.client.recent(disk.drive);
+    if entries.is_empty() {
+        ui.weak(tr!("Нет недавних дисков", "No recent mounts for this drive"));
+        return None;
+    }
+    for item in entries {
+        let mounted = is_mounted(disk, &item);
+        let ready = disk.enabled && !mounted;
+        let sense = if ready { Sense::click() } else { Sense::hover() };
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), sense);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ready, item.label()));
+        let p = ui.painter();
+        if mounted || (ready && (response.hovered() || response.has_focus())) {
+            p.rect_filled(rect, 6., if mounted { INPUT_BG() } else { HOVER() });
+        }
+        let tile = Rect::from_center_size(rect.left_center() + vec2(16., 0.), vec2(16., 16.));
+        icons::glyph(p, tile, Glyph::Drive, identity::ink(ORANGE));
+        let action = if mounted { tr!("Подключён", "Mounted") } else { tr!("Подключить", "Mount") };
+        let ink = if mounted { identity::ink(GREEN) } else if ready { BLUE() } else { TEXT_SOFT() };
+        let action_rect = p.text(rect.right_center() - vec2(10., 0.), Align2::RIGHT_CENTER, action, semibold(12.), ink);
+        let path = item.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let source = if matches!(&item, Recent::Local(_)) { "PC" } else { "C64" };
+        let folder = format!("{source} · {}", path.parent().unwrap_or(Path::new("")).display());
+        let width = action_rect.left() - rect.left() - 44.;
+        for (text, y, font, color) in [(&*name, -10., semibold(13.), TEXT()), (folder.as_str(), 10., regular(12.), TEXT_SOFT())] {
+            let text = elide_right(p, text, &font, width);
+            p.text(rect.left_center() + vec2(32., y), Align2::LEFT_CENTER, text, font, color);
+        }
+        if response.on_hover_text(path.display().to_string()).clicked() && ready {
+            return Some(PaneCommand::Recent(disk.drive, item));
+        }
+    }
+    if ui.small_button(tr!("Очистить список", "Clear this drive’s history")).clicked() {
+        target.client.clear_recent(disk.drive);
+    }
+    None
+}
+
+#[cfg(windows)]
+pub(super) fn panel(ui: &mut Ui, target: &UltimateTarget, sets: &[DiskSet]) -> Option<PaneCommand> {
+    render_drives(ui, target, true, sets, true)
+}
+
 pub(super) fn menu(
     ui: &mut Ui,
     target: &UltimateTarget,
@@ -630,8 +792,22 @@ pub(super) fn menu(
 ) -> Option<PaneCommand> {
     ui.set_width(WIDTH);
     menu_style(ui, WIDTH);
+    render_drives(ui, target, ready, sets, false)
+}
+
+fn render_drives(ui: &mut Ui, target: &UltimateTarget, ready: bool, sets: &[DiskSet], panel: bool) -> Option<PaneCommand> {
     ui.spacing_mut().button_padding = vec2(5., 4.);
     ui.spacing_mut().item_spacing = vec2(6., 5.);
+    let details = target.client.protection_details();
+    let warning = history_warning(details.state);
+    if let Some(reason) = warning {
+        ui.add(egui::Label::new(RichText::new(reason).small().color(identity::ink(ORANGE))).wrap());
+        if details.state == Identity::Conflict {
+            return None;
+        }
+    } else if !panel && let Some(status) = transfer_dialog::device_status(&details) {
+        ui.small(status);
+    }
     let id = ui.make_persistent_id((
         "mounted-images",
         &target.site,
@@ -651,7 +827,13 @@ pub(super) fn menu(
             if drives.is_empty() {
                 ui.weak(tr!("Нет дисководов", "No drives reported"));
             }
+            #[cfg(windows)]
+            let selected = if panel { select_drive(ui, id.with("selected"), drives) } else { None };
             for disk in drives {
+                #[cfg(windows)]
+                if selected.is_some_and(|drive| drive != disk.drive) {
+                    continue;
+                }
                 ui.push_id(disk.drive as u8, |ui| {
                     egui::Frame::new()
                         .corner_radius(8)
@@ -663,7 +845,21 @@ pub(super) fn menu(
                             if let Some(action) = drive_card(ui, target, disk, ready, sets) {
                                 command = Some(action);
                             }
+                            if !panel && warning.is_none() {
+                                let recent = target.client.recent(disk.drive);
+                                if !recent.is_empty() {
+                                    ui.menu_button(tr!("Недавние диски", "Recent mounts"), |ui| {
+                                        if let Some(action) = recent_items(ui, target, disk.drive, recent, ready && disk.enabled) {
+                                            command = Some(action);
+                                        }
+                                    });
+                                }
+                            }
                         });
+                    #[cfg(windows)]
+                    if panel && warning.is_none() {
+                        command = command.take().or_else(|| inline_recent(ui, target, disk));
+                    }
                 });
             }
             if drives.iter().any(|d| d.device_image().is_some()) {
@@ -683,6 +879,28 @@ pub(super) fn menu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_rows_mark_only_the_exact_mounted_device_image() {
+        let disk = DriveStatus {
+            drive: Drive::B, enabled: true, bus_id: Some(9), model: None,
+            image_file: "Side A.d64".into(), image_path: "/SD/Games".into(),
+        };
+        assert!(is_mounted(&disk, &Recent::Device("/SD/Games/Side A.d64".into())));
+        assert!(!is_mounted(&disk, &Recent::Device("/SD/Other/Side A.d64".into())));
+        assert!(!is_mounted(&disk, &Recent::Local("/SD/Games/Side A.d64".into())));
+    }
+
+    #[test]
+    fn both_drive_menus_explain_when_recent_mounts_are_hidden() {
+        for state in [Identity::Missing, Identity::Conflict, Identity::AddressOnly] {
+            assert!(history_warning(state).is_some());
+        }
+        for state in [Identity::Verified, Identity::Unchecked] {
+            assert!(history_warning(state).is_none());
+        }
+    }
+
     #[test]
     fn local_card_offers_a_verified_copy_or_temporary_upload() {
         let ctx = egui::Context::default();

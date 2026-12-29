@@ -14,6 +14,8 @@ mod monitor;
 mod music;
 mod vintage;
 mod menus;
+#[cfg(windows)]
+mod firewall;
 mod joystick_mode;
 pub(super) mod picture;
 use super::keyboard::KeyboardCapture;
@@ -25,6 +27,8 @@ use monkey_commander_infra::ultimate::video::IndexedFrame;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+const VIDEO_TIMEOUT: Duration = Duration::from_secs(4);
+
 fn latency_label(profile: LatencyProfile) -> &'static str {
     match profile {
         LatencyProfile::Quality => tr!("Качество", "Quality"),
@@ -34,6 +38,7 @@ fn latency_label(profile: LatencyProfile) -> &'static str {
 }
 
 pub(super) struct LiveScreen {
+    pub(super) sid_panel: sid_player::LivePanel,
     pub(super) profile_open: bool,
     pub(super) target: UltimateTarget,
     pub(super) control_target: UltimateTarget,
@@ -60,8 +65,12 @@ pub(super) struct LiveScreen {
     monitor_artwork: Option<monitor::Artwork>,
     monitor_off: bool,
     immersion: vintage::Immersion,
-    started: Instant,
+    waiting_since: Option<Instant>,
     last_frame: Option<Instant>,
+    #[cfg(windows)]
+    firewall: firewall::Help,
+    restart_pending: bool,
+    resume_native_sid: bool,
     closing: bool,
     pub(super) fullscreen: bool,
     playback: config::Playback,
@@ -73,6 +82,23 @@ pub(super) struct LiveScreen {
 }
 
 impl LiveScreen {
+    pub(super) fn offline_block(&self) -> Option<&'static str> {
+        if self.recording.is_some() || self.finishing.is_some() || self.replay.buffer.is_some() || self.replay.worker.is_some() || self.folder_picker.is_some() {
+            Some("Finish recording or reviewing the capture in Live View first.")
+        } else if self.frozen_game() || self.monkey_link.is_some() || self.monkey_freeze || self.freeze_diagnostics {
+            Some("Finish the game or freeze session and close Live View first.")
+        } else if self.restart_pending {
+            Some("Wait for Live View to finish restarting.")
+        } else {None}
+    }
+
+    pub(super) fn stream_failure(&self) -> Option<String> {
+        match self.session.as_ref().ok()?.status() {
+            VideoStatus::Failed(error)=>Some(error),
+            _=>None
+        }
+    }
+
     pub(super) fn open(
         target: UltimateTarget,
         ctx: &egui::Context,
@@ -86,6 +112,7 @@ impl LiveScreen {
         }
         Self {
             profile_open: false,
+            sid_panel: Default::default(),
             control_target: target.clone(),
             target,
             session,
@@ -111,8 +138,12 @@ impl LiveScreen {
             monitor_artwork: None,
             monitor_off: false,
             immersion: Default::default(),
-            started: Instant::now(),
+            waiting_since: None,
             last_frame: None,
+            #[cfg(windows)]
+            firewall: Default::default(),
+            restart_pending: false,
+            resume_native_sid: false,
             closing: false,
             fullscreen: false,
             playback,
@@ -160,10 +191,15 @@ impl LiveScreen {
                 None => frame,
             });
             self.last_frame = Some(Instant::now());
+            self.control_target.client.record(monkey_commander_infra::ultimate::access::Observed::Video);
             true
         } else {
             false
         }
+    }
+
+    fn video_timed_out(&self) -> bool {
+        self.last_frame.or(self.waiting_since).is_some_and(|at| at.elapsed() >= VIDEO_TIMEOUT)
     }
 
     fn set_latency(&mut self, profile: LatencyProfile) {
@@ -194,9 +230,56 @@ impl LiveScreen {
         self.upload(ctx, image);
     }
 
+    fn sid_toggle(&mut self, ui: &mut Ui, busy: bool) {
+        let enabled = !busy && !self.closing && !self.frozen_game();
+        let sid = ui.add_enabled(enabled, egui::Button::new("Now playing").selected(self.sid_panel.open))
+            .on_hover_text("Show or hide the SID queue controls")
+            .on_disabled_hover_text("Finish the current Live View action or reconnect the Ultimate.");
+        if sid.clicked() {
+            self.sid_panel.open = !self.sid_panel.open;
+            self.release_keyboard();
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn sid_picture(&self) -> Option<egui::TextureHandle> {
+        if self.closing || self.monitor_off || self.last_frame.is_none_or(|f| f.elapsed() > Duration::from_secs(2)) {
+            return None;
+        }
+        self.texture.clone()
+    }
+
+    pub(super) fn sid_tool(&mut self, ctx: &egui::Context, tool: sid_player::LiveTool) -> Result<(),String> {
+        use sid_player::LiveTool;
+        if self.closing || self.frozen_game() { return Err("Finish the current Live View action first.".into()); }
+        self.release_keyboard();
+        match tool {
+            LiveTool::Open => self.sid_panel.open = true,
+            LiveTool::Mixer => self.sound.open(ctx, &self.control_target.client),
+            LiveTool::Studio => {
+                let live = self.session.as_ref().map_err(Clone::clone)?;
+                if matches!(live.status(), VideoStatus::Waiting) {
+                    self.music.start_native(live);
+                } else {
+                    self.music.visible = true;
+                    self.resume_native_sid = true;
+                }
+                self.music.studio = true;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn playback(&self) -> config::Playback { self.playback }
 
     pub(super) fn sound_open(&self) -> bool { self.sound.is_open() }
+
+    pub(super) fn firewall_open(&self) -> bool {
+        #[cfg(windows)]
+        { self.firewall.setup.is_some() }
+        #[cfg(not(windows))]
+        { false }
+    }
 
     pub(super) fn invalidate_joystick_mode(&mut self) {
         self.joystick_mode = Default::default();
@@ -207,6 +290,7 @@ impl LiveScreen {
     }
 
     pub(super) fn shutdown(&mut self) {
+        self.restart_pending = false;
         self.folder_picker = None;
         self.keyboard().shutdown();
         if let Ok(session) = &mut self.session {
@@ -240,8 +324,38 @@ impl LiveScreen {
         ctx.request_repaint();
     }
 
+    #[cfg(windows)]
+    fn can_restart_stream(&self) -> bool {
+        // Restart replaces the session. Leave game tracking and unsaved captures alone.
+        if self.restart_pending || self.closing || self.monkey_link.is_some()
+            || self.recording.is_some() || self.replay.buffer.is_some()
+            || self.replay.worker.is_some() || self.folder_picker.is_some()
+        {
+            return false;
+        }
+        match self.session.as_ref().map(LiveVideo::status) {
+            Ok(VideoStatus::Starting | VideoStatus::Waiting) => true,
+            Ok(VideoStatus::Stopping) => false,
+            _ => self.keyboard().idle(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn request_stream_restart(&mut self) {
+        if !self.can_restart_stream() { return; }
+        self.release_keyboard();
+        if let Ok(session) = &self.session {
+            self.resume_native_sid = matches!(session.sid_status(), SidStatus::Starting | SidStatus::Active(_));
+            session.stop();
+        }
+        // The Ultimate has one video destination. Wait for its stop reply and
+        // the keyboard worker before using the same start path as the Stream menu.
+        self.restart_pending = true;
+    }
+
     /// Stop both feeds and release held keys before removing the window.
     pub(super) fn request_close(&mut self) -> bool {
+        self.restart_pending = false;
         self.folder_picker = None;
         self.release_keyboard();
         let finished = self.session.as_ref().map_or(true, |s| {
@@ -258,6 +372,7 @@ impl LiveScreen {
     }
 
     pub(super) fn stop_for_power_off(&mut self) -> impl FnOnce() + Send + 'static {
+        self.restart_pending = false;
         self.folder_picker = None;
         let mut keyboard = std::mem::take(&mut *self.keyboard());
         keyboard.release();
@@ -307,6 +422,17 @@ impl LiveScreen {
             Err(error) => VideoStatus::Failed(error.clone()),
         };
         let finished = matches!(status, VideoStatus::Stopped | VideoStatus::Failed(_));
+        // A slow HTTP start must not count against the first video packet.
+        if status == VideoStatus::Waiting {
+            self.waiting_since.get_or_insert_with(Instant::now);
+            // Native SID can only be enabled after the new video request is accepted.
+            if !self.restart_pending && std::mem::take(&mut self.resume_native_sid)
+                && self.music.visible && !close && !self.closing && !powering_off
+                && let Ok(session) = &self.session
+            {
+                session.native_sid(true);
+            }
+        }
         if self.recording.as_ref().is_some_and(|active| active.recording.ended() || !matches!(status, VideoStatus::Waiting) || close || powering_off) {
             self.finish_recording();
         }
@@ -317,9 +443,15 @@ impl LiveScreen {
         }
         if self.keyboard().poll() {
             self.closing = false;
+            self.restart_pending = false;
+        }
+        // A failed stop must stay visible. An explicit retry from a failed or
+        // already stopped stream can still be requested later in this frame.
+        if close || powering_off || matches!(status, VideoStatus::Failed(_)) {
+            self.restart_pending = false;
         }
         let game_menu = self.game_menu_open() || self.frozen_game();
-        let menu = game_menu || self.keyboard().quick_busy;
+        let menu = game_menu || self.keyboard().quick_busy || self.firewall_open();
         if menu && !close && !self.closing && !powering_off {
             self.keyboard().suspend_for_menu();
         } else if !self.replay.reviewing() && self.folder_picker.is_none() && !self.sound_open() && matches!(status, VideoStatus::Waiting) && !self.closing && !close && !powering_off && !crate::tray::window_hidden() {
@@ -332,7 +464,7 @@ impl LiveScreen {
         let late_pickup = self.latency != LatencyProfile::Quality && self.indices.is_some();
         let mut fresh = !late_pickup && self.receive_picture();
         // A lost UDP stream can leave the receiver running with a frozen picture.
-        if self.last_frame.is_some_and(|at| finished || at.elapsed() >= Duration::from_secs(4)) {
+        if self.last_frame.is_some() && (finished || self.video_timed_out()) {
             self.texture = None;
             self.indices = None;
             self.history = Default::default();
@@ -377,6 +509,24 @@ impl LiveScreen {
         if fresh || reset {
             self.upload_picture(ui.ctx());
         }
+        let silent_peer = if status == VideoStatus::Waiting && self.last_frame.is_none()
+            && self.video_timed_out() && !close && !self.closing && !powering_off
+        {
+            self.session.as_ref().ok().and_then(LiveVideo::silent_video_peer)
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        {
+            self.firewall.status.poll(silent_peer);
+            // Old frames and timeouts belong to the stream we are still stopping.
+            // Once the new stream starts, yield to its first frame or diagnostics.
+            if self.firewall.restart_notice && !self.restart_pending && (self.last_frame.is_some() || silent_peer.is_some()
+                || !matches!(status, VideoStatus::Starting | VideoStatus::Waiting))
+            {
+                self.firewall.restart_notice = false;
+            }
+        }
         if !self.fullscreen {
             let bar = egui::Panel::bottom("ultimate-live-status")
                 .exact_size(36.)
@@ -402,6 +552,8 @@ impl LiveScreen {
                                 *chosen = Some(PaneCommand::QuickCommands);
                             }
                         }
+                        let compact_status = ui.available_width() < 500. || !sets.is_empty();
+                        if !compact_status { self.sid_toggle(ui, close || powering_off); }
                         egui::ScrollArea::horizontal()
                             .id_salt("live-status-scroll")
                             .max_height(28.)
@@ -434,7 +586,8 @@ impl LiveScreen {
                                             });
                                     }
                                     feedback(ui);
-                                    self.show_status(ui, &status);
+                                    self.show_status(ui, &status, silent_peer.is_some());
+                                    if compact_status { self.sid_toggle(ui, close || powering_off); }
                                 });
                             });
                     });
@@ -449,6 +602,20 @@ impl LiveScreen {
         // live toolbar and status bar so their controls stay accessible.
         self.show_monkey_link(ui, machine_ready, machine_failed);
         self.show_exports(ui);
+        if self.sid_panel.open && !self.fullscreen && !self.frozen_game() && !self.closing && !powering_off && !close {
+            let height = (ui.available_height() * 0.38).min(161.);
+            egui::Panel::bottom("sid-now-playing")
+                .exact_size(height)
+                .resizable(false)
+                .frame(egui::Frame::NONE.fill(CARD()).inner_margin(Margin::symmetric(12, 7)))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("sid-drawer").show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 5.;
+                        ui.add_enabled_ui(machine_ready, |ui| self.sid_panel.draw(ui))
+                            .response.on_disabled_hover_text("Wait for the current Ultimate action to finish.");
+                    });
+                });
+        }
         let reviewing = self.replay.reviewing();
         self.replay.timeline(ui, self.picture, self.export_playback(), prefs, &mut self.capture_message);
         if !reviewing && self.replay.reviewing() { self.release_keyboard(); }
@@ -462,12 +629,6 @@ impl LiveScreen {
             self.music.show(ui, self.session.as_ref().ok(), native[1] == 240);
             ui.allocate_exact_size(ui.available_size().max(egui::Vec2::ZERO), Sense::hover())
         };
-        // Include the bezel and virtual keyboard, but leave menu and popup clicks alone.
-        if !menu && !reviewing && display.contains_pointer() && !egui::Popup::is_any_open(ui.ctx())
-            && ui.input(|i| i.pointer.primary_clicked())
-        {
-            self.keyboard().recapture(ui);
-        }
         if let (Some(frame), Some(texture)) = (&self.indices, &self.texture) {
             gpu::schedule(ui, canvas, frame, texture,
                 picture::preview_settings(self.picture, self.latency), self.diagnostics.as_deref());
@@ -546,7 +707,7 @@ impl LiveScreen {
         if self.sound_open() {
             self.release_keyboard();
             let levels = self.session.as_ref().map_or([0.; 2], LiveVideo::levels);
-            self.sound.show(ui.ctx(), &self.control_target.client, levels, machine_ready && !powering_off && !close);
+            self.sound.show(ui.ctx(), &self.control_target, levels, machine_ready && !powering_off && !close);
         }
         let interactive = !menu && !reviewing && self.folder_picker.is_none() && !self.closing && !self.sound_open()
             && !close
@@ -578,8 +739,36 @@ impl LiveScreen {
             stats.show(ui, canvas, self.session.as_ref().ok(), self.latency, self.picture.crt && !self.monitor_off && !reviewing);
         }
 
-        self.game_hud(ui, if studio { ui.max_rect() } else { canvas }, fresh, &status);
+        if !self.firewall_open() {
+            self.game_hud(ui, if studio { ui.max_rect() } else { canvas }, fresh, &status);
+        }
 
+        #[cfg(windows)]
+        let over_help = !menu && !self.firewall_open() && !reviewing && !self.monitor_off && !self.sound_open()
+            && self.folder_picker.is_none() && !self.firewall.dismissed
+            && silent_peer.is_some_and(|peer| self.firewall_help(ui, canvas, keyboard_rect, peer));
+        #[cfg(not(windows))]
+        let over_help = false;
+        // The bezel and virtual keyboard capture input. Help and menu clicks must not.
+        if !over_help && !menu && !reviewing && display.contains_pointer() && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input(|i| i.pointer.primary_clicked())
+        {
+            self.keyboard().recapture(ui);
+        }
+
+        #[cfg(windows)]
+        if self.firewall_open() && !close && !self.closing && !powering_off {
+            self.firewall_setup(ui.ctx(), &status);
+        }
+        #[cfg(windows)]
+        if self.firewall.restart_notice && !self.firewall_open() && !close && !self.closing && !powering_off
+            && !game_menu && quick_drawer.is_none() && !reviewing && !self.monitor_off
+            && !self.sound_open() && self.folder_picker.is_none()
+        {
+            let area = keyboard_rect.map_or(canvas, |k| canvas.with_max_y(k.top()));
+            let area = if studio || area.width() < 260. || area.height() < 100. { ui.max_rect() } else { area };
+            firewall::restart_notice(ui, area);
+        }
         if !close && let Some((drawer, escape)) = quick_drawer {
             drawer.show(ui, drawer_bounds, escape);
         }
@@ -593,19 +782,24 @@ impl LiveScreen {
                 VideoStatus::Failed(_) => self.closing = false,
                 _ => {}
             }
-        } else if restart {
+        } else if !powering_off && (restart || (self.restart_pending && finished && self.keyboard().idle())) {
             let mut next = Self::open(self.target.clone(), ui.ctx(), self.picture, self.playback);
             next.control_target = self.control_target.clone();
+            next.fullscreen = self.fullscreen;
+            next.gaming = self.gaming.take();
             if let Some(stats) = &self.diagnostics { stats.release(ui); }
             next.diagnostics = self.diagnostics.as_ref().map(|_| Default::default());
             next.set_latency(self.latency);
-            next.music.visible = self.music.visible;
-            next.music.lights = self.music.lights;
+            next.music = std::mem::take(&mut self.music);
+            next.resume_native_sid = self.restart_pending && self.resume_native_sid;
+            #[cfg(windows)]
+            { next.firewall.restart_notice = self.restart_pending && self.firewall.restart_notice; }
             next.finishing = self.finishing.take();
             next.keyboard().copy_ports(&self.keyboard());
             *self = next;
+            ui.ctx().request_repaint();
         }
-        if !finished || self.replay.worker.is_some() || self.finishing.is_some() {
+        if !finished || self.restart_pending || self.replay.worker.is_some() || self.finishing.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(500));
         }
         true
@@ -655,6 +849,7 @@ mod tests {
         };
         let mut screen = LiveScreen {
             profile_open: false,
+            sid_panel: Default::default(),
             control_target: target.clone(),
             target,
             session: Err("Stopped test source".into()),
@@ -680,8 +875,12 @@ mod tests {
             monitor_artwork: None,
             monitor_off: false,
             immersion: Default::default(),
-            started: Instant::now(),
+            waiting_since: None,
             last_frame: None,
+            #[cfg(windows)]
+            firewall: Default::default(),
+            restart_pending: false,
+            resume_native_sid: false,
             closing: false,
             fullscreen: false,
             playback: Default::default(),

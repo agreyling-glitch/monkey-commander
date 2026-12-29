@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 
 pub const LIMIT: u64 = 30;
 
+pub fn valid_mac(address: &str) -> bool {
+    mac(Some(address)).is_some()
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Status {
     pub ethernet: bool,
@@ -64,9 +68,16 @@ struct Identity {
     wifi_mac: Option<String>,
 }
 
-fn online(client: Option<&UltimateClient>, expected: [u8; 6]) -> Result<bool, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    Silent,
+    Starting,
+    Online,
+}
+
+fn probe(client: Option<&UltimateClient>, expected: [u8; 6]) -> Result<Probe, String> {
     let Some(client) = client else {
-        return Ok(false);
+        return Ok(Probe::Silent);
     };
     let request = client
         .agent
@@ -74,8 +85,18 @@ fn online(client: Option<&UltimateClient>, expected: [u8; 6]) -> Result<bool, St
         .config()
         .timeout_global(Some(Duration::from_millis(850)))
         .build();
-    let Ok(identity) = super::read_response::<Identity>(request.call()) else {
-        return Ok(false);
+    let Ok(response) = request.call() else {
+        return Ok(Probe::Silent);
+    };
+    // A booting interface can answer before /info is ready. Keep polling
+    // without sending more wake packets or overlooking a login error.
+    if response.status().is_server_error() {
+        return Ok(Probe::Starting);
+    }
+    let identity = match super::parse_response::<Identity>(Ok(response)) {
+        Ok(identity) => identity,
+        Err(e) if e.kind == super::ReplyKind::Incomplete => return Ok(Probe::Starting),
+        Err(e) => return Err(e.message),
     };
     if mac(identity.wifi_mac.as_deref()) != Some(expected) {
         return Err(tr!(
@@ -84,7 +105,7 @@ fn online(client: Option<&UltimateClient>, expected: [u8; 6]) -> Result<bool, St
         )
         .into());
     }
-    Ok(true)
+    Ok(Probe::Online)
 }
 
 // Leave time for Ethernet to initialize after Wi-Fi answers first.
@@ -101,6 +122,7 @@ pub fn run(
     address: &str,
     mut progress: impl FnMut(Status) -> bool,
 ) -> Result<Status, String> {
+    let _activity = super::access::begin().map_err(|e| e.to_string())?;
     let expected = mac(Some(address)).ok_or_else(|| {
         tr!(
             "Повторите поиск Ultimate.",
@@ -115,22 +137,19 @@ pub fn run(
     };
     let lan = client(ethernet)?;
     let wlan = client(wifi)?;
-    let sender = Sender::new(wifi).map_err(|e| e.to_string())?;
+    let sender = std::cell::LazyCell::new(|| Sender::new(wifi).map_err(|e| e.to_string()));
     let bytes = packet(expected);
     wait_for_device(
         lan.is_some() && wlan.is_some(),
         || {
             let (a, b) = std::thread::scope(|scope| {
-                let a = scope.spawn(|| online(lan.as_ref(), expected));
-                let b = online(wlan.as_ref(), expected);
+                let a = scope.spawn(|| probe(lan.as_ref(), expected));
+                let b = probe(wlan.as_ref(), expected);
                 (a.join().unwrap(), b)
             });
-            Ok(Status {
-                ethernet: a?,
-                wifi: b?,
-            })
+            Ok([a?, b?])
         },
-        || sender.send(&bytes),
+        || sender.as_ref().map_err(Clone::clone)?.send(&bytes),
         &mut progress,
         std::thread::sleep,
     )
@@ -138,34 +157,45 @@ pub fn run(
 
 fn wait_for_device(
     both: bool,
-    mut poll: impl FnMut() -> Result<Status, String>,
+    mut poll: impl FnMut() -> Result<[Probe; 2], String>,
     mut send: impl FnMut() -> Result<(), String>,
     mut progress: impl FnMut(Status) -> bool,
     sleep: impl Fn(Duration),
 ) -> Result<Status, String> {
     let start = Instant::now();
-    let mut first = None;
+    let mut first_reply = None;
+    let mut sent = false;
     loop {
         let tick = Instant::now();
-        let status = poll()?;
+        let [ethernet, wifi] = poll()?;
+        if ethernet != Probe::Silent || wifi != Probe::Silent {
+            first_reply.get_or_insert_with(Instant::now);
+        }
+        let status = Status {
+            ethernet: ethernet == Probe::Online,
+            wifi: wifi == Probe::Online,
+        };
         if !progress(status) {
             return Err("Cancelled".into());
         }
         let elapsed = start.elapsed();
-        if status.ethernet || status.wifi {
-            let since = first.get_or_insert_with(Instant::now).elapsed();
-            if ready(status, both, since) || elapsed.as_secs() >= LIMIT {
+        if let Some(first) = first_reply.filter(|_| status.ethernet || status.wifi) {
+            // Only wait for the other interface to boot after a wake attempt.
+            if !sent || ready(status, both, first.elapsed()) || elapsed.as_secs() >= LIMIT {
                 return Ok(status);
             }
         } else {
             if elapsed.as_secs() >= LIMIT {
                 return Err(tr!(
-                    "Нет ответа. Проверьте Wake On Wi-Fi и адреса Ultimate.",
-                    "No response after 30 seconds. Check Wake On Wi-Fi and the saved addresses."
+                    "C64 не готов. Проверьте Wake On Wi-Fi и адреса Ultimate.",
+                    "C64 still unavailable after 30 seconds. Check Wake On Wi-Fi and the saved addresses."
                 )
                 .into());
             }
-            send()?;
+            if first_reply.is_none() {
+                send()?;
+                sent = true;
+            }
         }
         sleep(Duration::from_secs(1).saturating_sub(tick.elapsed()));
     }
@@ -174,29 +204,46 @@ fn wait_for_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Probe::{Online, Silent, Starting};
     #[test]
     fn wake_packet_uses_wifi_mac_sixteen_times() {
         let address = [2, 3, 4, 5, 6, 7];
         let data = packet(address);
         assert_eq!(&data[..6], &[255; 6]);
         assert_eq!(data[6..], address.repeat(16));
+        assert!(valid_mac("02-03-04-05-06-07"));
         for bad in ["00:00:00:00:00:00", "ff:ff:ff:ff:ff:ff", "not a mac"] {
+            assert!(!valid_mac(bad));
             assert!(run("", "", 80, bad, |_| true).is_err());
         }
     }
+
+    #[test]
+    fn already_online_needs_neither_a_packet_nor_a_boot_delay() {
+        for pair in [[Online, Silent], [Silent, Online], [Starting, Online]] {
+            let status = wait_for_device(
+                true,
+                || Ok(pair),
+                || panic!("sent wake packet to an online device"),
+                |_| true,
+                |_| panic!("waited for a second interface on an online device"),
+            )
+            .unwrap();
+            assert_eq!(status.ethernet, pair[0] == Online);
+            assert_eq!(status.wifi, pair[1] == Online);
+        }
+    }
+
     #[test]
     fn retries_stop_at_first_response_and_cancel_stops_sends() {
         let mut responses = [
-            Status::default(),
-            Status::default(),
-            Status {
-                ethernet: false,
-                wifi: true,
-            },
-            Status {
-                ethernet: true,
-                wifi: true,
-            },
+            [Silent, Silent],
+            [Silent, Silent],
+            [Silent, Starting],
+            [Silent, Silent],
+            [Silent, Online],
+            [Silent, Silent],
+            [Online, Online],
         ]
         .into_iter();
         let mut sends = 0;
@@ -216,7 +263,7 @@ mod tests {
         assert!(
             wait_for_device(
                 true,
-                || Ok(Status::default()),
+                || Ok([Silent, Silent]),
                 || panic!("sent after cancellation"),
                 |_| false,
                 |_| {}

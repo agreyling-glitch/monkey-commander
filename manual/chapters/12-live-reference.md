@@ -2,6 +2,8 @@
 
 For the first connection, see [01 · Getting started](#chapter-01). For menu paths and basic operation, see [05 · Live View](#chapter-05). Use this chapter to interpret a reading, compare settings or predict what a capture will contain.
 
+For the elapsed time shown in **Now playing**, see [Advance at a known song length](#chapter-04). That clock estimates playback since launch. Use **SID Studio** to inspect register activity on the connected C64.
+
 ## Read the stream diagnostics
 
 Choose **Stream → Performance diagnostics**. Let the numbers settle for a few seconds with the window in front. The overlay updates about once a second. Toggle it again to hide it. Gaming Mode offers the same panel under **Performance**.
@@ -65,7 +67,7 @@ After about two seconds without packets the feed can show **No audio packets**. 
 
 **Meters move but the speakers are quiet.** Check the vintage monitor’s power switch, PC playback controls and Windows output device. During replay review, **Pause**, **¼×** and **½×** are silent. The meters still follow the live C64.
 
-**Meters stay flat during a known sound.** Check **Audio mixer…** for muted sources, volume and pan. Confirm that the selected physical or emulated SID is present. If a tune changes your routing, review **Automatic SID configuration…**. Hardware mixer adjustments affect the incoming signal for every capture.
+**Meters stay flat during a known sound.** Open **Media → Audio → Audio & SID settings…**. Check mute, volume and pan on the **Mixer** tab. Under **Routing & sockets**, verify the selected chip and address. If starting a tune changes your routing, check **Automatic SID configuration** there. Hardware mixer adjustments affect the incoming signal for every capture.
 
 ### PC playback settings
 

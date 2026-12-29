@@ -145,10 +145,11 @@ pub(super) fn echo_complete(mut rest: &str, digits: &str) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) struct Terminal(pub(super) TcpStream);
+pub(super) struct Terminal(pub(super) TcpStream, crate::ultimate::access::Activity);
 
 impl Terminal {
     pub(super) fn connect(site: &Site) -> Capture<Self> {
+        let activity = crate::ultimate::access::begin().map_err(|e| e.to_string())?;
         let timeout = Duration::from_secs(4);
         let socket = (site.host.as_str(), 23)
             .to_socket_addrs()
@@ -163,7 +164,7 @@ impl Terminal {
         socket
             .set_read_timeout(Some(Duration::from_millis(180)))
             .map_err(|e| e.to_string())?;
-        Ok(Self(socket))
+        Ok(Self(socket, activity))
     }
 
     pub(super) fn exchange(
@@ -269,7 +270,7 @@ mod tests {
         for delay in [240, 450] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut terminal =
-                Terminal(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+                Terminal(TcpStream::connect(listener.local_addr().unwrap()).unwrap(),crate::ultimate::access::begin().unwrap());
             terminal
                 .0
                 .set_read_timeout(Some(Duration::from_millis(180)))

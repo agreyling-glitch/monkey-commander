@@ -3,14 +3,14 @@ use monkey_commander_domain::{paths, remote, rename, tr, trf};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-struct BlankDisk {
+pub(super) struct BlankDisk {
     filename: String,
     label: [u8; 16],
     id: [u8; 2],
 }
 
 impl BlankDisk {
-    fn new(filename: &str, label: &str, id: &str) -> Result<Self, String> {
+    pub(super) fn new(filename: &str, label: &str, id: &str) -> Result<Self, String> {
         let check_name = |name: &str| match rename::validate_name(name) {
             Some(reason) => Err(trf!("Имя файла: {reason}", "Filename: {reason}")),
             None => Ok(()),
@@ -47,7 +47,7 @@ impl BlankDisk {
         })
     }
 
-    fn image(&self) -> Vec<u8> {
+    pub(super) fn image(&self) -> Vec<u8> {
         let mut bytes = vec![0u8; 683 * SECTOR_BYTES];
         let bam_offset = 17 * 21 * SECTOR_BYTES;
         let bam = &mut bytes[bam_offset..bam_offset + SECTOR_BYTES];
