@@ -51,12 +51,14 @@ mod transfer_queue;
 mod backup;
 mod repeat;
 mod archive_edits;
-use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat, ArchivePassword, ZipAes};
+use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat, ArchivePassword, TrashedItem, ZipAes};
 mod columns;
 mod remote;
 mod reveal;
 mod identity;
 mod ultimate;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use ultimate::process::run_live_child;
 #[cfg(windows)]
 pub(crate) use ultimate::tray_controls;
 mod assembly64;
@@ -144,6 +146,7 @@ pub enum Action {
     CalculateSha256(PathBuf),
     UserGuide,
     Help,
+    Feedback,
     About,
     Changelog,
     CommandFinder,
@@ -395,7 +398,7 @@ enum Modal {
 /// What Ctrl+Z takes back.
 enum Undo {
     /// Items the last recycle moved to the bin.
-    Recycle(Vec<PathBuf>),
+    Recycle(Vec<TrashedItem>),
     /// (old, new) paths of the last group rename.
     Rename(Vec<(PathBuf, PathBuf)>),
     /// (from, to) paths of the items the last move put elsewhere.
@@ -486,6 +489,9 @@ impl PlaceEditor {
     fn new(index: Option<usize>, place: Place, from_settings: bool) -> Box<PlaceEditor> {
         let (tab, lib) = match place.icon.as_deref() {
             None => (IconTab::Builtin, iconsrc::system_lib("imageres.dll")),
+            #[cfg(target_os = "linux")]
+            Some(iconsrc::SHELL) => (IconTab::Builtin, PathBuf::new()),
+            #[cfg(not(target_os = "linux"))]
             Some(iconsrc::SHELL) => (IconTab::Windows, iconsrc::system_lib("imageres.dll")),
             Some(spec) => {
                 let (file, _) = iconsrc::split_spec(spec);
@@ -860,13 +866,28 @@ impl MonkeyCommanderApp {
     }
 
     fn with_settings(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, settings: Settings) -> Self {
-        let home = config::home();
+        #[cfg(all(target_os = "linux", feature = "live-benchmark"))]
+        if std::env::var_os("MC_BENCH_PORTS").is_some() {
+            use eframe::glow::HasContext;
+            if let Some(gl) = &cc.gl {
+                // SAFETY: eframe has made this window's GL context current.
+                let renderer = unsafe { gl.get_parameter_string(eframe::glow::RENDERER) };
+                let backend = if crate::linux_display::is_wayland(cc) { "wayland" } else { "x11" };
+                let path = config::config_root().unwrap().join(format!("renderer-{}", std::process::id()));
+                let _ = std::fs::write(path, format!("{backend} / {renderer}"));
+            }
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        let viewer = ultimate::process::is_child();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let viewer = false;
+        let home = if viewer { PathBuf::new() } else { config::home() };
         theme::apply(&cc.egui_ctx, &settings.appearance);
         hotkeys::configure_quit(&cc.egui_ctx);
         hotkeys::install(hotkeys::Keymap::with_overrides(&settings.hotkeys));
         let archive_prompts = monkey_commander_infra::archive::passwords::install(waker(&cc.egui_ctx));
         let services = monkey_commander_infra::services(waker(&cc.egui_ctx));
-        let drives = services.fs.drives();
+        let drives = if viewer { Vec::new() } else { services.fs.drives() };
         let right_start = drives.first().cloned().unwrap_or_else(|| home.clone());
         let mk = |path: PathBuf| {
             let mut p = Panel::new(path, settings.show_hidden, services.clone());
@@ -931,7 +952,7 @@ impl MonkeyCommanderApp {
             undo: None,
             open_after: Vec::new(),
             archive_edits: Vec::new(),
-            drive_watch: Some(monkey_commander_infra::drives::DriveWatch::start(std::time::Duration::from_millis(700), {
+            drive_watch: (!viewer).then(|| monkey_commander_infra::drives::DriveWatch::start(std::time::Duration::from_millis(700), {
                 let waker = services.waker.clone();
                 move || waker.wake()
             })),
@@ -1254,6 +1275,8 @@ impl MonkeyCommanderApp {
     }
 
     fn save_settings(&mut self) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if ultimate::process::defer_child_save() { return; }
         if let Err(e) = self.settings.save() {
             self.toast(trf!("Не удалось сохранить настройки: {e}", "Failed to save settings: {e}"), true);
         }
@@ -1465,6 +1488,15 @@ impl MonkeyCommanderApp {
             self.toast("Safe Mode · Read only. File changes are blocked.", true);
             return;
         }
+        #[cfg(target_os = "linux")]
+        if matches!(a, Action::Rename | Action::MultiRename | Action::Move | Action::Delete |
+            Action::DeletePermanent | Action::ClipboardCut)
+            && self.ap_ref().targets().iter().any(|p| remote::linux_smb::protects(p))
+        {
+            self.toast(tr!("Нельзя изменить корень общей папки. Сначала откройте её.",
+                "Open the share first. Its mount point cannot be changed."), true);
+            return;
+        }
         if self.ap_ref().lists_roots() && matches!(a, Action::Pack(_) | Action::ConvertImages) {
             self.toast(tr!("Сначала откройте папку", "Open a folder first"), true);
             return;
@@ -1483,6 +1515,11 @@ impl MonkeyCommanderApp {
         }
         // a server folder we are not logged in to (favorite, typed path, history): log in first
         if let Action::GoTo(p) = &a {
+            #[cfg(target_os = "linux")]
+            if remote::linux_smb::is_address(p) {
+                self.open_connect(Some(p));
+                return;
+            }
             if let Some((site, _)) = monkey_commander_domain::remote::split(p).filter(|_| is_device(p)) {
                 if !monkey_commander_infra::net::is_connected(&site) {
                     self.toast(trf!("Устройство «{}» не подключено", "Device “{}” is not connected", site.host), true);
@@ -1538,6 +1575,9 @@ impl MonkeyCommanderApp {
             }
             Action::CancelSizes => self.ap().folder_sizes.stop(),
             Action::Help => self.modal = Modal::Help,
+            Action::Feedback => ctx.open_url(egui::OpenUrl::new_tab(
+                "https://feedback.monkeytactics.com/?app=monkey-commander",
+            )),
             Action::UserGuide => {
                 if let Err(error) = manual::open(ctx) {
                     self.toast(trf!("Не удалось открыть руководство: {error}", "Could not open the user guide: {error}"), true);
@@ -1556,7 +1596,13 @@ impl MonkeyCommanderApp {
                 self.open_connect(server.as_deref());
             }
             Action::ConnectSaved { index, wake } => self.connect_saved(index, wake),
-            Action::Disconnect => self.disconnect_current(),
+            Action::Disconnect => {
+                #[cfg(target_os = "linux")]
+                if let Some(site) = remote::linux_smb::session_for(&self.ap_ref().path, &self.nas_sessions).cloned() {
+                    return self.disconnect_nas(site, ctx);
+                }
+                self.disconnect_current();
+            }
             Action::Assembly64 => self.open_assembly(),
             Action::EditConnection(index) => self.edit_connection(index),
             Action::UltimateLibrary(site) => {
@@ -1594,7 +1640,13 @@ impl MonkeyCommanderApp {
             Action::CreateBlankD64 | Action::CreateBlankTapecart => self.open_blank_image(a == Action::CreateBlankTapecart),
             Action::UltimateDiskSet(paths) => self.open_ultimate_disk_set(paths),
             Action::DisconnectNas(site) => self.disconnect_nas(site, ctx),
-            Action::DisconnectFrom(path) => self.disconnect_from(&path),
+            Action::DisconnectFrom(path) => {
+                #[cfg(target_os = "linux")]
+                if let Some(site) = remote::linux_smb::session_for(&path, &self.nas_sessions).cloned() {
+                    return self.disconnect_nas(site, ctx);
+                }
+                self.disconnect_from(&path);
+            }
             Action::TabClosed(path) => self.tab_closed(&path),
             Action::OpenInOtherPane(from, path) => self.open_in_other_pane(from, path),
             Action::Changelog => self.modal = Modal::Changelog(changelog::Browser::new()),
@@ -1602,9 +1654,9 @@ impl MonkeyCommanderApp {
             Action::FindFiles => self.open_find(),
             Action::FindDuplicates => self.open_duplicates(),
             Action::UndoDelete => match self.undo.take() {
-                Some(Undo::Recycle(originals)) => {
+                Some(Undo::Recycle(items)) => {
                     self.toast = None;
-                    self.enqueue(OpSpec::Restore { originals });
+                    self.enqueue(OpSpec::Restore { items });
                 }
                 Some(Undo::Move(pairs)) => {
                     self.toast = None;
@@ -2023,7 +2075,7 @@ impl MonkeyCommanderApp {
                     return;
                 }
                 // a server has no Recycle Bin
-                let permanent = archive_target.is_some() || a == Action::DeletePermanent || !fsops::HAS_RECYCLE_BIN || sources.iter().any(|s| is_remote(s));
+                let permanent = archive_target.is_some() || a == Action::DeletePermanent || !fsops::HAS_RECYCLE_BIN || sources.iter().any(|s| is_remote(s) || remote::is_mounted_smb(s));
                 self.modal = Modal::ConfirmDelete { sources, permanent, archive: archive_target };
             }
         }
@@ -2150,7 +2202,7 @@ impl MonkeyCommanderApp {
                 if new.exists() && old_name != name.to_lowercase() {
                     return Err(trf!("«{name}» уже существует", "“{name}” already exists"));
                 }
-                fs::rename(old, &new).map_err(|e| e.to_string())?;
+                monkey_commander_infra::rename::rename_item(old, &new).map_err(|e| e.to_string())?;
                 select = name.to_string();
             }
             InputKind::MoveInArchive(archive, sources) => {
@@ -2314,10 +2366,7 @@ impl MonkeyCommanderApp {
             let text = if f.cancelled { tr!("Операция отменена", "Operation cancelled").to_string() } else { f.result.unwrap_or_else(|e| e) };
             // even a failed or cancelled recycle may have moved some items already
             let undo = match f.spec {
-                OpSpec::Recycle { sources } => {
-                    let gone: Vec<PathBuf> = sources.into_iter().filter(|p| !p.exists()).collect();
-                    (!gone.is_empty()).then(|| Undo::Recycle(gone))
-                }
+                OpSpec::Recycle { .. } if !f.recycled.is_empty() => Some(Undo::Recycle(f.recycled)),
                 // likewise a partly done move can be taken back
                 OpSpec::Move { .. } if !f.moved.is_empty() => Some(Undo::Move(f.moved)),
                 _ => None,
@@ -2571,7 +2620,7 @@ impl MonkeyCommanderApp {
                     if let Some(action) = remote::connection_shortcuts(
                         ui, identity::Directory { saved: &self.settings.connections, live: &self.ultimate_sessions },
                         &cur, labels, w,
-                        self.sidebar_login.as_ref(),
+                        self.sidebar_login.as_ref(), &self.nas_sessions,
                         |profile| remote::connected_site(profile, &self.ultimate_sessions, &self.nas_sessions),
                         |ui, site| {
                             let target = self.ultimate_sessions.iter().find(|target| target.site == *site)?;
@@ -3070,7 +3119,12 @@ impl MonkeyCommanderApp {
                                 close = true;
                             }
                             if ui.add_enabled_ui(!invalid_folder_name, |ui| jb_btn(ui, tr!("Экспорт…", "Export…"), false)).inner
-                                .on_hover_text(tr!("Сохранить настройки в файл для переноса на другой компьютер. Пароли остаются в диспетчере учётных данных Windows.", "Save settings to a file for another computer. Passwords stay in Windows Credential Manager."))
+                                .on_hover_text(if cfg!(target_os = "linux") {
+                                    tr!("Сохранить настройки в файл для переноса на другой компьютер. Сохранённые пароли и кодовые фразы остаются в связке ключей рабочего стола.",
+                                        "Save settings to a file for another computer. Saved passwords and passphrases stay in your desktop keyring.")
+                                } else {
+                                    tr!("Сохранить настройки в файл для переноса на другой компьютер. Пароли остаются в диспетчере учётных данных Windows.", "Save settings to a file for another computer. Passwords stay in Windows Credential Manager.")
+                                })
                                 .clicked()
                             {
                                 transfer = Some(Transfer::Export);
@@ -3192,7 +3246,12 @@ impl MonkeyCommanderApp {
 
                     // source tabs
                     ui.horizontal(|ui| {
-                        for (t, label) in [(IconTab::Builtin, tr!("Стандартные", "Standard")), (IconTab::Windows, tr!("Значки Windows", "Windows icons")), (IconTab::File, tr!("Свой файл", "Custom file"))] {
+                        for (t, label) in [
+                            (IconTab::Builtin, tr!("Стандартные", "Standard")),
+                            #[cfg(not(target_os = "linux"))]
+                            (IconTab::Windows, tr!("Значки Windows", "Windows icons")),
+                            (IconTab::File, tr!("Свой файл", "Custom file")),
+                        ] {
                             if pill(ui, label, ed.tab == t).clicked() && ed.tab != t {
                                 ed.tab = t;
                                 ed.page = 0;
@@ -3282,7 +3341,11 @@ impl MonkeyCommanderApp {
                                             }
                                         }
                                     }
-                                    ui.label(RichText::new(tr!("ico, png, jpg, svg, bmp, gif, webp, а также exe и dll", "ico, png, jpg, svg, bmp, gif, webp, as well as exe and dll")).size(12.5).color(MUTED()));
+                                    #[cfg(target_os = "linux")]
+                                    let formats = "ico, png, jpg, jpeg, svg, bmp, gif, webp";
+                                    #[cfg(not(target_os = "linux"))]
+                                    let formats = tr!("ico, png, jpg, svg, bmp, gif, webp, а также exe и dll", "ico, png, jpg, svg, bmp, gif, webp, as well as exe and dll");
+                                    ui.label(RichText::new(formats).size(12.5).color(MUTED()));
                                 });
                                 ui.add_space(8.0);
                                 let own_lib = iconsrc::is_resource_file(&ed.lib)
@@ -3587,8 +3650,10 @@ impl MonkeyCommanderApp {
                         (tr!("Удалить из архива", "Delete from archive"), trf!("Удалить {n} из «{}»?", "Permanently delete {n} from “{}”?", path.file_name().unwrap_or_default().to_string_lossy()))
                     } else if permanent {
                         (tr!("Удалить навсегда", "Delete permanently"), trf!("{n} будет удалено без возможности восстановления", "{n} will be deleted permanently"))
+                    } else if cfg!(target_os = "linux") {
+                        (hotkeys::recycle_label(), trf!("Переместить {n} в корзину?", "Move {n} to Trash?"))
                     } else {
-                        (tr!("Удалить в корзину", "Move to Recycle Bin"), trf!("{n} будет перемещено в корзину Windows", "{n} will be moved to the Windows Recycle Bin"))
+                        (hotkeys::recycle_label(), trf!("{n} будет перемещено в корзину Windows", "{n} will be moved to the Windows Recycle Bin"))
                     };
                     dialog_header(ui, Glyph::Trash, RED, title, Some(&sub));
                     for s in sources.iter().take(6) {
@@ -3603,13 +3668,22 @@ impl MonkeyCommanderApp {
                         tr!("Папки будут удалены со всем содержимым.", "Selected folders and all their contents will be deleted.")
                     } else if permanent {
                         tr!("Это действие нельзя отменить.", "This action cannot be undone.")
+                    } else if cfg!(target_os = "linux") {
+                        tr!("Для восстановления нажмите «Отменить» (Ctrl+Z) или откройте корзину в файловом менеджере. Если корзина недоступна, файлы останутся на месте.", "Use Undo (Ctrl+Z) or open Trash in your file manager to restore items. If Trash is unavailable, the items stay in place.")
                     } else {
                         tr!("Файлы можно будет восстановить из корзины. Shift+Del — удалить навсегда.", "Files can be restored from the Recycle Bin. Shift+Del — delete permanently.")
                     };
                     ui.label(RichText::new(note).color(MUTED()).size(13.0));
                     ui.add_space(14.0);
                     buttons_row(ui, |ui| {
-                        if btn(ui, if permanent { tr!("Удалить", "Delete") } else { tr!("В корзину", "To Recycle Bin") }, RED, Color32::WHITE).clicked() {
+                        let label = if permanent {
+                            tr!("Удалить", "Delete")
+                        } else if cfg!(target_os = "linux") {
+                            hotkeys::recycle_label()
+                        } else {
+                            tr!("В корзину", "To Recycle Bin")
+                        };
+                        if btn(ui, label, RED, Color32::WHITE).clicked() {
                             submit = true;
                         }
                         if btn(ui, tr!("Отмена", "Cancel"), INPUT_BG(), TEXT()).clicked() {
@@ -4093,6 +4167,8 @@ impl eframe::App for MonkeyCommanderApp {
             self.hwnd = crate::dnd::window_handle(frame);
         }
         self.poll_disk_restores();
+        #[cfg(all(any(windows, target_os = "linux"), feature = "live-benchmark"))]
+        self.benchmark_live(ctx);
         self.tray_frame(ctx);
         let close = ctx.input(|i| i.viewport().close_requested());
         if close && !self.allow_close && self.settings.close_to_tray && !self.exit_requested && crate::tray::icon_shown() {
@@ -4215,6 +4291,11 @@ impl eframe::App for MonkeyCommanderApp {
 /// Folder to reopen for a saved tab: the nearest one that still exists. Network paths
 /// are kept as they are — checking a dead share could hang the start.
 fn restorable(path: &std::path::Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if remote::is_mounted_smb(path) || remote::linux_smb::is_address(path) {
+        // Never touch a possibly disconnected FUSE path on the startup thread.
+        return PathBuf::new();
+    }
     if path.as_os_str().is_empty() || path.to_string_lossy().starts_with(r"\\") || is_smb_server(path) {
         return path.to_path_buf();
     }
@@ -5606,7 +5687,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                                 (tr!("Добавить в ZIP-архив…\tAlt+F5", "Add to ZIP archive…\tAlt+F5"), Glyph::Archive, Action::Pack(ArchiveFormat::Zip)),
                                 (tr!("Конвертировать изображения…\tCtrl+Shift+E", "Convert images…\tCtrl+Shift+E"), Glyph::Image, Action::ConvertImages),
                                 (fav, Glyph::Star, Action::AddFavorite),
-                                (tr!("Удалить в корзину\tDel", "Move to Recycle Bin\tDel"), Glyph::Trash, Action::Delete),
+                                (menubar::delete_label(&panel.path), Glyph::Trash, Action::Delete),
                                 (tr!("Удалить навсегда\tShift+Del", "Delete permanently\tShift+Del"), Glyph::Close, Action::DeletePermanent),
                                 (tr!("Новая папка\tF7", "New folder\tF7"), Glyph::FolderPlus, Action::MkDir),
                                 (tr!("Новый файл\tF9", "New file\tF9"), Glyph::Document, Action::NewFile),

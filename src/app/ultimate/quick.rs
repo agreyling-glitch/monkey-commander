@@ -2,8 +2,8 @@
 //! script before sending so an unsupported character cannot leave half a line.
 use super::*;
 use crate::config::QuickCommand;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 pub(super) const TITLE: &str = "Quick Commands…";
 const SPECIAL: &[&str] = &[
@@ -201,7 +201,8 @@ mod tests {
         let steps = script(&presets[0]).unwrap();
         assert_eq!(steps[0], Tap(vec!["l"]));
         assert_eq!(steps[4], Tap(vec!["left_shift", "2"]));
-        assert!(steps.contains(&Wait(8000)));
+        assert_eq!(&steps[11..14], &[Tap(vec!["return"]), Wait(250), WaitReady]);
+        assert!(script(&presets[2]).unwrap().contains(&WaitReady));
         assert!(steps.ends_with(&[
             Tap(vec!["r"]),
             Tap(vec!["u"]),
@@ -245,25 +246,101 @@ mod tests {
     }
 
     #[test]
+    fn wait_ready_needs_a_stable_prompt_and_sends_no_keys_of_its_own() {
+        let command = QuickCommand {
+            text: "{wait ready}\r\nRUN".into(),
+            ..Default::default()
+        };
+        let steps = script(&command).unwrap();
+        assert_eq!(steps[0], WaitReady);
+        let progress = Progress::default();
+        let (_tx, rx) = mpsc::channel();
+        let mut polls = [true, false, true, true].into_iter();
+        let mut sent = Vec::new();
+        send_steps(
+            steps,
+            rx,
+            &progress,
+            || {
+                assert!(progress.waiting_ready.load(Ordering::Relaxed));
+                assert_eq!(progress.sent.load(Ordering::Relaxed), 0);
+                Ok(polls.next().unwrap())
+            },
+            |keys| {
+                sent.push(keys);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(polls.len(), 0);
+        assert_eq!(sent, [["r"], ["u"], ["n"], ["return"]]);
+        assert_eq!(progress.sent.load(Ordering::Relaxed), 4);
+        assert!(!progress.waiting_ready.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn wait_ready_stops_on_error_timeout_or_cancellation() {
+        for cancel in [false, true] {
+            let (tx, rx) = mpsc::channel();
+            let progress = Progress::default();
+            let result = send_steps(
+                vec![WaitReady, Tap(vec!["r"])],
+                rx,
+                &progress,
+                || {
+                    if cancel {
+                        tx.send(()).unwrap();
+                        Ok(true)
+                    } else {
+                        Err("BASIC error".into())
+                    }
+                },
+                |_| panic!("sent after failed wait"),
+            );
+            let why = result.unwrap_err();
+            assert!(why.contains(if cancel { "Stopped." } else { "BASIC error" }));
+            assert!(!progress.waiting_ready.load(Ordering::Relaxed));
+        }
+        let (_tx, rx) = mpsc::channel();
+        assert!(
+            wait_ready(&rx, Duration::from_millis(5), || Ok(false))
+                .unwrap_err()
+                .contains("Timed out")
+        );
+    }
+
+    #[test]
     fn stop_interrupts_delays_and_failed_keys_are_not_retried() {
         let (tx, rx) = mpsc::channel();
-        let n = AtomicUsize::new(0);
+        let n = Progress::default();
         let steps = vec![Tap(vec!["a"]), Wait(60000), Tap(vec!["b"])];
         assert!(
-            send_steps(steps, rx, &n, |_| {
-                tx.send(()).unwrap();
-                Ok(())
-            })
+            send_steps(
+                steps,
+                rx,
+                &n,
+                || unreachable!(),
+                |_| {
+                    tx.send(()).unwrap();
+                    Ok(())
+                }
+            )
             .is_err()
         );
-        assert_eq!(n.load(Ordering::Relaxed), 1);
+        assert_eq!(n.sent.load(Ordering::Relaxed), 1);
         let (_tx, rx) = mpsc::channel();
         let mut attempts = 0;
         assert!(
-            send_steps(vec![Tap(vec!["a"]), Tap(vec!["b"])], rx, &n, |_| {
-                attempts += 1;
-                Err("offline".into())
-            })
+            send_steps(
+                vec![Tap(vec!["a"]), Tap(vec!["b"])],
+                rx,
+                &n,
+                || unreachable!(),
+                |_| {
+                    attempts += 1;
+                    Err("offline".into())
+                }
+            )
             .is_err()
         );
         assert_eq!(attempts, 1);
@@ -274,6 +351,7 @@ mod tests {
 enum Step {
     Tap(Vec<&'static str>),
     Wait(u32),
+    WaitReady,
 }
 
 fn script(c: &QuickCommand) -> Result<Vec<Step>, String> {
@@ -293,12 +371,18 @@ fn script(c: &QuickCommand) -> Result<Vec<Step>, String> {
         {
             let token = token.trim().to_ascii_uppercase();
             if let Some(ms) = token.strip_prefix("WAIT ") {
+                if ms.trim() == "READY" {
+                    steps.push(Step::WaitReady);
+                    continue;
+                }
                 let ms = ms
                     .trim()
                     .parse::<u32>()
                     .ok()
                     .filter(|n| *n <= 60000)
-                    .ok_or_else(|| format!("Line {number} needs a wait of 0–60000 ms."))?;
+                    .ok_or_else(|| {
+                        format!("Line {number} needs WAIT READY or a wait of 0–60000 ms.")
+                    })?;
                 steps.push(Step::Wait(ms));
                 continue;
             }
@@ -345,32 +429,73 @@ fn script(c: &QuickCommand) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
+#[derive(Default)]
+struct Progress {
+    sent: AtomicUsize,
+    waiting_ready: AtomicBool,
+}
+
 struct Job {
     cancel: mpsc::Sender<()>,
     result: Receiver<Result<(), String>>,
-    progress: Arc<AtomicUsize>,
+    progress: Arc<Progress>,
     total: usize,
+}
+
+fn wait(cancel: &Receiver<()>, delay: Duration) -> Result<(), String> {
+    match cancel.recv_timeout(delay) {
+        Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
+        _ => Err("Stopped. Keys already sent remain on the C64.".to_owned()),
+    }
+}
+
+fn wait_ready(
+    cancel: &Receiver<()>,
+    timeout: Duration,
+    mut ready: impl FnMut() -> Result<bool, String>,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let mut previous = false;
+    // Require two successive idle prompts so we never type into a screen
+    // that was still being updated when the editor state was sampled.
+    while Instant::now() < deadline {
+        let current = ready().map_err(|e| format!("Stopped while waiting for READY. {e}"))?;
+        wait(cancel, Duration::ZERO)?; // Stop may arrive during a memory read.
+        if Instant::now() >= deadline {
+            break;
+        }
+        if current && previous {
+            return Ok(());
+        }
+        previous = current;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        wait(cancel, Duration::from_millis(250).min(remaining))?;
+    }
+    Err("Timed out waiting for BASIC READY. Check the C64 screen before retrying.".into())
 }
 
 fn send_steps(
     steps: Vec<Step>,
     cancel: Receiver<()>,
-    progress: &AtomicUsize,
+    progress: &Progress,
+    mut ready: impl FnMut() -> Result<bool, String>,
     mut tap: impl FnMut(Vec<&'static str>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let wait = |ms| match cancel.recv_timeout(Duration::from_millis(ms)) {
-        Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
-        _ => Err("Stopped. Keys already sent remain on the C64.".to_owned()),
-    };
     // Let Live View release held host keys before the first tap.
-    wait(120)?;
+    wait(&cancel, Duration::from_millis(120))?;
     for step in steps {
         match step {
-            Step::Wait(ms) => wait(ms.into())?,
+            Step::Wait(ms) => wait(&cancel, Duration::from_millis(ms.into()))?,
+            Step::WaitReady => {
+                progress.waiting_ready.store(true, Ordering::Relaxed);
+                let result = wait_ready(&cancel, Duration::from_secs(60), &mut ready);
+                progress.waiting_ready.store(false, Ordering::Relaxed);
+                result?;
+            }
             Step::Tap(keys) => {
                 tap(keys)?;
-                progress.fetch_add(1, Ordering::Relaxed);
-                wait(90)?;
+                progress.sent.fetch_add(1, Ordering::Relaxed);
+                wait(&cancel, Duration::from_millis(90))?;
             }
         }
     }
@@ -595,7 +720,7 @@ impl Panel {
             return;
         }
         let total = steps.iter().filter(|s| matches!(s, Step::Tap(_))).count();
-        let progress = Arc::new(AtomicUsize::new(0));
+        let progress = Arc::new(Progress::default());
         let count = progress.clone();
         let client = self.target.client.clone();
         let (cancel, rx) = mpsc::channel();
@@ -603,7 +728,13 @@ impl Panel {
         match std::thread::Builder::new()
             .name("c64-commands".into())
             .spawn(move || {
-                let _ = tx.send(send_steps(steps, rx, &count, |keys| client.menu_tap(keys)));
+                let _ = tx.send(send_steps(
+                    steps,
+                    rx,
+                    &count,
+                    || client.basic_ready(),
+                    |keys| client.menu_tap(keys),
+                ));
             }) {
             Ok(_) => {
                 self.message = format!("Sending {}", c.name);
@@ -989,8 +1120,9 @@ impl Panel {
                             ui.menu_button("Insert key or wait", |ui| {
                                 ui.set_width(150.);
                                 menu_scroll(ui, |ui| {
-                                    for token in SPECIAL.iter().copied().chain(["WAIT 1000"]) {
-                                        if ui.button(token).clicked() {
+                                    for token in ["WAIT READY", "WAIT 1000"].into_iter().chain(SPECIAL.iter().copied()) {
+                                        let label = if token == "WAIT READY" { "Wait for READY" } else { token };
+                                        if ui.button(label).clicked() {
                                             if !self.draft.text.is_empty()
                                                 && !self.draft.text.ends_with('\n')
                                             {
@@ -1004,9 +1136,9 @@ impl Panel {
                             })
                             .response
                             .on_hover_text(
-                                "Put {WAIT 1000} on its own line to pause for one second.",
+                                "Use {WAIT READY} to wait up to 60 seconds for the BASIC prompt, or {WAIT 1000} to pause for one second.",
                             );
-                        });
+                        }).response.on_disabled_hover_text("Turn off Plain text only to insert keys or waits.");
                     });
                 });
                 ui.separator();
@@ -1123,15 +1255,17 @@ impl Panel {
         ui.spacing_mut().button_padding = vec2(10., 4.);
         self.header(ui);
         if let Some(job) = &self.job {
-            let sent = job.progress.load(Ordering::Relaxed);
+            let sent = job.progress.sent.load(Ordering::Relaxed);
+            let label = if job.progress.waiting_ready.load(Ordering::Relaxed) {
+                "Waiting for BASIC READY…".to_owned()
+            } else {
+                format!("{sent} / {}", job.total)
+            };
             ui.horizontal(|ui| {
                 if ui.button("Stop sending").clicked() {
                     let _ = job.cancel.send(());
                 }
-                ui.add(
-                    egui::ProgressBar::new(sent as f32 / job.total as f32)
-                        .text(format!("{sent} / {}", job.total)),
-                );
+                ui.add(egui::ProgressBar::new(sent as f32 / job.total as f32).text(label));
             });
         }
         if let Some(c) = self.confirm_new.clone() {

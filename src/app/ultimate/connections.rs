@@ -270,7 +270,7 @@ impl Review {
             streams: app
                 .detached_ultimate
                 .iter()
-                .filter_map(|d| Some(d.live_screen.as_ref()?.control_target.site.clone()))
+                .filter_map(|d| Some(d.live_target()?.site.clone()))
                 .collect(),
             timers,
         }
@@ -348,6 +348,10 @@ impl MonkeyCommanderApp {
             return Some("Finish the pending Ultimate command first.");
         }
         for d in &self.detached_ultimate {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(reason) = d.viewer.as_ref().and_then(|v| v.offline_reason()) {
+                return Some(reason);
+            }
             if let Some(l) = &d.live_screen {
                 if l.stream_failure().is_some() {
                     return Some(
@@ -387,6 +391,10 @@ impl Hub {
         }
         app.sid_player.pause_timers();
         for d in &mut app.detached_ultimate {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(v) = &d.viewer {
+                v.send(process::Command::Close);
+            }
             if let Some(l) = &mut d.live_screen {
                 d.live_information = false;
                 l.profile_open = false;
@@ -407,7 +415,11 @@ impl Hub {
         if let Some(error) = app
             .detached_ultimate
             .iter()
-            .find_map(|d| d.live_screen.as_ref()?.stream_failure())
+            .find_map(|d| {
+                #[cfg(any(windows, target_os = "linux"))]
+                if let Some(v) = &d.viewer {return v.status.failure.clone();}
+                d.live_screen.as_ref()?.stream_failure()
+            })
         {
             self.error = format!("Still online. Live View could not confirm the stop. {error}");
             self.stopping = false;
@@ -416,7 +428,7 @@ impl Hub {
         if app
             .detached_ultimate
             .iter()
-            .any(|d| d.live_screen.is_some())
+            .any(|d| d.has_live_screen())
         {
             if self
                 .stop_started

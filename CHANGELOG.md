@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-30
+
+### Added
+
+- Monkey Commander is now available for Linux x86-64 on Wayland and X11. Extract the archive and run `./monkey-commander`. The package includes a setup guide and an optional desktop launcher.
+- Windows and Linux packages and their SHA-256 checksums have versioned links on `downloads.monkeytactics.com`. Existing download links continue to work.
+- **Help → Feedback / Report a bug…** opens the feedback form in your browser with Monkey Commander selected. Use it to report a bug, request a feature or send feedback.
+- On Linux, **Ctrl+K → SMB** lets you browse and filter shares on a server or open a shared folder directly. Save a server or folder for next time. **F5** and **F6** can copy or move files to new names on the share.
+- On Linux, saved connections can now reuse passwords and SFTP key passphrases from the desktop keyring. Settings and exports leave these out.
+- On Linux, **Delete** and **F8** move local files and folders to the desktop Trash. If Trash is unavailable, the item stays in place. **Undo** and **Ctrl+Z** restore the exact item without replacing an existing file. Duplicate media scans skip Trash and offer **Move to Trash** for extra copies.
+- Quick Commands can wait for the C64 BASIC prompt with **Insert key or wait → Wait for READY** (`{WAIT READY}`). The stock load-and-run and directory presets use it before RUN and LIST. A BASIC error, a failed read or a 60-second timeout stops the macro.
+- Live View’s **Stream → Performance diagnostics** shows estimated audio output latency and a running audio underrun count for each C64 on Windows and Linux.
+- On Windows and Linux, each C64 Ultimate opens Live View in a separate process. Reopening the same machine reuses its window. Closing one viewer leaves the others running.
+- The [Monkey Commander privacy policy](https://commander.monkeytactics.com/privacy) explains what the Windows app saves, when it connects to devices and online services, and how to remove saved data. Open it from the website footer.
+- The Assembly64 browser, website, user guide and third-party notices now explain where catalogue files come from and remind you to check your rights before downloading, using or sharing them.
+- The Live View and Shortcuts chapters now explain how to send RUN/STOP + RESTORE. The Live View table lists F9 and F12 separately.
+
+### Fixed
+
+- Upgrading from 0.17.0 refreshes the original Getting started and C64 Ultimate guide chapters while preserving personal edits.
+- The Linux x86-64 build now targets glibc 2.35. Linux Mint 21.3 no longer prints a missing `GLIBC_2.39` warning at startup.
+- **Ctrl+K** rejects passwords embedded in server addresses. Changing the SFTP key file or forgetting a login clears the recalled secret. Saving a duplicate profile can no longer erase an existing login from **+ New**.
+- **Find Ultimate devices** opens a larger window with one entry per C64, Ethernet and Wi-Fi addresses side by side and a **Scan again** button. On Windows and Linux, if the C64 replies over Wi-Fi, discovery can find its wired address by hostname and verify it against the device ID and Ethernet MAC.
+- Linux Live View requests a 1,024-frame audio buffer in VirtualBox to reduce recurring sound dropouts. It falls back to the device default if the request fails.
+- On Wayland desktops where apps draw their own title bars, the file manager and each Live View now show window titles. Each viewer displays the C64 name or address.
+- On Wayland, focused text fields such as the filename in **Create ZIP archive** no longer trigger constant redraws while waiting for input.
+- On Wayland in VirtualBox with VMSVGA, the file manager and each Live View now use software rendering to prevent black windows during previews, dialogs and extended streaming. Explicit Mesa renderer choices still apply to both.
+- On Linux, **Tools → Find duplicate photos and videos** stops continuously redrawing while waiting for a folder, scan or preview.
+- Linux Save dialogs now fill in the suggested filename even when the file is new. You can accept it or type a different name.
+- On Linux, **Help → User guide** uses the desktop portal to open the bundled guide in the default browser, including when Monkey Commander starts under XWayland.
+- On Linux, Open and Save dialogs now work for settings, C64 media, checkpoints, palettes and library transfers. You can also browse for SSH keys, custom icons and a local VICE executable. Live View asks for a recording folder when no capture destination is enabled.
+- On Linux, **Capture → Capture to folder** now opens the folder picker so Live View can save screenshots as timestamped PNG files.
+- On native Wayland, Live View keeps updating in full screen even when the desktop stops redrawing the file manager behind it. F11 returns to the window without restarting the stream.
+- On Linux, maximizing Live View over the file manager no longer stalls the preview on Ubuntu Wayland or slows it to one frame per second on XWayland, including with Vintage Monitor enabled.
+- **Lights off** now disables Auto SID as well as the lighting effect, so music cannot keep the case or keyboard pulsing. **Restore lights** restores both settings for each zone.
+- On Linux, creating folders and renaming files inside archives now preserves accented names such as `Café` and `naïve.txt`.
+
 ## [0.17.0] — 2026-12-28
 
 ### Added

@@ -366,7 +366,9 @@ impl MonkeyCommanderApp {
             }
             return true;
         }
-        if esc {
+        if esc && egui::Popup::is_id_open(ctx, view::rights_popup()) {
+            egui::Popup::close_id(ctx, view::rights_popup());
+        } else if esc {
             b.finish_request();
             return false;
         }
@@ -610,7 +612,9 @@ mod tests {
                         }
                     }
                     for key in [
+                        tr!("Каталог от", "Catalogue by"),
                         "Assembly64",
+                        tr!("Источники и права", "Sources & rights"),
                         "Top games",
                         tr!("Папка загрузки…", "Download folder…"),
                         ["HVSC", "Sample release", "sample.sid"][mode],

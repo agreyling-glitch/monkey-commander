@@ -7,6 +7,44 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// GVfs is shared with other clients. A prior existence check alone cannot
+/// prevent a normal Unix rename from replacing another user's file.
+pub fn rename_item(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use crate::fsops::linux_smb;
+        use std::{ffi::CString, io, os::unix::ffi::OsStrExt};
+        for path in [from, to] {
+            linux_smb::check_item(path).map_err(io::Error::other)?;
+        }
+        if linux_smb::on_share(from) || linux_smb::on_share(to) {
+            for path in [from, to] {
+                linux_smb::check_mount(path)?;
+                crate::safe_write::check_target(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            }
+            let from = CString::new(from.as_os_str().as_bytes())?;
+            let to = CString::new(to.as_os_str().as_bytes())?;
+            // SAFETY: both strings are NUL-terminated and live for this call.
+            let result = unsafe {
+                libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE)
+            };
+            if result == 0 { return Ok(()); }
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(libc::EINVAL | libc::ENOSYS | libc::EOPNOTSUPP) => io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    monkey_commander_domain::tr!(
+                        "Общая папка не поддерживает безопасное переименование. Используйте F6 и укажите новое имя.",
+                        "This share cannot rename safely. Use F6 and enter a new name."
+                    ),
+                ),
+                _ => error,
+            });
+        }
+    }
+    fs::rename(from, to)
+}
+
 fn key(p: &Path) -> String {
     p.to_string_lossy().to_lowercase()
 }
@@ -19,7 +57,7 @@ fn temp_name(p: &Path, i: usize) -> PathBuf {
 /// Undo `done` (pairs already renamed `from → to`), newest first; best effort.
 fn roll_back(done: &[(PathBuf, PathBuf)]) {
     for (from, to) in done.iter().rev() {
-        let _ = fs::rename(to, from);
+        let _ = rename_item(to, from);
     }
 }
 
@@ -52,7 +90,7 @@ pub fn rename_batch(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBu
                 roll_back(&done);
                 return Err(trf!("«{}» уже существует. Изменения отменены", "“{}” already exists. Changes reverted", to.display()));
             }
-            fs::rename(from, to).map_err(|e| fail(&done, from, e))?;
+            rename_item(from, to).map_err(|e| fail(&done, from, e))?;
             done.push((from.clone(), to.clone()));
         }
         return Ok(done);
@@ -62,7 +100,7 @@ pub fn rename_batch(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBu
     let mut temps = Vec::with_capacity(pairs.len());
     for (i, (from, _)) in pairs.iter().enumerate() {
         let tmp = temp_name(from, i);
-        fs::rename(from, &tmp).map_err(|e| fail(&done, from, e))?;
+        rename_item(from, &tmp).map_err(|e| fail(&done, from, e))?;
         done.push((from.clone(), tmp.clone()));
         temps.push(tmp);
     }
@@ -71,7 +109,7 @@ pub fn rename_batch(pairs: &[(PathBuf, PathBuf)]) -> Result<Vec<(PathBuf, PathBu
             roll_back(&done);
             return Err(trf!("«{}» уже существует. Изменения отменены", "“{}” already exists. Changes reverted", to.display()));
         }
-        fs::rename(tmp, to).map_err(|e| fail(&done, from, e))?;
+        rename_item(tmp, to).map_err(|e| fail(&done, from, e))?;
         done.push((tmp.clone(), to.clone()));
     }
     Ok(pairs)

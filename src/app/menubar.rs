@@ -14,6 +14,31 @@ mod commands;
 pub(super) use commands::{Finder, context_item, context_item_sized, context_option, group_heading};
 use commands::{Menu, CommandList};
 
+pub(super) fn delete_label(folder: &Path) -> &'static str {
+    if cfg!(target_os = "linux") {
+        if is_remote(folder) || remote::is_mounted_smb(folder) {
+            return tr!("Удалить…", "Delete…");
+        }
+        if monkey_commander_infra::archive::location(folder).is_some() {
+            return tr!("Удалить из архива…", "Delete from archive…");
+        }
+    }
+    hotkeys::recycle_label()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn trash_label_is_for_local_folders_only() {
+    let dir = std::env::temp_dir();
+    assert_eq!(delete_label(&dir), tr!("Переместить в корзину", "Move to Trash"));
+    assert_eq!(delete_label(Path::new("sftp://user@host/photos")), tr!("Удалить…", "Delete…"));
+    let zip = dir.join(format!("monkey-commander-trash-menu-{}.zip", std::process::id()));
+    std::fs::File::create_new(&zip).unwrap();
+    let label = delete_label(&zip);
+    std::fs::remove_file(zip).unwrap();
+    assert_eq!(label, tr!("Удалить из архива…", "Delete from archive…"));
+}
+
 /// One top-level entry of the bar with its drop-down.
 pub(super) fn top_menu(ui: &mut Ui, title: &str, width: f32, add: impl FnOnce(&mut Ui)) {
     dropdown(ui, title, None, width, Default::default(), add);
@@ -204,6 +229,8 @@ impl MonkeyCommanderApp {
         let browsing_shares = is_smb_server(&self.ap_ref().path);
         let folder_actions = !is_pc && !browsing_shares;
         let on_server = remote::site_for(&self.ap_ref().path).is_some() && !monkey_commander_domain::remote::is_device(&self.ap_ref().path);
+        #[cfg(target_os = "linux")]
+        let on_server = on_server || remote::linux_smb::session_for(&self.ap_ref().path, &self.nas_sessions).is_some();
         let on_sftp = super::remote::is_sftp(&self.ap_ref().path);
         let (dual, hidden, queue_open) = (self.settings.dual, self.settings.show_hidden, self.queue_open);
         let thumbnails = self.ap_ref().thumbnails;
@@ -236,7 +263,7 @@ impl MonkeyCommanderApp {
                 out.item(Glyph::Unpack, tr!("Распаковать архив…", "Extract archive…"), "Alt+F6", has_targets, Action::Unzip);
                 out.item(Glyph::Image, tr!("Конвертировать изображения…", "Convert images…"), "Ctrl+Shift+E", has_targets, Action::ConvertImages);
                 out.group(tr!("Удаление", "Remove"));
-                out.item(Glyph::Trash, tr!("Удалить в корзину", "Move to Recycle Bin"), "F8 / Del", has_targets, Action::Delete);
+                out.item(Glyph::Trash, delete_label(&self.ap_ref().path), "F8 / Del", has_targets, Action::Delete);
                 out.item(Glyph::Trash, tr!("Удалить навсегда", "Delete permanently"), "Shift+Del", has_targets, Action::DeletePermanent);
                 out.group(tr!("Дополнительно", "More"));
                 if cfg!(windows) { out.item(Glyph::Folder, tr!("Открыть в Проводнике", "Open in Explorer"), "", !is_pc, Action::OpenInExplorer); }
@@ -335,6 +362,7 @@ impl MonkeyCommanderApp {
                 out.item(Glyph::Book, tr!("История изменений", "Changelog"), "", true, Action::Changelog);
                 out.group(tr!("Приложение", "Application"));
                 out.item(Glyph::Refresh, tr!("Проверить обновления…", "Check for updates…"), "", update_enabled, Action::CheckUpdates);
+                out.item(Glyph::Feedback, tr!("Отзыв / Сообщить об ошибке…", "Feedback / Report a bug…"), "", true, Action::Feedback);
                 out.item(Glyph::AboutMonkey, tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
             }
         }

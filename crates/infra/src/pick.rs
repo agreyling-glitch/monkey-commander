@@ -1,7 +1,16 @@
-//! Native Windows file and folder pickers.
+//! Native file and folder pickers.
 
 use monkey_commander_domain::tr;
 use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::file_dialog_in;
+#[cfg(target_os = "linux")]
+pub use linux::key_file;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::icon_file;
 
 /// Pick a private key file, starting in `start` (or `~/.ssh`). `owner` — the
 /// window the dialog belongs to (0 for none).
@@ -40,7 +49,7 @@ pub fn key_file(owner: isize, start: Option<&Path>) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn key_file(_owner: isize, _start: Option<&Path>) -> Option<PathBuf> {
     None
 }
@@ -103,7 +112,50 @@ pub fn explorer_folder(
     }
 }
 
-#[cfg(not(windows))]
+/// Run Zenity on the picker worker so the GTK dialog can use Wayland or X11
+/// without taking over the application's event loop.
+#[cfg(target_os = "linux")]
+pub fn explorer_folder(
+    _owner: isize, start: &Path, title: &str, still_open: impl FnOnce() -> bool,
+) -> Result<Option<PathBuf>, String> {
+    let mut dialog = std::process::Command::new("zenity");
+    dialog.args(["--file-selection", "--directory", "--title", title]);
+    if start.is_absolute() && start.is_dir() {
+        // A trailing slash opens the directory instead of selecting it in its parent.
+        dialog.arg("--filename").arg(start.join(""));
+    }
+    if !still_open() { return Ok(None); }
+    let output = linux::run(&mut dialog)?;
+    linux_folder_selection(output.status.code(), &output.stdout)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_folder_selection(code: Option<i32>, stdout: &[u8]) -> Result<Option<PathBuf>, String> {
+    let folder = linux::selection(code, stdout)?;
+    if folder.as_ref().is_some_and(|p| !p.is_dir()) {
+        return Err(tr!("Выбранная папка недоступна", "Selected folder is unavailable").into());
+    }
+    Ok(folder)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_folder_picker_preserves_names_and_distinguishes_cancel_from_failure() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("Café & C64 ");
+    std::fs::create_dir(&folder).unwrap();
+    let mut output = folder.as_os_str().as_bytes().to_vec();
+    output.push(b'\n');
+    assert_eq!(linux_folder_selection(Some(0), &output).unwrap(), Some(folder));
+    assert_eq!(linux_folder_selection(Some(1), &output).unwrap(), None);
+    assert!(linux_folder_selection(Some(0), b"\n").is_err());
+    assert!(linux_folder_selection(Some(0), b".\n").is_err());
+    assert!(linux_folder_selection(Some(255), b"").is_err());
+    assert!(linux_folder_selection(None, b"").is_err());
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn explorer_folder(
     owner: isize, start: &Path, title: &str, still_open: impl FnOnce() -> bool,
 ) -> Result<Option<PathBuf>, String> {
@@ -111,7 +163,7 @@ pub fn explorer_folder(
     Ok(None)
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "linux")))]
 #[test]
 fn explorer_folder_can_cancel_before_showing() {
     let start = std::env::current_dir().unwrap();
@@ -297,7 +349,7 @@ fn file_dialog_in(owner: isize, dialog: Dialog, folder: Option<&Path>) -> Option
     Some(PathBuf::from(OsString::from_wide(&buf[..len])))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn file_dialog_in(_owner: isize, _dialog: Dialog, _folder: Option<&Path>) -> Option<PathBuf> {
     None
 }

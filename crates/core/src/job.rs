@@ -2,6 +2,7 @@
 //! Adapters do the actual work inside [`Job::spawn`] and report through [`Reporter`].
 
 use monkey_commander_domain::{tr, trf};
+use monkey_commander_domain::ops::TrashedItem;
 use crate::Waker;
 use std::io;
 use std::path::PathBuf;
@@ -72,6 +73,7 @@ pub enum Msg {
     Names(NameReview),
     Plan(Vec<FileResult>),
     File(usize, FileStatus, String),
+    Recycled(TrashedItem),
     Done(Result<String, String>, Vec<(PathBuf, PathBuf)>),
 }
 
@@ -89,6 +91,8 @@ pub struct Job {
     pub files: Vec<FileResult>,
     /// `(from, to)` of the items the job moved, for undo (see [`Reporter::moved`]).
     pub moved: Vec<(PathBuf, PathBuf)>,
+    /// Items the worker successfully moved to Trash before completion or interruption.
+    pub recycled: Vec<TrashedItem>,
 }
 
 impl Job {
@@ -117,6 +121,7 @@ impl Job {
                         file.detail = detail;
                     }
                 }
+                Ok(Msg::Recycled(item)) => self.recycled.push(item),
                 Ok(Msg::Done(r, moved)) => {
                     self.name_review = None;
                     self.finished = Some(r);
@@ -174,9 +179,9 @@ impl Job {
         if let Err(e) = spawned {
             let (tx2, rx2) = mpsc::channel();
             let _ = tx2.send(Msg::Done(Err(trf!("Не удалось запустить операцию: {e}", "Failed to start the operation: {e}")), Vec::new()));
-            return Job { title, bytes, rx: rx2, cancel, done: 0, total: 0, current: String::new(), finished: None, moved: Vec::new(), files: Vec::new(), name_review: None };
+            return Job { title, bytes, rx: rx2, cancel, done: 0, total: 0, current: String::new(), finished: None, moved: Vec::new(), recycled: Vec::new(), files: Vec::new(), name_review: None };
         }
-        Job { title, bytes, rx, cancel, done: 0, total: 0, current: String::new(), finished: None, moved: Vec::new(), files: Vec::new(), name_review: None }
+        Job { title, bytes, rx, cancel, done: 0, total: 0, current: String::new(), finished: None, moved: Vec::new(), recycled: Vec::new(), files: Vec::new(), name_review: None }
     }
 }
 
@@ -231,6 +236,11 @@ impl Reporter {
 
     pub fn file(&self, index: usize, status: FileStatus, detail: impl Into<String>) {
         let _ = self.tx.send(Msg::File(index, status, detail.into()));
+    }
+
+    /// Record each successful move immediately so partial batches can be undone.
+    pub fn recycled(&self, item: TrashedItem) {
+        let _ = self.tx.send(Msg::Recycled(item));
     }
 
     /// Send progress to the UI, at most every ~50 ms unless `force`.

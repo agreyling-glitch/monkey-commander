@@ -284,8 +284,8 @@ impl AudioReceiver {
         self.buffer.set_profile(profile);
     }
 
-    pub(super) fn buffered_ms(&self) -> f64 {
-        f64::from(self.buffer.buffered_us.load(Ordering::Relaxed)) / 1000.
+    pub(super) fn diagnostics(&self) -> super::playback::AudioDiagnostics {
+        self.buffer.diagnostics()
     }
 
     pub(super) fn visual_samples(&self, out: &mut [[i16;2]; VISUAL_FRAMES]) -> Option<u32> {

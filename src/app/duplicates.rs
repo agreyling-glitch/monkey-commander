@@ -10,6 +10,15 @@ use thumbnail::Thumbnail;
 
 const PAGE_SIZE: usize = 20;
 
+// The picker, scan and preview workers all wake the UI when they have data.
+// Continuous spinner repaints behind the folder picker can leave a Wayland
+// window black with VirtualBox 3D. Keep the status text visible while idle.
+fn busy_indicator(ui: &mut Ui) {
+    if !cfg!(target_os = "linux") {
+        ui.spinner();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Operation {
     Archive,
@@ -21,6 +30,7 @@ impl Operation {
     fn confirm_label(self) -> &'static str {
         match self {
             Self::Archive => tr!("Переместить копии", "Move extra copies"),
+            Self::Recycle if cfg!(target_os = "linux") => hotkeys::recycle_label(),
             Self::Recycle => tr!("Отправить в корзину", "Send to Recycle Bin"),
             Self::Undo => tr!("Восстановить файлы", "Restore files"),
         }
@@ -201,6 +211,11 @@ impl DuplicateDialog {
                                     "Перемещено файлов: {n}. Повторите поиск, чтобы обновить список.",
                                     "Files moved: {n}. Scan again to refresh the results."
                                 ),
+                                Operation::Recycle if cfg!(target_os = "linux") => trf!(
+                                    "В корзину перемещено {}. Повторите поиск, чтобы обновить список.",
+                                    "Moved {} to Trash. Scan again to refresh the results.",
+                                    items_text(n as u64)
+                                ),
                                 Operation::Recycle => trf!(
                                     "Отправлено в корзину: {n}. Повторите поиск, чтобы обновить список.",
                                     "Files sent to the Recycle Bin: {n}. Scan again to refresh the results."
@@ -259,7 +274,7 @@ impl DuplicateDialog {
         });
         if self.picker.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                busy_indicator(ui);
                 ui.label(tr!("Выбор папки…", "Choosing folder…"));
                 if ui.button(tr!("Отмена", "Cancel")).clicked() { self.picker = None; }
             });
@@ -298,7 +313,7 @@ impl DuplicateDialog {
         if let Some(worker) = &self.worker {
             if worker.cancel_scan.is_none() {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    busy_indicator(ui);
                     ui.label(tr!("Проверка файлов и применение изменений…", "Verifying files and applying changes…"));
                 });
             } else if worker.cancel_scan.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
@@ -327,7 +342,7 @@ impl DuplicateDialog {
                 }
             } else {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    busy_indicator(ui);
                     ui.label(tr!("Поиск медиафайлов…", "Finding media files…"));
                 });
             }
@@ -392,6 +407,8 @@ impl DuplicateDialog {
                                     tr!("Оставить", "Keep")
                                 } else if self.mode == Operation::Archive {
                                     tr!("Переместить", "Move")
+                                } else if cfg!(target_os = "linux") {
+                                    tr!("В корзину", "Trash")
                                 } else {
                                     tr!("В корзину", "Recycle")
                                 };
@@ -452,7 +469,7 @@ impl DuplicateDialog {
                                 ui.radio_value(
                                     &mut self.mode,
                                     Operation::Recycle,
-                                    tr!("Отправить в корзину", "Send to Recycle Bin"),
+                                    Operation::Recycle.confirm_label(),
                                 );
                             });
                         }
@@ -485,6 +502,8 @@ impl DuplicateDialog {
         if !self.groups.is_empty() {
             let review = if self.mode == Operation::Archive {
                 tr!("Проверить перемещение…", "Review move…")
+            } else if cfg!(target_os = "linux") {
+                tr!("Проверить копии…", "Review copies…")
             } else {
                 tr!("Проверить удаление…", "Review recycling…")
             };
@@ -510,6 +529,7 @@ impl DuplicateDialog {
     fn confirmation(&mut self, ctx: &egui::Context, op: Operation, width: f32) {
         let title = match op {
             Operation::Archive => tr!("Проверка перемещения", "Review move"),
+            Operation::Recycle if cfg!(target_os = "linux") => tr!("Проверка перед перемещением в корзину", "Review copies to move to Trash"),
             Operation::Recycle => tr!("Проверка удаления в корзину", "Review recycling"),
             Operation::Undo => tr!("Отменить последнее перемещение", "Undo last move"),
         };
@@ -527,6 +547,16 @@ impl DuplicateDialog {
                     ui.label(tr!(
                         "Выбранный файл каждой группы останется на месте. Перемещение можно отменить.",
                         "Each selected copy stays in place. You can undo this move."
+                    ));
+                }
+                Operation::Recycle if cfg!(target_os = "linux") => {
+                    ui.label(trf!(
+                        "Переместить в корзину лишние копии ({n}) из всех групп ({groups}) на всех страницах?",
+                        "Move the extra copies ({n}) from all groups ({groups}) across all pages to Trash?"
+                    ));
+                    ui.label(tr!(
+                        "Выбранный файл каждой группы останется на месте. Для восстановления откройте корзину в файловом менеджере.",
+                        "Each selected copy stays in place. To restore the other copies, open Trash in your file manager."
                     ));
                 }
                 Operation::Recycle => {
@@ -657,6 +687,34 @@ impl MonkeyCommanderApp {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn waiting_for_folder_or_scan_does_not_continuously_repaint() {
+        let ctx = egui::Context::default();
+        let mut dialog = DuplicateDialog::new("/tmp".into(), "Duplicates".into());
+        let check_idle = |dialog: &mut DuplicateDialog| {
+            // Let the window layout, focus and hover animations settle.
+            for _ in 0..30 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 800.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |_| assert!(dialog.review_window(&ctx, 0)));
+                output.textures_delta.clear();
+                if !output.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero() {
+                    return;
+                }
+            }
+            panic!("waiting for a worker kept requesting frames");
+        };
+        dialog.picker = Some(FolderPicker::completed(Ok(None)));
+        check_idle(&mut dialog);
+        dialog.poll_folder();
+        let (_tx, rx) = mpsc::channel();
+        dialog.worker = Some(Worker { rx, cancel_scan: Some(Arc::new(AtomicBool::new(false))) });
+        check_idle(&mut dialog);
+    }
+
     #[test]
     fn folder_picker_keeps_scan_on_cancel_and_clears_it_on_folder_change() {
         let mut d = DuplicateDialog::new(r"D:\Photos".into(), "Duplicates".into());
@@ -748,7 +806,7 @@ mod tests {
             review,
             tr!("Отменить последнее перемещение…", "Undo last move…"),
             tr!("Переместить в архив", "Move to archive"),
-            tr!("Отправить в корзину", "Send to Recycle Bin"),
+            Operation::Recycle.confirm_label(),
             &trf!("Пропущено: {}", "View skipped ({})", 1),
         ] {
             let rect = text_rect(&before, label).unwrap_or_else(|| panic!("Missing footer control {label}"));
@@ -780,6 +838,23 @@ mod tests {
         assert!(!dialog.poll());
         assert!(!dialog.app_close_requested());
         assert!(dialog.groups.is_empty() && dialog.keepers.is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn trash_completion_counts_only_moved_copies_and_keeps_skipped_details() {
+        assert_eq!(Operation::Recycle.confirm_label(), tr!("Переместить в корзину", "Move to Trash"));
+        let mut dialog = DuplicateDialog::new(PathBuf::new(), "Duplicates".into());
+        let (tx, rx) = mpsc::channel();
+        dialog.worker = Some(Worker { rx, cancel_scan: None });
+        tx.send(Event::Changed(
+            Operation::Recycle,
+            Ok(journal::Outcome { count: 1, issues: vec!["unavailable.jpg".into()] }),
+        ))
+        .unwrap();
+        assert!(dialog.poll());
+        assert_eq!(dialog.issues, ["unavailable.jpg"]);
+        assert!(dialog.status.contains(tr!("В корзину перемещено 1 элемент", "Moved 1 item to Trash")));
     }
 
     #[test]

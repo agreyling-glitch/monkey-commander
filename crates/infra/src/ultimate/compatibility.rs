@@ -26,7 +26,7 @@ struct Status {
     notice: Option<String>,
     issue: Option<String>,
 }
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Feature {
     Performance,
     Joystick,
@@ -36,6 +36,18 @@ pub enum Feature {
     Address,
     AutoSid,
     Sockets,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Compatibility {
+    pub(super) fn live_features(&self) -> (Option<bool>, BTreeSet<Feature>) {
+        let status = self.status.lock().unwrap();
+        (status.mixer, status.unsupported.clone())
+    }
+    pub(super) fn set_live_features(&self, features: (Option<bool>, BTreeSet<Feature>)) {
+        let mut status = self.status.lock().unwrap();
+        (status.mixer, status.unsupported) = features;
+    }
 }
 
 impl Feature {

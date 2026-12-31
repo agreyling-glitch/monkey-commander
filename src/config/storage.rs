@@ -6,6 +6,18 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+/// Credentials never belong in a connection URL, including keyring labels.
+pub(crate) fn has_password(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '\\']).next().unwrap_or_default();
+    authority.rsplit_once('@').is_some_and(|(user, _)| {
+        user.contains(':')
+            || user.as_bytes().windows(3).any(|s| s.eq_ignore_ascii_case(b"%3a"))
+    })
+}
+
 /// Each open window remembers the connections it actually saw, including edits and removals.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct DiskState {
@@ -133,19 +145,6 @@ impl Settings {
     }
 
     fn check_transfer_urls(&self) -> Result<(), String> {
-        fn has_password(url: &str) -> bool {
-            let Some((_, rest)) = url.split_once("://") else {
-                return false;
-            };
-            let authority = rest.split(['/', '\\']).next().unwrap_or_default();
-            authority.rsplit_once('@').is_some_and(|(user, _)| {
-                user.contains(':')
-                    || user
-                        .as_bytes()
-                        .windows(3)
-                        .any(|s| s.eq_ignore_ascii_case(b"%3a"))
-            })
-        }
         let paths = self
             .places
             .iter()
@@ -193,13 +192,26 @@ impl Settings {
         self.save_to(&config_path(&root)).map_err(|e| e.to_string())
     }
 
-    fn save_to(&mut self, path: &Path) -> io::Result<()> {
+    /// Do not change keyring entries if we already know settings cannot be saved.
+    pub(crate) fn check_connection_save(&self) -> Result<(), String> {
+        if config_root().is_none() {
+            return Err(tr!("Не найдена папка настроек", "Settings folder not found").to_owned());
+        }
+        self.check_readable().map_err(|e| e.to_string())
+    }
+
+    fn check_readable(&self) -> io::Result<()> {
         if self.disk.unreadable {
             return Err(io::Error::other(tr!(
                 "Не удалось прочитать настройки при запуске. Проверьте файл и перезапустите Monkey Commander.",
                 "The settings could not be read at startup. Check the file and restart Monkey Commander."
             )));
         }
+        Ok(())
+    }
+
+    fn save_to(&mut self, path: &Path) -> io::Result<()> {
+        self.check_readable()?;
         fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
         // Serialize the complete read/merge/backup/publish transaction across windows.
         // Keep the lock file between saves so all writers always lock the same file.

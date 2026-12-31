@@ -1,6 +1,10 @@
-//! Saved passwords in the Windows Credential Manager («Диспетчер учётных данных»,
-//! generic credentials named `Monkey Commander:<url>`), encrypted by Windows for the current
-//! user. Monkey Commander's own settings file never holds a password.
+//! Saved logins use Windows Credential Manager or the Linux desktop Secret Service.
+//! Monkey Commander's own settings file never holds a password.
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as imp;
 
 #[cfg(windows)]
 mod imp {
@@ -63,10 +67,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     pub fn save(_target: &str, _user: &str, _secret: &str) -> Result<(), String> {
-        Err("saving passwords is only supported on Windows".into())
+        Err("Saving passwords is unavailable on this platform.".into())
     }
     pub fn load(_target: &str) -> Option<String> {
         None
@@ -81,13 +85,33 @@ pub fn target(url: &str) -> String {
     format!("Monkey Commander:{url}")
 }
 
+/// Lightweight prerequisite check for the dialog. Access to the actual keyring
+/// is checked on each operation, since it can become locked or disappear.
+pub fn availability() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    { linux::availability() }
+    #[cfg(windows)]
+    { Ok(()) }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    { Err("Saving passwords is unavailable on this platform.".into()) }
+}
+
 /// Remember the password (or key passphrase) for `url`.
 pub fn save(url: &str, user: &str, secret: &str) -> Result<(), String> {
     imp::save(&target(url), user, secret)
 }
 
 pub fn load(url: &str) -> Option<String> {
-    imp::load(&target(url))
+    load_result(url).ok().flatten()
+}
+
+/// On Linux, distinguish a missing credential from a failed keyring request.
+/// As with save and delete, call this on a worker. Keyrings can prompt the user.
+pub fn load_result(url: &str) -> Result<Option<String>, String> {
+    #[cfg(target_os = "linux")]
+    { linux::load_result(&target(url)) }
+    #[cfg(not(target_os = "linux"))]
+    { Ok(imp::load(&target(url))) }
 }
 
 /// Forget it; not having one is fine.

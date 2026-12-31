@@ -42,6 +42,16 @@ pub enum ArchiveEncryption {
     SevenZip { password: ArchivePassword, encrypt_names: bool },
 }
 
+/// A confirmed move to Trash. Linux also checks the file identity before restoring it.
+#[derive(Clone, Debug)]
+pub struct TrashedItem {
+    pub original: PathBuf,
+    #[cfg(target_os = "linux")]
+    pub device: u64,
+    #[cfg(target_os = "linux")]
+    pub inode: u64,
+}
+
 #[derive(Clone, Debug)]
 pub enum OpSpec {
     Copy { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
@@ -57,8 +67,7 @@ pub enum OpSpec {
     Move { sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool },
     Delete { sources: Vec<PathBuf> },
     Recycle { sources: Vec<PathBuf> },
-    /// Restore items sent to the Recycle Bin (by their original paths).
-    Restore { originals: Vec<PathBuf> },
+    Restore { items: Vec<TrashedItem> },
     /// Undo of a move: put each `(current, original)` item back at its original path.
     MoveBack { pairs: Vec<(PathBuf, PathBuf)> },
     Pack { sources: Vec<PathBuf>, dest: PathBuf, format: ArchiveFormat, encryption: Option<ArchiveEncryption> },
@@ -111,8 +120,19 @@ impl OpSpec {
             OpSpec::RenameArchiveMember { source, name, .. } => trf!("Переименование {} в «{}»", "Renaming {} to “{}”", file_name(source), name),
             OpSpec::DeleteArchiveMembers { archive, sources } => trf!("Удаление {} из «{}»", "Deleting {} from “{}”", what(sources), file_name(archive)),
             OpSpec::Delete { sources } => trf!("Удаление {}", "Deleting {}", what(sources)),
+            OpSpec::Recycle { sources } if cfg!(target_os = "linux") => trf!("Перемещение {} в корзину", "Moving {} to Trash", what(sources)),
             OpSpec::Recycle { sources } => trf!("В корзину: {}", "To Recycle Bin: {}", what(sources)),
-            OpSpec::Restore { originals } => trf!("Восстановление {} из корзины", "Restoring {} from Recycle Bin", what(originals)),
+            OpSpec::Restore { items } => {
+                let label = match items.as_slice() {
+                    [item] => what(std::slice::from_ref(&item.original)),
+                    _ => items_text(items.len() as u64),
+                };
+                if cfg!(target_os = "linux") {
+                    trf!("Восстановление {label} из корзины", "Restoring {label} from Trash")
+                } else {
+                    trf!("Восстановление {label} из корзины", "Restoring {label} from Recycle Bin")
+                }
+            }
             OpSpec::MoveBack { pairs } => {
                 let originals: Vec<PathBuf> = pairs.iter().map(|(_, o)| o.clone()).collect();
                 trf!("Отмена перемещения {}", "Undoing move of {}", what(&originals))
@@ -156,7 +176,7 @@ impl OpSpec {
             OpSpec::RenameArchiveMember { archive, source, .. } => { let mut dirs = parents(std::slice::from_ref(source)); dirs.push(archive.clone()); dirs },
             OpSpec::DeleteArchiveMembers { archive, sources } => { let mut dirs = parents(sources); dirs.push(archive.clone()); dirs },
             OpSpec::Delete { sources } | OpSpec::Recycle { sources } => parents(sources),
-            OpSpec::Restore { originals } => parents(originals),
+            OpSpec::Restore { items } => items.iter().filter_map(|item| item.original.parent().map(Path::to_path_buf)).collect(),
             OpSpec::MoveBack { pairs } => {
                 let all: Vec<PathBuf> = pairs.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
                 parents(&all)
@@ -195,7 +215,7 @@ impl OpSpec {
             OpSpec::RenameArchiveMember { archive, source, .. } => out.extend([archive.as_path(), source.as_path()]),
             OpSpec::DeleteArchiveMembers { archive, sources } => { out.push(archive); out.extend(sources.iter().map(PathBuf::as_path)); }
             OpSpec::Delete { sources } | OpSpec::Recycle { sources } => out.extend(sources.iter().map(PathBuf::as_path)),
-            OpSpec::Restore { originals } => out.extend(originals.iter().map(PathBuf::as_path)),
+            OpSpec::Restore { items } => out.extend(items.iter().map(|item| item.original.as_path())),
             OpSpec::MoveBack { pairs } => out.extend(pairs.iter().flat_map(|(a, b)| [a.as_path(), b.as_path()])),
             OpSpec::Unzip { archive, dest, .. } => out.extend([archive.as_path(), dest.as_path()]),
             OpSpec::ConvertImages { sources, dest, .. } => {

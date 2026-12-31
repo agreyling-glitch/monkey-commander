@@ -3,7 +3,7 @@ use crate::config::live_profiles::{Placement, Preferences, Profiles};
 use std::time::{Duration, Instant};
 
 impl UltimateTarget {
-    fn live_endpoint(&self) -> String {
+    pub(super) fn live_endpoint(&self) -> String {
         let host = match &self.live {
             remote::LiveRoute::Ethernet(host, _) => host,
             _ => &self.site.host,
@@ -85,8 +85,18 @@ impl WindowProfile {
             {
                 return None;
             }
-            let size = v.inner_rect?.size();
-            let pos = v.outer_rect?.min;
+            #[cfg(not(target_os = "linux"))]
+            let (size, pos) = (v.inner_rect?.size(), v.outer_rect?.min);
+            // Wayland supplies a surface size without global window positions.
+            // Keep any previous X11 position so a resize still persists.
+            #[cfg(target_os = "linux")]
+            let (size, pos) = (
+                v.inner_rect.unwrap_or_else(|| i.content_rect()).size(),
+                v.outer_rect
+                    .map(|r| r.min)
+                    .or_else(|| self.window.map(|w| pos2(w.x as f32, w.y as f32)))
+                    .unwrap_or_default(),
+            );
             if size.x < 360. || size.y < 280. || pos.x <= -30000. || pos.y <= -30000. {
                 return None;
             }
@@ -203,6 +213,35 @@ pub(super) fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wayland_resize_keeps_the_previous_position_without_global_coordinates() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let mut profile = WindowProfile::default();
+        let initial = Placement {
+            x: -900,
+            y: 20,
+            width: 800,
+            height: 680,
+        };
+        profile.bind("first".into(), Some(initial));
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(720., 580.))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| profile.track(ui, false, true));
+        out.textures_delta.clear();
+        assert_eq!(
+            profile.window,
+            Some(Placement {
+                width: 720,
+                height: 580,
+                ..initial
+            })
+        );
+    }
 
     #[test]
     fn live_profile_preserves_normal_window_while_maximized_or_fullscreen() {

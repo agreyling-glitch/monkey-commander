@@ -129,6 +129,7 @@ pub enum Glyph {
     ChevronRight,
     Close,
     AboutMonkey,
+    Feedback,
     Question,
     Folder,
     Star,
@@ -366,6 +367,18 @@ pub fn glyph(p: &Painter, r: Rect, g: Glyph, c: Color32) {
             p.add(Shape::line(vec![at(0.26, 0.28), at(0.3, 0.86), at(0.7, 0.86), at(0.74, 0.28)], s));
             p.line_segment([at(0.43, 0.42), at(0.43, 0.72)], s);
             p.line_segment([at(0.57, 0.42), at(0.57, 0.72)], s);
+        }
+        Glyph::Feedback => {
+            p.add(Shape::closed_line(
+                vec![
+                    at(0.14, 0.16), at(0.86, 0.16), at(0.86, 0.69), at(0.48, 0.69),
+                    at(0.28, 0.86), at(0.28, 0.69), at(0.14, 0.69),
+                ],
+                s,
+            ));
+            for x in [0.32, 0.50, 0.68] {
+                p.circle_filled(at(x, 0.43), w * 0.052, c);
+            }
         }
         Glyph::Pencil => {
             p.add(Shape::closed_line(

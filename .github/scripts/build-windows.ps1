@@ -67,26 +67,6 @@ try {
     $archive = "release/monkey-commander-v$version-windows-$arch.zip"
     $contents = @('monkey-commander.exe') + $docs | ForEach-Object { Join-Path $packageDir $_ }
     Compress-Archive -LiteralPath $contents -DestinationPath $archive -Force
-    # The website serves static files up to 25 MiB. Keep the standard ZIP
-    # format for Explorer, but use a stronger Deflate encoder when needed.
-    if ($arch -eq 'x64' -and (Get-Item -LiteralPath $archive).Length -gt 25MB) {
-        $sevenZip = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue
-        $encoder = if ($sevenZip) { $sevenZip.Source } else { Join-Path $env:ProgramFiles '7-Zip/7z.exe' }
-        if (Test-Path -LiteralPath $encoder) {
-            $compact = Join-Path $metadata.target_directory "$([guid]::NewGuid()).zip"
-            Push-Location -LiteralPath $packageDir
-            try {
-                & $encoder a -tzip -mm=Deflate -mx=9 -bso0 $compact monkey-commander.exe @docs
-                if ($LASTEXITCODE -ne 0) { throw 'Could not compress the portable ZIP.' }
-            } finally {
-                Pop-Location
-            }
-            Move-Item -LiteralPath $compact -Destination $archive -Force
-        }
-        if ((Get-Item -LiteralPath $archive).Length -gt 25MB) {
-            Write-Warning 'Portable ZIP exceeds the website limit of 25 MiB. Check 7-Zip and the embedded assets before staging.'
-        }
-    }
     $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($archive))" |
         Set-Content -LiteralPath "$archive.sha256" -Encoding ascii

@@ -115,6 +115,51 @@ struct State {
     file: Option<PathBuf>,
     prefs: Preferences,
     error: Option<String>,
+    #[cfg(any(windows, target_os = "linux"))]
+    live_changes: Option<Vec<LiveRecent>>,
+}
+
+// Only the file manager publishes safety.json. A viewer receives a snapshot
+// and reports individual disk history changes, never a replacement file.
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Serialize, Deserialize)]
+pub struct LiveSafety(Preferences);
+
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Serialize, Deserialize)]
+pub struct LiveRecent(bool, Option<Recent>);
+
+#[cfg(any(windows, target_os = "linux"))]
+static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn revision() -> u64 {
+    REVISION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn live_snapshot() -> LiveSafety {
+    LiveSafety(STATE.lock().unwrap().prefs.clone())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn use_live_snapshot(snapshot: LiveSafety) {
+    let mut s = STATE.lock().unwrap();
+    s.prefs = snapshot.0;
+    s.file = None;
+    s.live_changes.get_or_insert_default();
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+pub fn take_live_changes() -> Vec<LiveRecent> {
+    STATE.lock().unwrap().live_changes.as_mut().map(std::mem::take).unwrap_or_default()
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl UltimateClient {
+    pub fn merge_live_change(&self, change: LiveRecent) {
+        self.update_recent(if change.0 {Drive::B} else {Drive::A}, change.1)
+    }
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
@@ -146,6 +191,8 @@ fn update(f: impl FnOnce(&mut Preferences)) {
 }
 
 fn persist(s: &mut State) {
+    #[cfg(any(windows, target_os = "linux"))]
+    REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
     if let Some(path) = &s.file {
         let result = crate::safe_write::write_staged(path, true, |out, _| {
             serde_json::to_writer_pretty(out, &s.prefs).map_err(io::Error::other)
@@ -254,11 +301,7 @@ impl UltimateClient {
             .unwrap_or_default()
     }
     pub fn clear_recent(&self, drive: Drive) {
-        update(|p| {
-            if let Some(key) = self.history_key(p, drive) {
-                p.recent.remove(&key);
-            }
-        });
+        self.update_recent(drive, None);
     }
     pub(crate) fn remember_disk(&self, drive: Drive, source: &MediaSource) {
         let item = match source {
@@ -268,11 +311,21 @@ impl UltimateClient {
             }
             _ => return, // Memory, archive members and one-off uploads have no stable path.
         };
-        update(|p| {
-            if let Some(key) = self.history_key(p, drive) {
-                p.remember(key, item);
-            }
-        });
+        self.update_recent(drive, Some(item));
+    }
+    fn update_recent(&self, drive: Drive, item: Option<Recent>) {
+        let mut s = STATE.lock().unwrap();
+        let Some(key) = self.history_key(&s.prefs, drive) else {return};
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(changes) = &mut s.live_changes {
+            changes.push(LiveRecent(drive == Drive::B, item.clone()));
+        }
+        if let Some(item) = item {
+            s.prefs.remember(key, item);
+        } else {
+            s.prefs.recent.remove(&key);
+        }
+        persist(&mut s);
     }
 }
 
@@ -378,7 +431,8 @@ pub fn check_operation(spec: &OpSpec) -> Result<(), String> {
             Some(d) => check_file(d, false),
             None => sources.iter().try_for_each(|s| check_file(s, false)),
         },
-        Delete { sources } | Recycle { sources } | Restore { originals: sources } => check(sources),
+        Delete { sources } | Recycle { sources } => check(sources),
+        Restore { items } => items.iter().try_for_each(|item| check_file(&item.original, true)),
         SaveArchiveEdit { member, .. } => check_file(member, true),
         CreateArchiveFile { parent, .. } | CreateArchiveFolder { parent, .. } => {
             check_file(parent, true)

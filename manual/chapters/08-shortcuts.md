@@ -175,7 +175,11 @@ If the replay timeline is open, **Esc** returns to live playback first. In the G
 
 **Ctrl** sends CTRL and **Alt** sends the Commodore key. **Enter** sends RETURN. **Backspace** and **Delete** send DEL. **Insert** sends INST. **Home** sends HOME and **Shift+Home** sends CLR. Left and Up include C64 Shift automatically.
 
-**F1** through **F8** send the corresponding C64 function keys unless reserved for saves. **F9** sends RUN/STOP. **F12** sends RESTORE. If Quick Commands is open, **Esc** hides the drawer. Use **Stop sending** to interrupt a running command.
+**F1** through **F8** send the corresponding C64 function keys unless reserved for saves. **F9** sends RUN/STOP. **F12** sends RESTORE.
+
+For **RUN/STOP + RESTORE**, hold **F9**, tap **F12**, then release **F9**.
+
+If Quick Commands is open, **Esc** hides the drawer. Use **Stop sending** to interrupt a running command.
 
 ### Interactive Ultimate Menu
 

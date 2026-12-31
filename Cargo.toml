@@ -8,7 +8,7 @@ regex = "1"
 
 [package]
 name = "monkey-commander"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2024"
 description = "Monkey Commander — a dual-pane file manager with F1–F12 hotkeys"
 
@@ -48,8 +48,18 @@ opt-level = 3
 lto = "thin"
 strip = true
 
-[target.'cfg(windows)'.dependencies]
+[features]
+live-benchmark = []
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["wayland", "x11"] }
+# eframe disables winit defaults. Its basic Wayland frame ignores set_title.
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 base64 = "0.23.1"
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_Shell",

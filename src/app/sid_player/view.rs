@@ -5,6 +5,8 @@ use menubar::protection;
 
 mod controls;
 pub(in crate::app) use controls::{LivePanel, LiveTool};
+#[cfg(any(windows, target_os = "linux"))]
+pub(in crate::app) use controls::{PanelPoll, PanelState};
 
 const NAV: [(Page, Glyph, &str); 6] = [
     (Page::Add, Glyph::FolderPlus, "Add music"),

@@ -1,7 +1,7 @@
 //! The same session and review are used by the player, Live View and tray.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(in crate::app) enum LiveTool {
     Open,
     Studio,
@@ -41,15 +41,18 @@ fn label(f: &Track) -> String {
     format!("{} · Subtune {}", f.meta.title, f.entry.song)
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 struct Now {
+    #[serde(skip)]
     current: Option<(usize, Instant)>,
     track: Option<Track>,
+    #[serde(skip)]
     elapsed: Option<Instant>,
     next: Option<String>,
     reason: Option<String>,
     armed: bool,
 }
+#[derive(Serialize, Deserialize)]
 enum Request {
     Queue,
     Review(usize, Option<u16>),
@@ -205,6 +208,45 @@ pub(in crate::app) struct LivePanel {
     pub(in crate::app) open: bool,
     now: Now,
     request: Option<Request>,
+    #[cfg(any(windows, target_os = "linux"))]
+    generation: u64,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Serialize, Deserialize)]
+pub(in crate::app) struct PanelPoll(u64, Option<Request>);
+
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Serialize, Deserialize)]
+pub(in crate::app) struct PanelState(u64, Now, Option<usize>, Option<Duration>);
+
+#[cfg(any(windows, target_os = "linux"))]
+impl LivePanel {
+    pub(in crate::app) fn remote_poll(&mut self, refresh: bool) -> Option<PanelPoll> {
+        (self.request.is_some() || (self.open && refresh))
+            .then(||PanelPoll(self.generation, self.request.take()))
+    }
+
+    pub(in crate::app) fn remote_update(&mut self, app: &mut MonkeyCommanderApp, ctx:&egui::Context,
+        target:&UltimateTarget, query:PanelPoll) -> PanelState {
+        // Keep the real launch Instant in the file manager. A delayed request
+        // cannot select a song against a queue that has since advanced.
+        self.open=true;
+        if self.generation==query.0 { self.request=query.1; }
+        let before=self.now.current;
+        app.update_sid_panel(ctx,self,target);
+        if self.now.current!=before {self.generation=self.generation.wrapping_add(1);}
+        PanelState(self.generation,self.now.clone(),self.now.current.map(|c|c.0),
+            self.now.elapsed.map(|t| t.elapsed()))
+    }
+
+    pub(in crate::app) fn remote_display(&mut self, state:PanelState) {
+        self.generation=state.0;
+        self.now=state.1;
+        let now=Instant::now();
+        self.now.current=state.2.map(|i|(i,now));
+        self.now.elapsed=state.3.and_then(|elapsed|now.checked_sub(elapsed));
+    }
 }
 impl LivePanel {
     pub(in crate::app) fn draw(&mut self, ui: &mut Ui) {

@@ -615,7 +615,7 @@ body:has(#screenshot-viewer[open]) { overflow: hidden; }
   gap: .75rem 1.4rem;
   padding-block: 1.2rem;
   flex-wrap: wrap;
-  justify-content: space-between;
+  justify-content: center;
   min-height: 4.8rem;
   font-size: .875rem;
   color: #c3c2be;
@@ -653,6 +653,20 @@ body:has(#screenshot-viewer[open]) { overflow: hidden; }
   color: var(--soft);
   margin-bottom: 2rem;
 }
+
+.notices details {
+  border-top: 1px solid var(--line);
+  padding-block: 1rem;
+}
+.notices summary {
+  cursor: pointer;
+  font-size: 1.12rem;
+  font-weight: 650;
+}
+.notices summary::marker, .notices summary:hover, .notices details:target summary { color: var(--orange); }
+.notices details p { margin-top: .85rem; color: var(--soft); }
+.notices details a { color: var(--orange); text-underline-offset: .2em; }
+.notices details a:hover { color: var(--paper); }
 
 .notices pre {
   font: 1rem/1.6 var(--sans);
@@ -736,6 +750,67 @@ body:has(#screenshot-viewer[open]) { overflow: hidden; }
 .release-notes h3 { margin: 1.5rem 0 .5rem; }
 .release-notes ul { padding-left: 1.4rem; line-height: 1.65; }
 .release-notes li + li { margin-top: .45rem; }
+
+.privacy-policy {
+  max-width: 66rem;
+  padding-block: clamp(2.5rem, 6vw, 5rem);
+  display: grid;
+  grid-template-columns: minmax(0, 45rem) 15rem;
+  column-gap: clamp(2rem, 7vw, 6rem);
+  color: #d1d0cc;
+  font-size: 1.0625rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.privacy-policy h1, .privacy-policy h2, .privacy-policy h3, .privacy-policy strong { color: var(--paper); }
+.privacy-policy h1 { font-size: clamp(2.8rem, 6.8vw, 5rem); letter-spacing: -.045em; }
+.privacy-policy h2 { font-size: clamp(1.65rem, 4vw, 2.25rem); letter-spacing: -.045em; }
+.privacy-policy h3 { font-size: 1.25rem; letter-spacing: -.025em; margin-top: 1.75rem; }
+.privacy-policy .policy-date { font-size: .94rem; color: var(--soft); margin: 1.25rem 0 1.75rem; }
+.privacy-policy header p:last-child, .privacy-policy article p { margin-top: .9rem; }
+.privacy-policy header { font-size: 1.16rem; }
+.privacy-policy a { color: var(--orange); text-underline-offset: .2em; }
+.privacy-policy a:hover { color: white; }
+.privacy-policy > nav {
+  grid-area: 1 / 2 / 3 / 3;
+  align-self: start;
+  position: sticky;
+  top: 2rem;
+  border-left: 1px solid var(--line);
+  padding-left: 1.5rem;
+  display: grid;
+  gap: .6rem;
+  font-size: .96rem;
+}
+.privacy-policy nav a { text-decoration: none; }
+.privacy-policy nav a:hover { text-decoration: underline; }
+.privacy-policy section { border-top: 1px solid var(--line); margin-top: 2.25rem; padding-top: 2rem; }
+.privacy-policy ul, .privacy-policy ol { padding-left: 1.35rem; }
+.privacy-policy li { padding-left: .3rem; }
+.privacy-policy li + li { margin-top: .8rem; }
+.privacy-policy li::marker { color: var(--orange); }
+.privacy-policy code { color: #f3d4b9; font: .94em var(--mono); }
+@media (max-width: 840px), (max-height: 380px) {
+  .privacy-policy { display: block; max-width: 45rem; font-size: 1rem; }
+  .privacy-policy header { font-size: 1.06rem; }
+  .privacy-policy > nav {
+    position: static;
+    margin-top: 1.6rem;
+    padding-left: 1rem;
+    grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+  }
+  .privacy-policy nav strong { grid-column: 1 / -1; }
+}
+@media (max-width: 350px) {
+  .header-inner .download-icon { display: none; }
+  .header-inner .wordmark { gap: .4rem; }
+}
+@media print {
+  .privacy-policy { display: block; color: black; font-size: 11pt; }
+  .privacy-policy > nav, body:has(.privacy-policy) :is(.masthead, .product-links, .skip) { display: none; }
+  .privacy-policy :is(h1, h2, h3, strong, code, a, .policy-date, .eyebrow) { color: inherit; }
+  .privacy-policy :is(h1, h2, h3) { break-after: avoid; }
+}
 
 .tour-choice svg { flex: none; }
 .services-shot { display: block; width: min(100%, 24rem); height: auto; margin-top: 1rem; image-rendering: pixelated; }

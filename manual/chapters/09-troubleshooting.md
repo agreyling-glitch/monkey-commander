@@ -13,6 +13,8 @@ Start with the first check that fails. File browsing, device control and live vi
 
 Check **Network Services & Timezone → Ultimate Ident Service**. If you just enabled it, save your work and restart the C64. **Find Ultimate devices** sends a broadcast to UDP 64. A VPN, guest network or separate subnet can block it.
 
+If only Wi-Fi appears, check that the C64 has a cable connected and a valid address under **Wired Network Setup**. Choose **Scan again**. Some routers do not resolve the C64’s hostname to its wired address. In that case, enter the wired address under **Ethernet** in **Ctrl+K** and choose **Test connections**.
+
 To connect without discovery, check **Wired Network Setup** or **Wi-Fi Network Setup** on the C64. Enter the address under the matching interface in **Ctrl+K**.
 
 An empty address or `0.0.0.0` means you still need a working network connection. Check the cable or Wi-Fi connection and DHCP. If both machines can reach the internet but cannot see each other, check whether the access point isolates clients.
@@ -209,7 +211,11 @@ A verification failure can leave changed memory. Check the target, mode and capa
 
 ## Find help and recover the guide
 
-Press **F1** in the main window for shortcuts. **Ctrl+P** searches commands. For a problem report, note the app version in **Help → About Monkey Commander**, C64 firmware, steps, exact message and affected file type. Remove credentials and private addresses from screenshots or copied reports.
+Press **F1** in the main window for shortcuts. **Ctrl+P** searches commands.
+
+Choose **Help → Feedback / Report a bug…** to open the form in your browser with Monkey Commander selected. Choose **Bug**, **Feature** or **Feedback**. Review your message and any screenshot before you choose **Send feedback**.
+
+For a bug, include the steps, what you expected, the exact error and your version from **Help → About Monkey Commander**. Mention the C64 firmware and file type if relevant. Remove passwords and private addresses from text and screenshots.
 
 Open **Help → User guide** again after restarting Monkey Commander. Keep the app open while reading. Click an image to enlarge it. Use **A−**, **A** and **A+** for text size or the printer button for paper or PDF.
 

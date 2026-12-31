@@ -106,7 +106,15 @@ impl LiveScreen {
         playback: config::Playback,
     ) -> Self {
         let viewport = live_viewport_id(&target);
-        let session = LiveVideo::start(target.client.clone(), target.site.host.clone(), waker(ctx));
+        let wake = waker(ctx);
+        #[cfg(target_os = "linux")]
+        let wake = if crate::linux_display::deferred_app(ctx).is_some() {
+            let ctx = ctx.clone();
+            Waker::new(move || ctx.request_repaint_of(viewport))
+        } else {
+            wake
+        };
+        let session = LiveVideo::start(target.client.clone(), target.site.host.clone(), wake);
         if let Ok(session) = &session {
             session.set_playback(playback);
         }
@@ -118,7 +126,12 @@ impl LiveScreen {
             session,
             texture: None,
             indices: None,
-            diagnostics: None,
+            diagnostics: {
+                #[cfg(all(any(windows, target_os = "linux"), feature = "live-benchmark"))]
+                if std::env::var_os("MC_BENCH_PORTS").is_some() { Some(Default::default()) } else { None }
+                #[cfg(not(all(any(windows, target_os = "linux"), feature = "live-benchmark")))]
+                None
+            },
             freeze_diagnostics: false,
             monkey_freeze: false,
             monkey_version: Default::default(),
@@ -156,6 +169,14 @@ impl LiveScreen {
     }
 
     pub(super) fn checkpoints(&mut self, library: &mut crate::app::games::Library, ready: bool) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if process::is_child() {
+            if self.exited_to_library() { process::library(None); }
+            if let Some(id) = self.manage_requested() { process::library(Some(id)); }
+            let action = self.keyboard().checkpoint_load.take();
+            if let Some(load) = action { process::checkpoint(load, self); }
+            return;
+        }
         if self.exited_to_library(){library.open();}
         if let Some(id)=self.manage_requested(){library.open_freeze_saves(id);}
         let action = self.keyboard().checkpoint_load.take();
@@ -171,6 +192,21 @@ impl LiveScreen {
         keys.checkpoint_linked = linked;
         keys.freeze = library.freeze_status(&self.control_target);
         if !linked { keys.checkpoint_keys = false; }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn show_checkpoint_result(&mut self, linked: bool, state: crate::app::games::FreezeStatus, message: Option<String>) {
+        if message.is_some() { self.capture_message=message; }
+        let mut keys = self.keyboard();
+        keys.checkpoint_linked=linked;
+        keys.freeze=state;
+        if !linked {keys.checkpoint_keys=false;}
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(super) fn live_thumbnail(&self)->Option<process::Thumbnail>{
+        if self.closing || self.monitor_off || self.last_frame?.elapsed() > Duration::from_secs(2) { return None; }
+        Some(process::Thumbnail::new(self.indices.as_ref()?.packed(),self.picture.colours()))
     }
 
     pub(super) fn apply_profile(&mut self, ctx: &egui::Context, prefs: config::live_profiles::Preferences) {

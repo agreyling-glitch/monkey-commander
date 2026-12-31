@@ -8,6 +8,8 @@ mod dnd;
 mod file_icons;
 mod icons;
 mod logo;
+#[cfg(target_os = "linux")]
+mod linux_display;
 mod theme;
 mod tray;
 mod util;
@@ -43,7 +45,7 @@ fn install_crash_log() {
     }));
 }
 
-/// Stable eframe application ID, retained for existing installations.
+/// Legacy eframe application ID, retained for existing installations.
 pub const TITLE: &str = "Monkey Commander — файловый менеджер";
 /// Localized tray descriptions and legacy captions used to find older instances.
 pub const TITLES: [&str; 2] = [TITLE, "Monkey Commander — file manager"];
@@ -54,12 +56,24 @@ pub fn title() -> &'static str {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(any(windows, target_os = "linux"))]
+    let live_child = std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--live-view-child"));
+    #[cfg(target_os = "linux")]
+    if linux_display::use_software_gl() {
+        // SAFETY: first thing in main, while still single-threaded. This
+        // must stay before initializing libraries or starting any workers.
+        unsafe { std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1") };
+    }
     monkey_commander_infra::hvsc::configure();
     #[cfg(windows)]
     if let Some(code) = live_firewall::handle_command() {
         std::process::exit(code);
     }
     install_crash_log();
+    #[cfg(any(windows, target_os = "linux"))]
+    if live_child {
+        return app::run_live_child();
+    }
     // optional first argument: folder to open
     let start = std::env::args_os().nth(1).map(std::path::PathBuf::from).filter(|p| {
         monkey_commander_domain::paths::is_smb_server(p) || p.is_dir()
@@ -78,14 +92,23 @@ fn main() -> eframe::Result<()> {
             .with_inner_size([1400.0, 860.0])
             .with_min_inner_size([960.0, 600.0])
             .with_icon(std::sync::Arc::new(logo::icon_data(256))),
+        #[cfg(target_os = "linux")]
+        glow_options: linux_display::glow_options(std::env::var("XDG_SESSION_TYPE").as_deref().ok()),
         ..Default::default()
     };
     eframe::run_native(
-        // app id (storage folder), never translated
+        // Linux uses this as both the Wayland app ID and the X11 WM_CLASS.
+        #[cfg(target_os = "linux")]
+        linux_display::APP_ID,
+        #[cfg(not(target_os = "linux"))]
         TITLE,
         options,
         Box::new(move |cc| {
-            Ok(Box::new(app::MonkeyCommanderApp::new(cc, start)))
+            let app = app::MonkeyCommanderApp::new(cc, start);
+            #[cfg(target_os = "linux")]
+            return Ok(linux_display::native_app(cc, app));
+            #[cfg(not(target_os = "linux"))]
+            Ok(Box::new(app))
         }),
     )
 }

@@ -1,6 +1,8 @@
 //! F5/F6 over a remote connection. Plan once, retain exact leaf targets for retries,
 //! and only remove an individual source whose content was confirmed at both ends.
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::fsops::linux_smb;
 use crate::{archive::disk::RemoteImages, duplicates::hash_stream, safety};
 use monkey_commander_core::job::{FileResult, FileStatus as Status, RetryPlan};
 use monkey_commander_domain::{OpSpec, paths::parent_of};
@@ -54,6 +56,10 @@ fn target_kind(dst: &Loc) -> io::Result<Option<Kind>> {
 // Match the FTP publication checks, including case aliases. Do not fold SFTP
 // names: its server may legitimately store two files differing only in case.
 fn comparison_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    if linux_smb::on_share(path) {
+        return PathBuf::from(path.to_string_lossy().to_lowercase());
+    }
     if let Some((mut site, name)) = remote::split(path) {
         site.host.make_ascii_lowercase();
         return match site.protocol {
@@ -68,6 +74,28 @@ fn comparison_path(path: &Path) -> PathBuf {
     } else {
         path.to_owned()
     }
+}
+
+#[cfg(target_os = "linux")]
+fn check_smb_pair(source: &Path, target: &Path) -> io::Result<()> {
+    if !linux_smb::on_share(source) && !linux_smb::on_share(target) {
+        return Ok(());
+    }
+    for path in [source, target] {
+        linux_smb::check_item(path).map_err(io::Error::other)?;
+        linux_smb::check_mount(path)?;
+        if path.to_str().is_none() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    if !remote::is_remote(source) && !remote::is_d64_view(source) && !crate::archive::is_member(source) {
+        check_target(source)?;
+        let meta = source.symlink_metadata()?;
+        if !meta.is_file() && !meta.is_dir() {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+    }
+    Ok(())
 }
 
 // An Ultimate exposes multiple volumes through the same FTP connection.
@@ -152,6 +180,15 @@ impl Plan {
                 // LIST already includes type and size. A fresh FTP lstat for
                 // each child would repeatedly list this entire directory.
                 let children: Vec<_> = match &src {
+                    // Never turn an undecodable local name into a different
+                    // source when planning a move to or from a share.
+                    #[cfg(target_os = "linux")]
+                    Loc::Local(p) if linux_smb::on_share(&source) || linux_smb::on_share(&target) => {
+                        fs::read_dir(p)?.map(|entry| {
+                            let name = entry?.file_name().into_string().map_err(|_| io::ErrorKind::InvalidData)?;
+                            Ok((name, None))
+                        }).collect::<io::Result<_>>()?
+                    }
                     Loc::Remote(node) => node
                         .list(&rep.cancel)?
                         .into_iter()
@@ -221,6 +258,8 @@ pub(super) fn start(
     let base = pairs.first().and_then(|(_, target)| remote::parent(target));
     for (source, target) in pairs {
         rep.check().map_err(|e| err_msg(e, &source))?;
+        #[cfg(target_os = "linux")]
+        check_smb_pair(&source, &target).map_err(|e| err_msg(e, &source))?;
         let destination = comparison_path(&target);
         if mv {
             safety::check_removal(&source)?;
@@ -258,6 +297,29 @@ pub(super) fn start(
     }
     let selected = (0..plan.files.len()).collect();
     execute(plan, sources, selected, overwrite, verify || mv, mv, rep)
+}
+
+/// Move receipts refer to individual files or empty folders. Never expand
+/// an occupied original into a destination folder or undo newly added children.
+#[cfg(target_os = "linux")]
+pub(crate) fn undo_smb_move(from: &Path, to: &Path, rep: &mut Reporter) -> Result<(), String> {
+    check_smb_pair(from, to).map_err(|e| err_msg(e, from))?;
+    let src = loc(from).map_err(|e| err_msg(e, from))?;
+    let kind = src.kind().map_err(|e| err_msg(e, from))?;
+    if matches!(kind, None | Some(Kind::Link)) {
+        rep.skipped += 1;
+        return Ok(());
+    }
+    let file = FileResult {
+        source: from.to_owned(),
+        target: to.to_owned(),
+        bytes: if let Some(Kind::File(len)) = kind { len } else { 0 },
+        folder: kind == Some(Kind::Dir),
+        status: Status::Waiting,
+        detail: String::new(),
+    };
+    let plan = Plan { files: vec![file], ..Default::default() };
+    execute(plan, &[from.to_owned()], vec![0], false, true, true, rep).map(drop)
 }
 
 fn operation(spec: &OpSpec) -> Result<(&[PathBuf], bool, bool), String> {
@@ -407,6 +469,12 @@ fn execute(
             if f.status == Status::Skipped {
                 return Ok((Status::Skipped, ""));
             }
+            #[cfg(target_os = "linux")]
+            check_smb_pair(&f.source, &f.target)?;
+            // A GVfs FUSE mount may offer neither atomic replacement nor
+            // no-replace renames. Only publish new names on a share.
+            #[cfg(target_os = "linux")]
+            let overwrite = overwrite && !linux_smb::on_share(&f.target);
             safety::check_file(&f.target, overwrite).map_err(io::Error::other)?;
             if mv {
                 safety::check_removal(&f.source).map_err(io::Error::other)?;
@@ -484,6 +552,8 @@ fn execute(
                 }
                 let replace = overwrite && existing.is_some();
                 let verify = verify || replace || f.status == Status::Mismatch;
+                #[cfg(target_os = "linux")]
+                let verify = verify || linux_smb::on_share(&f.target) || linux_smb::on_share(&f.source);
                 rep.file(
                     index,
                     if replace {
@@ -619,6 +689,11 @@ fn execute(
 }
 
 fn remove_once(src: &Loc, folder: bool) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Loc::Local(path) = src {
+        linux_smb::check_item(path).map_err(io::Error::other)?;
+        linux_smb::check_mount(path)?;
+    }
     safety::check_file(&src.label(), true).map_err(io::Error::other)?;
     if let Loc::Remote(Node::Ftp(ftp)) = src {
         ftp.check_session()?;
@@ -800,6 +875,31 @@ pub(super) fn copy_content(
     };
     match dst {
         Loc::DiskMember { .. } => return Err(io::ErrorKind::PermissionDenied.into()),
+        #[cfg(target_os = "linux")]
+        Loc::Local(p) if linux_smb::on_share(p) && matches!(policy, Policy::Transfer { .. }) => {
+            if overwrite { return Err(io::ErrorKind::AlreadyExists.into()); }
+            let input = open()?;
+            linux_smb::check_item(p).map_err(io::Error::other)?;
+            linux_smb::check_mount(p)?;
+            check_target(p)?;
+            safety::check_file(p, false).map_err(io::Error::other)?;
+            rep.check()?;
+            // GVfs may not implement hard links, read/write handles or
+            // RENAME_NOREPLACE. Exclusive creation cannot replace another
+            // client's file. Close the writer before verifying over SMB.
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(p)?;
+            let sent = send(input, &mut file, rep).and_then(|result| {
+                linux_smb::finish_write(file)?;
+                Ok(result)
+            });
+            (*digest, _) = sent.map_err(|e| io::Error::other(trf!(
+                "{e} Проверьте неполный файл «{}» в общей папке.",
+                "{e} Check the share for an incomplete file named “{}”.",
+                name_of(p)
+            )))?;
+            check(rep);
+            compare(dst.reader()?, digest, rep)?;
+        }
         Loc::Local(p) => {
             access(false)?;
             write_staged(p, overwrite, |file, staging| {

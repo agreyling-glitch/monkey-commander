@@ -164,8 +164,9 @@ New macros start with **Return after last line** on and a 250 ms line delay. Eac
 | `{RUN/STOP}` or `{RESTORE}` | Press the named C64 key |
 | `{F1}` through `{F8}` | Send a C64 function key |
 | `{WAIT 1500}` | Wait 1.5 seconds |
+| `{WAIT READY}` | Wait up to 60 seconds for the BASIC prompt and an empty input line |
 
-The line delay and each wait accept 0 through 60,000 milliseconds. The directory preset waits three seconds before LIST. The load-and-run preset waits eight seconds before RUN. Neither tests whether BASIC has reached READY. If commands run too early, duplicate the preset and lengthen the wait.
+The line delay and timed waits accept 0 through 60,000 milliseconds. The directory and load-and-run presets use **Wait for READY** before LIST and RUN. This requires access to C64 memory and the standard BASIC screen. An old READY. higher on the screen does not count. A BASIC error, a failed read or a timeout stops the remaining keystrokes.
 
 Names can be up to 80 characters. Each shortcut belongs to one saved command. The app checks the whole script before sending, including the 80-character limit per input line. If a transfer stops halfway, inspect the C64 prompt before retrying. Earlier keystrokes may have run commands.
 

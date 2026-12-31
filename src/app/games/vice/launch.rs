@@ -77,6 +77,11 @@ fn checked_file(path: &Path) -> Result<fs::File, String> {
 }
 pub(super) fn application(path: &Path) -> Result<fs::File, String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    #[cfg(target_os = "linux")]
+    if !matches!(name.as_ref(), "x64sc" | "x64") {
+        return Err("Choose x64sc or x64 from a trusted VICE installation.".into());
+    }
+    #[cfg(not(target_os = "linux"))]
     if !["x64sc.exe", "x64.exe"]
         .iter()
         .any(|n| name.eq_ignore_ascii_case(n))
@@ -84,6 +89,13 @@ pub(super) fn application(path: &Path) -> Result<fs::File, String> {
         return Err("Choose x64sc.exe or x64.exe from a trusted VICE installation.".into());
     }
     let f = checked_file(path)?;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if f.metadata().map_err(|e| e.to_string())?.permissions().mode() & 0o111 == 0 {
+            return Err("Choose an executable VICE application.".into());
+        }
+    }
     if !matches!(f.metadata().map(|m| m.len()), Ok(1..=LIMIT)) {
         return Err("Choose a valid VICE executable.".into());
     }
@@ -267,10 +279,16 @@ mod tests {
     fn review_binds_media_and_app_and_working_copy_is_disposable() {
         let root = std::env::temp_dir().join(format!("vice-test-{}", getrandom::u64().unwrap()));
         fs::create_dir(&root).unwrap();
-        let exe = root.join("x64sc.exe");
+        let exe = root.join(if cfg!(target_os = "linux") { "x64sc" } else { "x64sc.exe" });
         let p = root.join("test.prg");
         let mode = Mode::Program;
         fs::write(&exe, b"stub").unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(application(&exe).is_err());
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        }
         fs::write(&p, [1, 8, 0]).unwrap();
         let r = Review::read(&exe, &p, mode).unwrap();
         assert!(r.start(false).is_err());

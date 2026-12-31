@@ -135,7 +135,9 @@ Use the reset arrow for a single command. **Reset all to defaults** replaces all
 
 The text includes preferences, favorites, connection details, shortcuts and saved tab paths. Each history for file search masks, search text and rename masks can hold up to 15 items. The export can also contain Live View profiles, Quick Commands, disk sets, remembered image choices and Assembly64 searches and favorites.
 
-Treat the file as private. Account names, network addresses, wake addresses, key file paths, search text and commands can all be readable. Passwords and passphrases saved in Windows Credential Manager stay on the original PC. A matching local account and key can reuse an existing saved credential.
+Treat the file as private. Account names, network addresses, wake addresses, key file paths, search text and commands can all be readable.
+
+Settings and exports omit remembered passwords and SFTP key passphrases. They stay in Windows Credential Manager or the Linux desktop keyring. After import, a matching local profile with the same account and key file can reuse a credential already saved on that computer. Otherwise, enter it again in **Ctrl+K**.
 
 If transfer reports a password in an address, check saved servers, favorites and tab paths for a password embedded in a URL. Remove it and use the connection dialog’s password field. Close any affected tabs and save a clean session before exporting again.
 

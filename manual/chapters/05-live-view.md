@@ -59,7 +59,9 @@ Open **Input → Keyboard** to check the **C64 keyboard** switch. Click it to ca
 | Arrow keys | Move the cursor |
 | Ctrl or Alt with a key | CTRL or Commodore |
 | F1–F8 | Function keys |
-| F9 or F12 | RUN/STOP or RESTORE |
+| F9 | RUN/STOP |
+| F12 | RESTORE |
+| Hold F9 and tap F12 | RUN/STOP + RESTORE |
 
 ### Click keys and PETSCII symbols
 
@@ -109,7 +111,7 @@ You can also open Quick Commands from the C64 menu, a connected sidebar shortcut
 
 Search by name or command text. Use **Up** and **Down** or click a command name to inspect or edit it. The **play icon** at the right sends the saved command immediately. **Send to C64** sends the editor text without saving it.
 
-**Load and run first program** assumes a disk mounted as device 8. It sends the load command, waits eight seconds and sends RUN. For slower disks, increase the wait or send **Load first program** and **Run program** separately.
+**Load and run first program** loads from a disk mounted as device 8. It waits for the C64 to return to the BASIC prompt before typing RUN. **Display disk directory** waits for the same prompt before typing LIST.
 
 To check a D64, D71 or D81 without replacing your BASIC listing, inspect the image with **F3** in the file manager. **Display disk directory** loads the directory from device 8 into BASIC memory. **Clear screen** keeps the program. **New BASIC program** erases it.
 
@@ -129,7 +131,9 @@ PRINT "READY"
 PRINT "GO"
 ```
 
-**Insert key or wait** adds special keys such as RUN/STOP, RESTORE, HOME, CLEAR and F1–F8. Give each key or wait its own line. Waits use milliseconds, up to 60,000. **Line delay** spaces out steps. **Plain text only** disables special commands.
+Choose **Insert key or wait → Wait for READY** to add `{WAIT READY}` on its own line after a command such as LOAD. Monkey Commander checks the BASIC prompt and cursor on the selected C64. If BASIC reports an error, the prompt cannot be read or 60 seconds pass, the macro stops. Check the C64 screen before trying again.
+
+**Insert key or wait** also adds RUN/STOP, RESTORE, HOME, CLEAR and F1–F8. Give each key or wait its own line. Timed waits use milliseconds, up to 60,000. **Line delay** spaces out steps. **Plain text only** disables special commands.
 
 Click the star to pin a favorite. Assign an unused **Alt+1** through **Alt+9** shortcut to run it in the focused Live View. Choose **Save** to share it across machines. To remove a saved macro, click the trash icon and confirm.
 
@@ -148,6 +152,10 @@ When a game requests another disk, wait for drive activity to finish. Use the ac
 Under **Stream**, choose **Quality** for full picture effects with a 24 ms audio buffer target. **Balanced** picks up the latest frame just before display and aims for 12 ms. **Low Latency** uses lighter live CRT effects and aims for 8 ms. Try Balanced or Quality if sound breaks up.
 
 **Performance diagnostics** separates incoming video from PC display work. If missing or incomplete frames climb, check Ethernet and arrival jitter. If only preview skips rise, try switching off the CRT shader. Compare frame intervals, audio buffering, VIC decoding and GPU timing as you adjust settings.
+
+In **Stream → Performance diagnostics**, **Audio buffer** shows the sound waiting in Monkey Commander. **Est. output latency** shows the audio driver's estimate from the time it requests audio until playback. It excludes the software queue and cannot measure the full delay from a key press to the speakers. A dash means the reading is unavailable.
+
+**Audio underruns** counts each time playback runs out of queued sound and each underrun the driver reports. A pause in the music alone does not count. The counter belongs to this C64 and resets when you start a new stream. If it keeps rising, try **Balanced** or **Quality**.
 
 ## Gaming Mode
 

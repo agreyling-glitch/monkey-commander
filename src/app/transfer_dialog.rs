@@ -172,7 +172,7 @@ impl Options {
             overwrite: false,
             verify: true,
             extracting: sources.iter().any(|s| monkey_commander_infra::archive::is_member(s)),
-            remote_source: xfer::involves_remote(sources, None),
+            remote_source: xfer::involves_remote(sources, None) || sources.iter().any(|s| remote::is_mounted_smb(s)),
             image_name: sources.iter().any(|p| p.file_name().is_some_and(|name| safety::is_image(Path::new(name)))),
             archive,
             bytes: None,
@@ -199,7 +199,7 @@ impl Options {
     }
 
     pub(super) fn remote_transfer(&self, target: &Path) -> bool {
-        (self.remote_source || is_remote(target)) && !paths::is_d64_view(target)
+        (self.remote_source || is_remote(target) || remote::is_mounted_smb(target)) && !paths::is_d64_view(target)
             && self.archive.as_deref() != Some(target)
     }
 
@@ -317,13 +317,22 @@ impl Options {
             None
         };
         let enabled = error.is_none();
-        if !enabled || mode == Mode::Originals { self.overwrite = false; }
-        ui.add_enabled(enabled && mode != Mode::Originals, egui::Checkbox::new(&mut self.overwrite,
-            tr!("Заменять существующие файлы", "Overwrite existing files")));
+        let to_smb = remote::is_mounted_smb(dest);
+        let smb = to_smb || sources.iter().any(|p| remote::is_mounted_smb(p));
+        let new_only = tr!("На SMB выберите новое имя. Существующие файлы пропускаются.",
+            "Choose a new name on SMB. Existing files are skipped.");
+        let preserve = tr!("Защита оригиналов разрешает только новые файлы.", "Protect originals allows new files only.");
+        let replace = enabled && mode != Mode::Originals && !to_smb;
+        if !replace { self.overwrite = false; }
+        ui.add_enabled(replace, egui::Checkbox::new(&mut self.overwrite,
+            tr!("Заменять существующие файлы", "Overwrite existing files")))
+            .on_disabled_hover_text(error.unwrap_or(if to_smb { new_only } else { preserve }));
         let protocol = paths::split(dest).map(|(site, _)| site.protocol);
         let collision = cached.filter(|c| c.count == 1).and_then(|c| c.first.as_deref());
-        let hint = if mode == Mode::Originals {
-            tr!("Защита оригиналов разрешает только новые файлы.", "Protect originals allows new files only.").to_owned()
+        let hint = if to_smb {
+            new_only.to_owned()
+        } else if mode == Mode::Originals {
+            preserve.to_owned()
         } else if self.overwrite && matches!(protocol, None | Some(Protocol::Ftp | Protocol::Ftps)) {
             tr!("Старый файл сохраняется до успешной проверки замены.", "Keep the old file until its replacement passes verification.").to_owned()
         } else if self.overwrite {
@@ -335,10 +344,15 @@ impl Options {
         };
         option_hint(ui, &hint);
         ui.add_space(8.);
-        if mv { self.verify = true; }
+        if mv || smb { self.verify = true; }
         let label = if mv { tr!("Проверять перед удалением оригиналов", "Verify before removing originals") }
             else { tr!("Проверять после копирования", "Verify after copy") };
-        ui.add_enabled(enabled && !mv, egui::Checkbox::new(&mut self.verify, label));
+        ui.add_enabled(enabled && !mv && !smb, egui::Checkbox::new(&mut self.verify, label))
+            .on_disabled_hover_text(error.unwrap_or(if smb {
+                tr!("Копии SMB проверяются всегда.", "SMB transfers always verify the copy.")
+            } else {
+                tr!("Перед удалением оригиналов проверка обязательна.", "Moves require verification before removing originals.")
+            }));
         let hint = if mv && paths::split(dest).is_some_and(|(site, _)| sources.first().and_then(|s| remote::site_for(s)) == Some(site)) {
             tr!("На одном сервере используется переименование. При копировании проверяем обе версии до удаления.", "Same-server renames are direct. If copying is needed, check both files before removing the source.")
         } else if mv {

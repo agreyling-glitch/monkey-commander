@@ -337,11 +337,14 @@ fn read(p: &Path, limit: usize) -> Result<Vec<u8>, String> {
     }
     Ok(data)
 }
-fn thumbnail(file: &Path, cache: Option<&Path>) -> Result<egui::ColorImage, String> {
+fn cached_cover(file: &Path, dir: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut key = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut key);
-    let cached = cache.map(|dir| dir.join(format!("{:016x}.png", key.finish())));
+    dir.join(format!("{:016x}.png", key.finish()))
+}
+fn thumbnail(file: &Path, cache: Option<&Path>) -> Result<egui::ColorImage, String> {
+    let cached = cache.map(|dir| cached_cover(file, dir));
     let img = match read(file, 12 * 1024 * 1024).and_then(|data| {
         preview::decode_photo(&ext(file).to_lowercase(), data).map_err(|e| e.to_string())
     }) {
@@ -433,15 +436,30 @@ impl Default for FreezeOptions {
         Self { remember:true,resume_save:true,resume_load:true,keep_recovery:true,previous_saves:3,confirm_reset:true,technical:false }
     }
 }
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize, Deserialize)]
 pub(crate) struct LaunchInfo {
     pub options: FreezeOptions,
     pub(in crate::app) ports: Option<joystick::Preference>,
     pub title: String,
+    #[serde(skip)]
     pub cover: Option<egui::TextureHandle>,
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(in crate::app) cached_art: Option<PathBuf>,
     pub metadata:String,
     pub version:String,
-    pub rating: Option<&'static str>,
+    pub rating: Option<String>,
+}
+#[cfg(any(windows, target_os = "linux"))]
+impl LaunchInfo {
+    // Texture handles belong to the process that created them. Use only
+    // the already cached thumbnail, never connect to the original source.
+    pub(in crate::app) fn restore_cover(&mut self, ctx: &egui::Context) {
+        if let Some(path) = self.cached_art.take()
+            && let Ok(img) = thumbnail(&path, None)
+        {
+            self.cover = Some(ctx.load_texture("game-cover", img, egui::TextureOptions::LINEAR));
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Library {
@@ -546,7 +564,7 @@ fn view_button(ui: &mut Ui, inspector: bool, selected: bool) -> Response {
 
 impl Library {
     pub(super) fn launch_info(&self,path:Option<&Path>,id:Option<&str>)->LaunchInfo {
-        let mut result=LaunchInfo {options:self.db.freeze_options,rating:self.freezer.rating(path,id),..Default::default()};
+        let mut result=LaunchInfo {options:self.db.freeze_options,rating:self.freezer.rating(path,id).map(str::to_owned),..Default::default()};
         let index=id.and_then(|key| self.freezer.version_for_save(key)).or_else(||path.map(|_|self.selected));
         if let Some(i)=index && let Some(game)=self.db.games.get(i)
             && path.is_none_or(|path|game.files.iter().any(|p|p==path)) {
@@ -558,8 +576,18 @@ impl Library {
                 result.metadata=[details.year.as_str(),details.publisher.as_str()].into_iter().filter(|v|!v.is_empty()).collect::<Vec<_>>().join(" · ");
             }
             let online=self.metadata.pick_asset(&self.db,&title.key,false,|p|matches!(self.covers.get(p),Some(Some(_))));
-            result.cover=title.art.as_ref().and_then(|p|self.covers.get(p)).cloned().flatten()
-                .or_else(||online.and_then(|(p,_,_)| self.covers.get(&p).cloned().flatten()));
+            if let Some(path) = title.art.as_ref()
+                && let Some(Some(texture)) = self.covers.get(path)
+            {
+                result.cover = Some(texture.clone());
+                #[cfg(any(windows, target_os = "linux"))]
+                { result.cached_art = self.path.as_deref().and_then(Path::parent)
+                    .map(|dir| cached_cover(path, &dir.join("Game covers"))); }
+            } else if let Some((path, _, _)) = online {
+                result.cover = self.covers.get(&path).cloned().flatten();
+                #[cfg(any(windows, target_os = "linux"))]
+                { result.cached_art = Some(path); }
+            }
         }
         result
     }
@@ -896,6 +924,10 @@ impl Library {
         self.poll(ui.ctx());
         self.freezer.previous_saves=self.db.freeze_options.previous_saves;
         self.freezer.poll(ui.ctx(), &self.db.games,self.path.as_deref(),&self.index.titles);
+        self.show_loaded(ui, targets, folder)
+    }
+
+    fn show_loaded(&mut self, ui: &mut Ui, targets: &[UltimateTarget], folder: &Path) -> Option<Command> {
         let bar = egui::Panel::bottom("game-library-status")
             .exact_size(30.)
             .resizable(false)
@@ -2000,6 +2032,7 @@ fn choose_profile(
             .on_hover_text(name);
     });
 }
+#[derive(Serialize, Deserialize)]
 pub(super) enum FreezeTool {
     Game(Option<PathBuf>),
     Diagnostics,

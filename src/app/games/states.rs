@@ -775,7 +775,7 @@ impl States {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(in crate::app) enum FreezeStatus {
     #[default]
     Inactive,
@@ -857,6 +857,11 @@ impl Library {
         } else {
             FreezeStatus::Inactive
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub(in crate::app) fn needs_live_thumbnail(&self, target: &UltimateTarget) -> bool {
+        self.states.request.as_ref().is_some_and(|r|device(&r.target)==device(target))
     }
 
     // Without Live View the pane supplies no thumbnail and reports progress via toasts.

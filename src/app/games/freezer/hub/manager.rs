@@ -1195,7 +1195,10 @@ mod tests {
             for _ in 0..3 {
                 let mut out = ctx.run_ui(egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.,0.),size)), ..Default::default()
-                }, |ui| {lib.show(ui,&[],Path::new(""));});
+                }, |ui| {
+                    // Render the full layout without a disk scan replacing the synthetic saves.
+                    lib.show_loaded(ui, &[], Path::new(""));
+                });
                 out.textures_delta.clear();
                 positions.clear();
                 for shape in out.shapes {

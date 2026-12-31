@@ -986,7 +986,7 @@ impl LiveScreen {
                 let arrow = if link.slots.diagnostics() { Glyph::ChevronDown } else { Glyph::ChevronRight };
                 icons::glyph(ui.painter(), Rect::from_center_size(pos2(status.rect.right()-14., status.rect.center().y),vec2(14.,14.)), arrow, ink);
                 if link.slots.diagnostics() {
-                    if let Some(rating) = link.slots.review.info.rating {
+                    if let Some(rating) = &link.slots.review.info.rating {
                         ui.small(format!("Compatibility · {rating}"));
                     }
                     if let Some(Tracking::Active(h)) = &tracking {

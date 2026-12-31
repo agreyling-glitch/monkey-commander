@@ -322,13 +322,18 @@ impl Device {
             "SID Music",
         ] {
             rows.push(self.control(mode, false, move |client| {
+                let state = client.lighting()?;
                 let mut values = Values::new();
-                for (zone, fields) in client.lighting()?.current {
-                    if fields.contains_key("LedStrip Mode") {
-                        values
-                            .entry(zone)
-                            .or_default()
-                            .insert("LedStrip Mode".into(), mode.into());
+                if mode == "Off" {
+                    values = state.lights_off();
+                } else {
+                    for (zone, fields) in state.current {
+                        if fields.contains_key("LedStrip Mode") {
+                            values
+                                .entry(zone)
+                                .or_default()
+                                .insert("LedStrip Mode".into(), mode.into());
+                        }
                     }
                 }
                 if values.is_empty() {

@@ -352,12 +352,12 @@ impl Viewer {
             // client is still sending an upload, e.g. a disk image to mount.
             std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
             assert_eq!(reader.limit(), 0, "incomplete body for {route}");
-            write!(
-                socket,
+            let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                 reply.len()
-            )
-            .unwrap();
+            );
+            socket.write_all(response.as_bytes())
+                .unwrap_or_else(|err| panic!("mock response to {route}: {err}"));
         }
     }
 
@@ -398,7 +398,7 @@ impl Viewer {
                     panel, commands: &mut self.commands, changed: &mut changed, height: &mut self.drawer_height,
                 });
                 self.dialog.live_screen.as_ref().unwrap().keyboard().quick_busy = drawer.is_some();
-                self.dialog.live_window_ui(&self.ctx, false, &mut self.capture, &mut self.ports, &self.sets, drawer, &self.profiles, Default::default());
+                self.dialog.live_window_ui(&self.ctx, false, None, &mut self.capture, &mut self.ports, &self.sets, drawer, &self.profiles, Default::default());
             }
         });
         root_output.textures_delta.clear();
@@ -432,7 +432,7 @@ impl Viewer {
             .collect();
     }
 
-    fn wait(&mut self, ready: impl Fn(&Self) -> bool) {
+    fn wait(&mut self, mut ready: impl FnMut(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             self.frame(vec![]);
@@ -445,7 +445,19 @@ impl Viewer {
                 self.requests,
                 self.labels.keys()
             );
-            std::thread::sleep(Duration::from_millis(5));
+            let pause = Duration::from_millis(5);
+            if self.snapshot_ram.is_some() {
+                // Restoring a snapshot takes hundreds of dependent HTTP
+                // requests. Service the mock C64 between UI frames too, so
+                // each transaction doesn't have to wait for a full redraw.
+                let next_frame = Instant::now() + pause;
+                while Instant::now() < next_frame {
+                    std::thread::sleep(Duration::from_micros(250));
+                    self.serve();
+                }
+            } else {
+                std::thread::sleep(pause);
+            }
         }
     }
 
@@ -796,6 +808,37 @@ fn quick_drawer_arrows_follow_filtered_order_and_stay_local() {
     v.frame(game_key(Key::ArrowDown, false));
     assert!(v.labels.contains_key("PRINT 0"));
     assert!(v.keyboard_events.is_empty());
+}
+
+#[test]
+fn quick_load_waits_for_the_current_prompt_before_sending_run() {
+    let mut v = Viewer::open();
+    let mut ram = vec![0u8; 65536];
+    ram[0xcb] = 64; // no pressed key
+    ram[0xd1..=0xd2].copy_from_slice(&0x07c0u16.to_le_bytes());
+    ram[0xd6] = 24;
+    ram[0x400..0x7e8].fill(b' ');
+    let ready = b"\x12\x05\x01\x04\x19.";
+    ram[0x748..0x74e].copy_from_slice(ready); // previous prompt
+    ram[0x798..0x79f].copy_from_slice(b"\x0c\x0f\x01\x04\x09\x0e\x07"); // LOADING
+    v.snapshot_ram = Some(ram);
+    let target = v.dialog.targets[0].clone();
+    v.commands = Settings::default().quick_commands;
+    v.quick_panel = Some(quick::Panel::new(target, v.commands.first().cloned()));
+    for _ in 0..15 { v.frame(vec![]); }
+    v.click("Send to C64");
+    v.wait(|v| v.labels.contains_key("Waiting for BASIC READY…")
+        && v.count("/v1/machine:readmem") >= 6);
+    assert_eq!(v.keyboard_events.len(), 12);
+    let ram = v.snapshot_ram.as_mut().unwrap();
+    ram[0x798..0x79e].copy_from_slice(ready);
+    ram[0x79e] = b' ';
+    ram[0x7c0] |= 128;
+    v.wait(|v| v.keyboard_events.len() == 16);
+    for (body, key) in v.keyboard_events[12..].iter().zip(["r", "u", "n", "return"]) {
+        let event: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(event["events"][0]["inputs"], serde_json::json!([key]));
+    }
 }
 
 #[test]
@@ -1876,6 +1919,77 @@ fn gaming_mode_from_stream_menu_and_existing_fullscreen() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn wayland_fullscreen_redraws_and_exits_without_a_parent_frame() {
+    let mut device = Viewer::new();
+    let ctx = device.ctx.clone();
+    let target = device.dialog.targets[0].clone();
+    let id = live_viewport_id(&target);
+    let mut settings = Settings::default();
+    settings.restore_session = false;
+    target.resolve_profile(&mut settings);
+    let mut app = MonkeyCommanderApp::with_settings(
+        &eframe::CreationContext::_new_kittest(ctx.clone()), None, settings,
+    );
+    app.ultimate_sessions.push(target.clone());
+    let root = crate::linux_display::wayland_root(&ctx, app);
+    root.lock().unwrap().run_ultimate_pane(&ctx, &target.site, PaneCommand::Live);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while device.count("/v1/streams/audio:start") == 0 {
+        device.serve();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The compositor withholds all further root frames once the viewer covers it.
+    let mut parent = ctx.run_ui(Default::default(), |_| {
+        root.lock().unwrap().detached_ultimate_ui(&ctx);
+    });
+    parent.textures_delta.clear();
+    let child = &parent.viewport_output[&id];
+    assert!(matches!(child.class, egui::ViewportClass::Deferred));
+    assert_eq!(child.builder.app_id.as_deref(), Some(crate::linux_display::APP_ID));
+    let draw = child.viewport_ui_cb.as_ref().unwrap();
+    let mut commands = vec![];
+    for (fullscreen, toggle) in [(false, true), (true, false), (true, true)] {
+        let mut raw = egui::RawInput {
+            viewport_id: id,
+            focused: true,
+            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), device.size)),
+            ..Default::default()
+        };
+        let info = raw.viewports.entry(id).or_default();
+        info.parent = Some(egui::ViewportId::ROOT);
+        info.focused = Some(true);
+        info.fullscreen = Some(fullscreen);
+        if toggle {
+            raw.events.extend([true, false].map(|pressed| egui::Event::Key {
+                key: Key::F11, physical_key: Some(Key::F11), pressed, repeat: false,
+                modifiers: Modifiers::NONE,
+            }));
+        }
+        let mut out = ctx.run_ui(raw, |ui| draw(ui));
+        out.textures_delta.clear();
+        assert!(!out.shapes.is_empty());
+        for cmd in &out.viewport_output[&id].commands {
+            if let egui::ViewportCommand::Fullscreen(on) = cmd { commands.push(*on); }
+        }
+    }
+    assert_eq!(commands, [true, false]);
+    assert_eq!(device.count("/v1/streams/video:start"), 1);
+    let mut d = root.lock().unwrap().detached_ultimate.remove(0);
+    let stop = std::thread::spawn(move || d.shutdown_video());
+    while !stop.is_finished() {
+        device.serve();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    stop.join().unwrap();
+    drop(root);
+    assert!(crate::linux_display::deferred_app(&ctx).unwrap().upgrade().is_none());
+}
+
+#[test]
 fn f11_toggles_once_while_held_with_or_without_keyboard_capture() {
     let mut v = Viewer::open();
     let key = |key, pressed| egui::Event::Key {
@@ -2565,18 +2679,25 @@ fn passive_freeze_scan_shares_debug_and_never_writes_to_the_machine() {
     for word in packet[24..].chunks_exact_mut(4) { word[3]=0xff; }
     let mut seq=0u16;
     for pass in 0..2 {
-    if pass==1 {v.click(tr!("Проверить","Validate"));}
-    let start=Instant::now();
-    while start.elapsed()<Duration::from_secs(6) {
-        packet[..2].copy_from_slice(&seq.to_le_bytes());
-        socket.send_to(&packet,v.destinations["/v1/streams/debug:start"]).unwrap();
-        seq+=1;
-        v.frame(vec![]);
-        if v.labels.contains_key(tr!("Копировать отчёт","Copy report")){break;}
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert!(v.labels.contains_key(tr!("Копировать отчёт","Copy report")), "{:?} {:?} {:?}",v.labels.keys(),v.requests,v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().freeze_report());
-    assert!(v.labels.keys().any(|s|s.contains("$C000")));
+        if pass == 1 { v.click(tr!("Проверить", "Validate")); }
+        // Feed 360 cycles every 10 ms. One packet per UI frame falls below the
+        // 100,000-cycle minimum for a five-second scan on slower VM displays.
+        let start = Instant::now();
+        let mut next_packet = start;
+        while start.elapsed() < Duration::from_secs(6) {
+            let now = Instant::now();
+            while next_packet <= now {
+                packet[..2].copy_from_slice(&seq.to_le_bytes());
+                socket.send_to(&packet, v.destinations["/v1/streams/debug:start"]).unwrap();
+                seq += 1;
+                next_packet += Duration::from_millis(10);
+            }
+            v.frame(vec![]);
+            if v.labels.contains_key(tr!("Копировать отчёт", "Copy report")) { break; }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(v.labels.contains_key(tr!("Копировать отчёт","Copy report")), "{:?} {:?} {:?}",v.labels.keys(),v.requests,v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().freeze_report());
+        assert!(v.labels.keys().any(|s|s.contains("$C000")));
     }
     assert!(matches!(v.dialog.live_screen.as_ref().unwrap().session.as_ref().unwrap().freeze_report(),
         monkey_commander_infra::ultimate::live::freeze_probe::Status::Complete(ref r) if r.comparison.as_ref().is_some_and(|c|c.matching)));
@@ -3178,8 +3299,20 @@ fn monkey_freeze_game_waits_for_debug_and_preserves_the_cartridge(){
     assert_eq!(v.count("/v1/runners:run_crt"),0);
     let sock=std::net::UdpSocket::bind(("127.0.0.1",0)).unwrap();
     std::thread::sleep(Duration::from_millis(25));
-    sock.send_to(&[0,0,0,0,1,0,0x35,0xfe],v.destinations["/v1/streams/debug:start"]).unwrap();
-    v.wait(|v|v.snapshot_ram.as_ref().unwrap()[198]==8);
+    // Keep the mock trace current during BASIC startup, upload and verification.
+    // These steps can take longer than the one-second freshness check in a VM.
+    let dest = v.destinations["/v1/streams/debug:start"];
+    let mut next = 0u16;
+    let mut last = None;
+    v.wait(|v| {
+        if last.is_none_or(|time: Instant| time.elapsed() >= Duration::from_millis(40)) {
+            let [lo, hi] = next.to_le_bytes();
+            sock.send_to(&[lo, hi, 0, 0, 1, 0, 0x35, 0xfe], dest).unwrap();
+            next += 1;
+            last = Some(Instant::now());
+        }
+        v.snapshot_ram.as_ref().unwrap()[198] == 8
+    });
     assert_eq!(v.count("/v1/runners:run_crt"),1);
     assert_eq!(v.count("/v1/runners:run_prg"),0);
     assert!(!v.clear_basic_link);
@@ -3193,20 +3326,20 @@ fn monkey_freeze_game_waits_for_debug_and_preserves_the_cartridge(){
     ram[0x1ce..0x1d0].copy_from_slice(&[0x34,0x12]);
     ram[0xfffe..0x10000].copy_from_slice(&[0xe0,0x95]);
     v.game_chips=true;
-    let dest=v.destinations["/v1/streams/debug:start"];
-    let mut debug=vec![1,0,0,0,17,0xd0,0,0xfe,18,0xd0,250,0xfe,26,0xd0,1,0xfe,13,0xdc,127,0xfe,13,0xdd,127,0xfe];
+    let [lo, hi] = next.to_le_bytes();
+    let mut debug=vec![lo,hi,0,0,17,0xd0,0,0xfe,18,0xd0,250,0xfe,26,0xd0,1,0xfe,13,0xdc,127,0xfe,13,0xdd,127,0xfe];
     for _ in 0..3{
         debug.extend([255,1,0,0xfe,254,1,0,0xfe,253,1,0x20,0xfe,254,255,0xe0,0xff,255,255,0x95,0xff]);
     }
     sock.send_to(&debug,dest).unwrap();
     let (end,done)=std::sync::mpsc::channel::<()>();
     let tracking=std::thread::spawn(move||{
-        for n in 2u16.. {
+        for (tick, n) in (next + 1..).enumerate() {
             if !matches!(done.recv_timeout(Duration::from_millis(40)),Err(std::sync::mpsc::RecvTimeoutError::Timeout)){break;}
             let [lo,hi]=n.to_le_bytes();
             // First show normal gameplay, then the cartridge's wait loop.
             let mut packet=vec![lo,hi,0,0,0,2,0,0xff];
-            if n>=20 {
+            if tick >= 18 {
                 packet.extend([0x63,0x81,0xbd,0xff,0x6d,0x81,0xc9,0xff].repeat(8));
             }
             sock.send_to(&packet,dest).unwrap();

@@ -5,7 +5,8 @@ const nav = document.querySelector("#navigation");
 const menu = document.querySelector(".mc-menu");
 const byId = id => document.getElementById(id);
 const baseTitle = document.title;
-const aliases = { "in-development": "whats-new", "next-title": "whats-new", portable: "download" };
+const aliases = { "in-development": "whats-new", "next-title": "whats-new" };
+const packages = [...document.querySelectorAll("#download button[data-hash]")];
 
 document.querySelector(".skip").addEventListener("click", event => {
   event.preventDefault();
@@ -60,8 +61,8 @@ for (const group of document.querySelectorAll('[role="group"]')) {
     button.addEventListener("focus", () => prepareScreenshot(button), { once: true });
     button.addEventListener("click", () => {
       select(button);
-      if (button.closest("#download")) {
-        const hash = index ? "#portable" : "#download";
+      if (button.dataset.hash) {
+        const hash = "#" + button.dataset.hash;
         if (location.hash !== hash) history.replaceState(null, "", hash);
       }
     });
@@ -128,7 +129,7 @@ function showView(focus) {
   home.querySelector(".mc-more").hidden = !tour;
   if (section.id === "workspace") showPreview(location.hash);
   if (section.id === "download") {
-    select(section.querySelector(id === "portable" ? '[aria-controls="package-zip"]' : '[aria-controls="package-msi"]'));
+    select(packages.find(button => button.dataset.hash === id) || packages[0]);
   }
   if (target?.matches(".mc-tour-body")) select(document.querySelector('[aria-controls="' + target.id + '"]'));
 

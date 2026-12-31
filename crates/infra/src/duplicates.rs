@@ -186,6 +186,15 @@ pub(crate) fn check_path(path: &Path) -> io::Result<()> {
             "Expected an absolute path",
         ));
     }
+    // A trashed file must never be treated as the copy to keep. Check explicit
+    // scan roots and reviewed paths as well as the directories skipped by scan.
+    #[cfg(target_os = "linux")]
+    if crate::fsops::linux_trash::is_trash_path(path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Trash is excluded from duplicate searches",
+        ));
+    }
     #[cfg(windows)]
     if !disk_or_share(path) {
         return Err(io::Error::new(
@@ -347,6 +356,10 @@ pub fn scan(
                 continue;
             }
             if metadata.is_dir() {
+                #[cfg(target_os = "linux")]
+                if crate::fsops::linux_trash::is_trash_path(&path) {
+                    continue;
+                }
                 if !(reserved_directory(&name)
                     || (folder == root && same_name(&name, archive_name)))
                 {

@@ -2,6 +2,10 @@
 //! virtual tree; libarchive never writes paths or creates links on the filesystem.
 use super::reader::Member;
 use libloading::Library;
+#[cfg(target_os = "linux")]
+mod locale;
+#[cfg(target_os = "linux")]
+pub(super) use locale::with_utf8;
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
     io::{self, Write},
@@ -13,6 +17,11 @@ use std::{
     },
     time::{Duration, UNIX_EPOCH},
 };
+
+#[cfg(not(target_os = "linux"))]
+pub(super) fn with_utf8<T>(operation: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    operation()
+}
 
 // The system archive DLL uses stdcall on 32-bit Windows.
 #[cfg(windows)]
@@ -231,6 +240,11 @@ pub(super) fn copy_entries(path: &Path, writer: &mut super::writer::NativeWriter
 pub(super) enum Change { Keep, Skip, Rename(String) }
 
 pub(super) fn transform_entries(path: &Path, writer: &mut super::writer::NativeWriter,
+    transform: impl FnMut(&str, bool) -> io::Result<Change>, check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    with_utf8(|| transform_stream(path, writer, transform, check))
+}
+
+fn transform_stream(path: &Path, writer: &mut super::writer::NativeWriter,
     mut transform: impl FnMut(&str, bool) -> io::Result<Change>, mut check: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let stream = Stream::open(path)?;
     let mut buffer = [0u8; 65536];

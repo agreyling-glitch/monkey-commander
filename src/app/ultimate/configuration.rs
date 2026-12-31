@@ -209,11 +209,15 @@ impl MonkeyCommanderApp {
                                 Err(e) => p.fail(e),
                                 Ok(prefs) => {
                                     let active = match &mut self.modal {
-                                        Modal::Ultimate(d) if d.matches_target(&p.target) && d.live_screen.is_some() => {
+                                        Modal::Ultimate(d) if d.matches_target(&p.target) && d.has_live_screen() => {
                                             Some(d.as_mut())
                                         }
                                         _ => self.detached_ultimate.iter_mut().find(|d| d.matches_target(&p.target)).map(Box::as_mut),
                                     };
+                                    #[cfg(any(windows, target_os = "linux"))]
+                                    if let Some(v) = active.as_ref().and_then(|d| d.viewer.as_ref()) {
+                                        v.send(super::process::Command::Apply(data.applied.clone()));
+                                    }
                                     if let Some(screen) = active.and_then(|d| d.live_screen.as_mut()) {
                                         screen.apply_profile(ctx, prefs);
                                     }

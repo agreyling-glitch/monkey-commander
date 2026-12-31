@@ -96,7 +96,7 @@ pub(super) fn selector(ui: &mut Ui, mode: &mut Option<Mode>) -> bool {
         .is_some_and(|r| r.inner)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(in crate::app) struct Preference {
     pub(super) key: String,
     pub(super) mode: Option<Mode>,

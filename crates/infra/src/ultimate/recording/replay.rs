@@ -524,7 +524,11 @@ mod tests {
         export.picture.palette[6] = [210, 100, 45];
         export.picture.crt = true;
         export.picture.scanlines = 50;
-        let selected = replay.timeline().unwrap().selection(1, 3).unwrap();
+        // Freeze both views of the same input before encoding. A 4K debug
+        // export can outlast the rolling 30-second history on a slower VM.
+        let timeline = replay.timeline().unwrap();
+        let native = replay.snapshot().unwrap();
+        let selected = timeline.selection(1, 3).unwrap();
         let movie = path("scaled");
         selected.save(&movie, export, false, |_| true).unwrap();
         #[cfg(windows)]
@@ -547,11 +551,7 @@ mod tests {
         export.options = Options::default();
         export.lossless = false;
         let raw = path("native");
-        replay
-            .snapshot()
-            .unwrap()
-            .save(&raw, export, true, |_| true)
-            .unwrap();
+        native.save(&raw, export, true, |_| true).unwrap();
         let original = image::open(raw.with_extension("png")).unwrap().into_rgb8();
         assert_eq!(original.dimensions(), (384, 240));
         assert_eq!(
@@ -559,24 +559,15 @@ mod tests {
             super::super::super::video::PALETTE[6]
         );
         assert!(!raw.with_extension("wav").exists());
-        assert_eq!(
-            replay.snapshot().unwrap().packed(1),
-            vec![0x66; 384 * 240 / 2]
-        );
+        assert_eq!(timeline.packed(1), vec![0x66; 384 * 240 / 2]);
 
         export.options.displayed = true;
         let gif = folder.path().join("cropped.gif");
-        replay
-            .timeline()
-            .unwrap()
-            .save_gif(&gif, export, |_| true)
-            .unwrap();
+        timeline.save_gif(&gif, export, |_| true).unwrap();
         assert_eq!(image::image_dimensions(gif).unwrap(), (320, 200));
         let cancelled = path("cancelled");
         assert!(
-            replay
-                .snapshot()
-                .unwrap()
+            timeline
                 .save(&cancelled, export, false, |pct| pct < 20)
                 .is_err()
         );

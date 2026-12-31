@@ -1,4 +1,4 @@
-use super::native::{system_library, EntryMode};
+use super::native::{system_library, with_utf8, EntryMode};
 use crate::zip::ZipWriter;
 use libloading::Library;
 use monkey_commander_domain::ops::{ArchiveEncryption, ArchiveFormat};
@@ -130,6 +130,10 @@ impl Drop for NativeWriter {
 
 impl NativeWriter {
     pub(super) fn new(file: File, format: ArchiveFormat) -> io::Result<Self> {
+        with_utf8(|| Self::open(file, format))
+    }
+
+    fn open(file: File, format: ArchiveFormat) -> io::Result<Self> {
         static API: OnceLock<Result<Api, String>> = OnceLock::new();
         let api = API
             .get_or_init(|| Api::load().map_err(|e| e.to_string()))
@@ -244,7 +248,7 @@ impl Writer {
         match self {
             Self::Encrypted(writer) => writer.add_dir(name, time),
             Self::Zip(z) => z.add_dir(name, time),
-            Self::Native(n) => n.header(name, None, time),
+            Self::Native(n) => with_utf8(|| n.header(name, None, time)),
         }
     }
     pub fn add_file(
@@ -260,7 +264,7 @@ impl Writer {
             Self::Native(native) => native,
         };
         let mut left = file.metadata()?.len();
-        n.header(name, Some(left), time)?;
+        with_utf8(|| n.header(name, Some(left), time))?;
         let mut buffer = [0u8; 65536];
         while left > 0 {
             let limit = left.min(buffer.len() as u64) as usize;
@@ -285,7 +289,7 @@ impl Writer {
         match self {
             Self::Encrypted(writer) => writer.finish(),
             Self::Zip(z) => z.finish(),
-            Self::Native(mut n) => n.check(unsafe { (n.api.close)(n.handle) }),
+            Self::Native(mut n) => with_utf8(|| n.check(unsafe { (n.api.close)(n.handle) })),
         }
     }
 }

@@ -270,6 +270,8 @@ mod transfer;
 #[cfg(test)]
 mod transfer_tests;
 pub(crate) use transfer::retry;
+#[cfg(target_os = "linux")]
+pub(crate) use transfer::undo_smb_move;
 pub use transfer::{copy_with_verification, review};
 
 fn remove_rec(l: &Loc, rep: &mut Reporter) -> io::Result<()> {

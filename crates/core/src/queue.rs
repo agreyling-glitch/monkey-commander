@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::ports::FileOps;
 use crate::Waker;
 pub use monkey_commander_domain::{OpKind, OpSpec};
+use monkey_commander_domain::ops::TrashedItem;
 use std::sync::atomic::Ordering;
 
 pub enum State {
@@ -56,6 +57,7 @@ pub struct Finished {
     pub cancelled: bool,
     /// `(from, to)` of the items a move put elsewhere (empty for other operations).
     pub moved: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    pub recycled: Vec<TrashedItem>,
 }
 
 #[derive(Default)]
@@ -145,13 +147,14 @@ impl Queue {
             let cancelled = job.cancel.load(Ordering::Relaxed) && res.as_ref().is_err_and(|e|
                 (!remote_disk && t.files.is_empty()) || e == monkey_commander_domain::tr!("Отменено", "Cancelled"));
             let moved = std::mem::take(&mut job.moved);
+            let recycled = std::mem::take(&mut job.recycled);
             t.state = match (&res, cancelled) {
                 (_, true) => State::Cancelled,
                 (Ok(_), _) if t.files.iter().any(|f| f.status.incomplete()) => State::Failed(monkey_commander_domain::tr!("Остались незавершённые файлы", "Some files are still incomplete").into()),
                 (Ok(m), _) => State::Done(m.clone()),
                 (Err(e), _) => State::Failed(e.clone()),
             };
-            out.push(Finished { id: t.id, spec: t.spec.clone(), result: res, cancelled, moved });
+            out.push(Finished { id: t.id, spec: t.spec.clone(), result: res, cancelled, moved, recycled });
         }
         if !self.paused && self.running().is_none() {
             if let Some(t) = self.tasks.iter_mut().find(|t| matches!(t.state, State::Pending)) {
@@ -252,6 +255,32 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         all
+    }
+
+    #[test]
+    fn partial_trash_only_restores_items_confirmed_by_the_worker() {
+        let mut q = Queue::default();
+        q.push(OpSpec::Recycle { sources: vec!["/d/moved".into(), "/d/missing".into()] });
+        q.tasks[0].state = State::Running(Job::spawn(String::new(), false, Waker::noop(), |rep| {
+            rep.recycled(TrashedItem {
+                original: "/d/moved".into(),
+                #[cfg(target_os = "linux")]
+                device: 4,
+                #[cfg(target_os = "linux")]
+                inode: 42,
+            });
+            Err("second item missing".into())
+        }));
+        let mut done = wait(&mut q, &FakeOps { started: Default::default() });
+        let finished = done.pop().unwrap();
+        assert!(finished.result.is_err());
+        assert_eq!(finished.recycled.len(), 1);
+        #[cfg(target_os = "linux")]
+        assert_eq!((finished.recycled[0].device, finished.recycled[0].inode), (4, 42));
+        let restore = OpSpec::Restore { items: finished.recycled };
+        assert_eq!(restore.paths(), vec![std::path::Path::new("/d/moved")]);
+        assert!(restore.touched_dirs().contains(&PathBuf::from("/d")));
+        assert!(restore.title().contains("moved"));
     }
 
     #[test]

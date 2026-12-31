@@ -49,6 +49,33 @@ mod tests {
     }
 
     #[test]
+    fn feedback_opens_the_hosted_form_with_only_the_app_id() {
+        let (ctx, mut app) = setup();
+        let mut finder = Finder {
+            menu: Some(Menu::Help),
+            ..Default::default()
+        };
+        for query in [
+            tr!("Отзыв", "Feedback"),
+            tr!("Сообщить об ошибке", "Report a bug"),
+        ] {
+            finder.query = query.into();
+            let results = finder.results(&app);
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].action, Action::Feedback);
+            assert!(results[0].enabled);
+        }
+
+        let mut output = ctx.run_ui(Default::default(), |_| app.run(Action::Feedback, &ctx));
+        output.textures_delta.clear();
+        assert!(matches!(
+            output.platform_output.commands.as_slice(),
+            [egui::OutputCommand::OpenUrl(link)]
+                if link.new_tab && link.url == "https://feedback.monkeytactics.com/?app=monkey-commander"
+        ));
+    }
+
+    #[test]
     fn finder_keyboard_selects_an_enabled_command_and_escape_cancels() {
         let (ctx, mut app) = setup();
         let key = |key, modifiers| egui::Event::Key {

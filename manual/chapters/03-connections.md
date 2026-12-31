@@ -37,7 +37,11 @@ Enter a recognizable **Name**, the server address and any sign-in details. An un
 
 For a one-time login, start with **+ New**, leave password saving off and connect without saving. If you edit a saved row or ask to remember a password, a successful **Connect** also saves your changes.
 
-**Remember the password** or **Remember the passphrase** stores the secret in Windows Credential Manager. Use the password or passphrase field. Keep credentials out of server addresses. Changing the server or account can clear a previously filled password.
+To reuse a password, enter it in the password field and select **Remember the password**. For an SFTP **Key file**, select **Remember the passphrase** instead. Choose **Save**. Monkey Commander uses Windows Credential Manager on Windows and your desktop keyring on Linux. Changing the server or account can clear a previously filled password.
+
+On Linux, unlock your keyring if prompted. If it is unavailable, choose **+ New**, leave saving off and enter the password or passphrase manually. Monkey Commander does not fall back to saving it in plain text. Keep passwords out of server addresses.
+
+To forget a password or passphrase, select the saved profile, clear the matching checkbox and choose **Save**. The credential stays in the store if another saved profile still uses it.
 
 ### Manage saved servers
 
@@ -78,9 +82,9 @@ Keep the URL when specifying a transfer destination. The friendly name is a disp
 
 ## Keep two C64s separate
 
-Create a profile for each physical machine. For instance, name them **Studio** and **Den**. With **Ultimate Ident Service** enabled, use **Find Ultimate devices** and check the ID before choosing **Use this device**. A single profile can hold both addresses of one C64.
+Create a profile for each physical machine. For instance, name them **Studio** and **Den**. With **Ultimate Ident Service** enabled, click **Find Ultimate devices**. The scan window shows the device ID and the Ethernet and Wi-Fi addresses for each C64. Check the ID, then choose **Use this device** to fill in the connection details. You can review both addresses before saving. **Esc** returns to the form without changing it.
 
-If discovery lists an address under **Choose interface**, label it **Ethernet** or **Wi-Fi** using the C64's network settings. Leave missing addresses blank or fill them manually. Check that an older wireless address hasn't been left in the Ethernet field.
+If you just connected a cable, choose **Scan again**. When a C64 replies over Wi-Fi, Monkey Commander can look up its hostname and verify the wired address against its device ID and Ethernet MAC. If **Ethernet** still shows **Not found**, check the wired address on the C64 and enter it manually. For **Choose interface**, label the address **Ethernet** or **Wi-Fi** using the C64’s network settings.
 
 **Test connections** checks the HTTP service. When both addresses respond, Monkey Commander compares the device IDs. If the IDs are missing or differ, use one verified address until you can confirm the pair. **Connect** also requires working FTP access.
 
@@ -238,11 +242,23 @@ In the connection dialog, **Wake C64** leaves the dialog open. **Wake and Connec
 
 ## Open a Windows share
 
-Choose **SMB** and enter a server such as `\\nas4` to list its shares. Open a share before creating or copying files. **F11** reveals hidden shares. **Backspace** at a share's root returns to the list.
+On Windows, choose **SMB** and enter a server such as `\\nas4` to list its shares. Open a share before creating or copying files. **F11** reveals hidden shares. **Backspace** at a share's root returns to the list.
 
 To go straight to a folder, enter `\\nas4\photos` or a path below it. You can also type this path in **Ctrl+L**. Windows apps open files directly on the share, so saving in another program can change the shared copy.
 
 Leave both credentials blank to use your current Windows account. For a different account, enter a name such as `DOMAIN\user` and its password. If Windows reports another active account for the server, use that account or finish your work and disconnect the existing session first.
+
+## Open an SMB share on Linux
+
+1. Press **Ctrl+K**, choose **SMB** and enter a server such as `\\nas4`. You can also paste an SMB address into **Ctrl+L** to fill in the connection dialog.
+2. Enter your user name and password. A name such as `alex`, `DOMAIN\alex` or `alex@example.org` works with the corresponding account. Select **Remember the password** to use your desktop keyring. For guest access, leave both fields blank.
+3. Choose **Connect**. In **SMB shares**, type part of a name in **Filter shares** or select **Show hidden shares** to include names ending in `$`. Click a name to open the share.
+
+Saving the server lets you choose a different share each time. To open the same folder every time, save a direct path such as `\\nas4\photos\Trips` or `smb://nas4/photos`. Try a direct path if the server does not list its shares. **Backspace** at the share root returns to **This PC**.
+
+For **F5** (copy) or **F6** (move), choose a new name at the SMB destination. These transfers cannot replace existing files on the share. Deleting a remote item is permanent once you confirm.
+
+If a share will not open, check that your Linux desktop session has `/usr/bin/python3`, `python3-gi`, `gvfs-backends` and `gvfs-fuse`. Listing shares also requires `libsmbclient.so.0`.
 
 ## Use SFTP and SSH
 
@@ -294,6 +310,8 @@ If **Find files** is unavailable on the device, copy the folder to your PC first
 ## End a session
 
 Check **Ctrl+J** for unfinished jobs. Right-click a connected sidebar shortcut and choose **Disconnect**. For FTP, FTPS or SFTP you can also right-click the server tab or use **Tools → Disconnect from server** while browsing it.
+
+On Linux, **Tools → Disconnect from server** also works while browsing an SMB share. Monkey Commander leaves shares mounted if another application had already opened them.
 
 Disconnecting removes that server from both panes’ tabs and navigation histories. If a pane would be left empty, it returns to the last local folder or **This PC**. The saved profile stays available for the next login.
 

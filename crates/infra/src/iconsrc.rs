@@ -49,6 +49,11 @@ fn ext_of(p: &Path) -> String {
 
 /// Whether a file holds Windows icon resources (and may hold many of them).
 pub fn is_resource_file(p: &Path) -> bool {
+    // Linux decodes ICO as an image, without Windows resource extraction.
+    #[cfg(target_os = "linux")]
+    if ext_of(p) == "ico" {
+        return false;
+    }
     RESOURCE_EXTS.contains(&ext_of(p).as_str())
 }
 
@@ -315,9 +320,25 @@ pub fn type_icon(_ext: &str, _size: u32) -> Option<Rgba> {
 pub fn shell_icon(_folder: &Path, _size: u32) -> Option<Rgba> {
     None
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn pick_file() -> Option<PathBuf> {
+    crate::pick::icon_file()
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pick_file() -> Option<PathBuf> {
     None
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_custom_icon_uses_the_image_decoder_for_ico() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Custom icon.ico");
+    let image = image::RgbaImage::from_pixel(16, 16, image::Rgba([12, 34, 56, 255]));
+    image.save(&file).unwrap();
+    assert!(!is_resource_file(&file));
+    let icon = load(file.to_str().unwrap(), dir.path(), 16).unwrap();
+    assert_eq!(icon.pixels, image.into_raw());
 }
 
 #[cfg(all(test, windows))]

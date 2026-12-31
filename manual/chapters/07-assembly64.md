@@ -2,6 +2,10 @@
 
 Open **Tools → Assembly64…** or **Game Library → + → Assembly64…**. You need internet access to browse this catalogue. You can search, preview and download before connecting a C64.
 
+[Assembly64](https://hackerswithstyle.se/assembly/) is an independent service that brings together collections including CSDb, GameBase64, HVSC, OneLoad64 and C64.com. It supplies the listings, preview data and downloads. MonkeyTactics does not host or control this content.
+
+Check **Source** to see which collection lists a release. Copyright and other rights remain with their owners. You’re responsible for checking that you have the right to download, use or share each file.
+
 ![Assembly64 in Dark Sunset with the source list open and six Commodore apps in the results](../images/assembly64-sources.jpg "1402 26 49 1350 492 | 356 122 Enter a title or an AQL query, or leave the box blank. | 553 262 Choose a source such as Commodore. | 598 122 Pick a category available from that source. | 1129 157 Click Search to apply the filters.")
 
 A **release** is one edition from a collection. It can include a program, several disk sides, instructions and pictures. Open the release to choose an individual file.

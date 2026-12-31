@@ -116,9 +116,9 @@ impl LiveScreen {
             self.record_to(folder, prefs, size);
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.choose_capture_folder(ctx, prefs, FolderPurpose::Recording);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             let _ = ctx;
             self.release_keyboard();

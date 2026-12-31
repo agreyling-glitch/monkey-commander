@@ -254,7 +254,7 @@ impl Review {
                     ui.small(&self.saved);
                     if self.error.is_none(){ui.colored_label(egui::Color32::LIGHT_GREEN,"Save integrity verified");}
                 }else{ui.small(&filename);}
-                let (badge,color)=match self.info.rating{
+                let (badge,color)=match self.info.rating.as_deref(){
                     _ if !allowed=>("Restore unavailable",RED),
                     Some("Hardware verified")=>("Hardware tested",egui::Color32::LIGHT_GREEN),
                     Some("VICE verified")=>("VICE verified",egui::Color32::LIGHT_BLUE),

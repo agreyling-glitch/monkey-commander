@@ -1,16 +1,25 @@
-//! Browse Windows SMB servers and authenticate without assigning a drive letter.
-//! Below a share root the ordinary Windows filesystem adapter handles file I/O.
+//! SMB connections use Windows networking or the Linux desktop's GVfs mounts.
+//! Below a share root the ordinary filesystem adapter handles file I/O.
 
 use crate::net::ConnectError;
 use monkey_commander_domain::{entry::Entry, remote::Site, tr};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(target_os = "linux"))]
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{SmbLease, connect_smb};
 
 /// Only release temporary connections we established. Existing mappings and
 /// implicit Windows sign-ins remain under the control of the logon session.
+#[cfg(not(target_os = "linux"))]
 pub struct SmbLease(Vec<u16>);
 
+#[cfg(not(target_os = "linux"))]
 impl SmbLease {
     pub fn release(&self) -> io::Result<()> {
         #[cfg(windows)]
@@ -245,12 +254,12 @@ fn connection_error(code: u32) -> ConnectError {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn connect_smb(_site: &Site, _password: Option<String>) -> Result<(PathBuf, Option<SmbLease>), ConnectError> {
     Err(ConnectError::Failed(
         tr!(
-            "Подключения SMB доступны в Windows",
-            "SMB sign-in is available on Windows"
+            "Подключения SMB недоступны на этой платформе",
+            "SMB sign-in is unavailable on this platform"
         )
         .into(),
     ))

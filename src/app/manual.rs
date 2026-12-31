@@ -29,6 +29,23 @@ pub(super) fn open(ctx: &eframe::egui::Context) -> io::Result<()> {
         let _ = URL.set(start(directory()?)?);
     }
     let url = URL.get().unwrap();
+    // A desktop shortcut can start the app under XWayland without WAYLAND_DISPLAY.
+    // Let the desktop launch the browser in its own session. Keep egui's default
+    // handler as a fallback for installations without the portal or gdbus.
+    #[cfg(target_os = "linux")]
+    if std::process::Command::new("gdbus")
+        .args([
+            "call", "--session", "--timeout", "2",
+            "--dest", "org.freedesktop.portal.Desktop",
+            "--object-path", "/org/freedesktop/portal/desktop",
+            "--method", "org.freedesktop.portal.OpenURI.OpenURI",
+            "", url, "{}",
+        ])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Ok(());
+    }
     #[cfg(windows)]
     for key in ["ProgramFiles(x86)", "ProgramFiles"] {
         if let Some(base) = std::env::var_os(key) {
@@ -96,6 +113,7 @@ fn is_original_chapter(name: &str, source: &str) -> bool {
         .lines()
         .chain(include_str!("../../manual/0.15.0.sha256").lines())
         .chain(include_str!("../../manual/0.16.0.sha256").lines())
+        .chain(include_str!("../../manual/0.17.0.sha256").lines())
         .any(|line| line == entry)
 }
 

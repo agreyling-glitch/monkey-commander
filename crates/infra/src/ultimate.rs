@@ -20,6 +20,7 @@ pub use freeze::{monkey, CheckpointMemory, FroggerMemory, NativeGame, action_rep
 mod hucky;
 mod sid;
 pub mod keyboard;
+mod basic;
 pub mod menu;
 pub mod reu;
 pub mod live;
@@ -192,7 +193,7 @@ pub enum MediaSource {
     TapecartGame(PathBuf),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MachineAction {
     Pause,
     Resume,
@@ -326,6 +327,9 @@ pub struct UltimateClient {
     sid_loaded: AtomicBool,
     subtunes: Mutex<Option<sid::Subtunes>>,
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+mod live_handoff;
 
 #[derive(Deserialize)]
 pub struct ChoiceSetting {

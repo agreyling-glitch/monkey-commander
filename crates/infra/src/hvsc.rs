@@ -39,7 +39,7 @@ pub fn update() -> Result<usize, String> {
         .load(true)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Lengths(Vec<u32>);
 
 impl Lengths {

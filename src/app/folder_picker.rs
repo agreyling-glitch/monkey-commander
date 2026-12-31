@@ -1,5 +1,5 @@
-//! Run the Explorer dialog in its own COM apartment. Dropping the request
-//! during shell initialization prevents a late dialog from appearing.
+//! Run the folder picker on a worker thread (a separate COM apartment on Windows).
+//! Dropping the request during initialization prevents a late dialog from appearing.
 use super::*;
 use std::sync::mpsc;
 

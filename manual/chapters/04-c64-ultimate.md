@@ -284,7 +284,7 @@ Open **C64 → Lighting…**. Choose the effect for **Case LEDs** and **Keyboard
 
 **Link zones** copies compatible edits to the other zone. **Apply** sends pending edits. **Live preview** sends edits automatically and leaves them active when you close the window. **Refresh** discards pending edits and reads both zones again.
 
-**Lights off**, **Restore lights** and **Defaults** follow the same preview or apply choice. Defaults affects lighting alone. **Save to flash…** persists all current Ultimate settings, including changes made elsewhere.
+**Lights off** switches off both effects and disables **Auto SID** where supported, so music cannot turn the lights back on. **Restore lights** brings back the previous effect and Auto SID settings for each zone. Choosing **Off** in a zone's effect list also disables Auto SID for that zone. These controls and **Defaults** follow the same preview or apply choice. Defaults affects lighting alone. **Save to flash…** persists all current Ultimate settings, including changes made elsewhere.
 
 Enter a name of up to 48 characters and choose **Save preset** to store the displayed settings on this PC. Recall them with **Load preset**. Replacing a preset changes it for every linked game. Deleting it removes its links. To link one, right-click **Play** or **Mount & run** in Game Library and choose **Lighting**. See **Game Library** for supported launch modes.
 

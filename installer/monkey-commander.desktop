@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Monkey Commander
+Comment=Manage files and connect to a C64 Ultimate
+Exec=monkey-commander
+Icon=monkey-commander
+StartupWMClass=monkey-commander
+Terminal=false
+Categories=System;FileTools;FileManager;

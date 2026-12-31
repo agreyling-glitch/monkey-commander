@@ -19,6 +19,10 @@ pub(super) mod lighting;
 mod live_screen;
 mod live_profile;
 mod live_window;
+#[cfg(any(windows, target_os = "linux"))]
+pub(super) mod process;
+#[cfg(all(any(windows, target_os = "linux"), feature = "live-benchmark"))]
+mod benchmark;
 mod menu_viewer;
 #[cfg(windows)]
 pub(crate) mod tray_controls;
@@ -501,6 +505,8 @@ pub(super) struct UltimateDialog {
     file: Option<PathBuf>,
     set_editor: Option<SetEditor>,
     live_screen: Option<LiveScreen>,
+    #[cfg(any(windows, target_os = "linux"))]
+    viewer: Option<process::Viewer>,
     last_live_settings: Option<(config::LivePicture, config::Playback)>,
     profile: live_profile::WindowProfile,
     targets: Vec<UltimateTarget>,
@@ -529,6 +535,8 @@ impl UltimateDialog {
             connections: None,
             live_capability: None,
             profile: Default::default(),
+            #[cfg(any(windows, target_os = "linux"))]
+            viewer: None,
             command_only: false, file, set_editor: None, live_screen: None, last_live_settings: None, targets, selected, refresh: selected.is_some(), drive_options: Default::default(), save_mode: None,
             menu_requested: None, config_requested: None, lighting_requested: None, quick_requested: None, reu_requested: None, live_information: false, confirm_machine: None, status: None, notice: None, error: None, pending: None,
         }
@@ -537,6 +545,20 @@ impl UltimateDialog {
     fn start(&mut self, ctx: &egui::Context, request: Request) {
         if self.pending.is_some() { return; }
         let Some(target) = self.selected.map(|i| self.targets[i].clone()) else { return };
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(viewer) = &self.viewer {
+            if viewer.status.busy && !matches!(request, Request::Refresh) {
+                self.error = Some("Finish the pending Live View command first.".into());
+                return;
+            }
+            if viewer.status.recording && matches!(request, Request::SetVideoStandard(_)) {
+                self.error = Some("Stop recording before changing video standard.".into());
+                return;
+            }
+            if matches!(request, Request::SetJoystickMode(_)) {
+                viewer.send(process::Command::JoystickChanged);
+            }
+        }
         if matches!(request, Request::SetVideoStandard(_))
             && self.live_screen.as_ref().is_some_and(|screen| screen.control_target.client.video_standard_busy()) {
             self.error = Some(tr!("Остановите запись перед сменой стандарта.", "Stop recording before changing video standard.").into());
@@ -573,6 +595,10 @@ impl UltimateDialog {
             | Request::Perform(MediaAction::RunPrg | MediaAction::RunCrt | MediaAction::PlaySid | MediaAction::PlayMod, _)
             | Request::MountRun(..) | Request::MountSet(DiskMount { program: Some(_), .. }));
         if replaces_game && let Some(screen) = &mut self.live_screen { screen.stop_monkey_link(); }
+        #[cfg(any(windows, target_os = "linux"))]
+        if replaces_game && let Some(viewer) = &self.viewer {
+            viewer.send(process::Command::StopLink);
+        }
         let shift_reset = self.live_screen.as_ref()
             .filter(|screen| matches!(request, Request::Machine(MachineAction::Reset | MachineAction::Reboot))
                 && screen.target.http_port == target.http_port
@@ -673,10 +699,20 @@ impl UltimateDialog {
     }
 
     pub(super) fn has_live_screen(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.viewer.is_some() { return true; }
         self.live_screen.is_some()
     }
 
+    fn live_target(&self) -> Option<&UltimateTarget> {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &self.viewer { return Some(&v.target); }
+        self.live_screen.as_ref().map(|s| &s.control_target)
+    }
+
     pub(super) fn shutdown_video(&mut self) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = self.viewer.take() { v.shutdown(); }
         if let Some(screen) = &mut self.live_screen { screen.shutdown(); }
         if let Some(worker) = self.pending.as_mut().and_then(|p| p.finish_on_exit.take()) {
             let _ = worker.join();
@@ -688,6 +724,8 @@ impl UltimateDialog {
     }
 
     pub(super) fn release_keyboard(&mut self) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &self.viewer { v.send(process::Command::Release); }
         if let Some(screen) = &mut self.live_screen { screen.release_keyboard(); }
     }
 
@@ -697,6 +735,8 @@ impl UltimateDialog {
     }
 
     fn focus_live(&self, ctx: &egui::Context) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &self.viewer { v.focus(); }
         if let Some(screen) = &self.live_screen {
             ctx.send_viewport_cmd_to(live_viewport_id(&screen.target), egui::ViewportCommand::Focus);
         }
@@ -754,6 +794,14 @@ impl UltimateDialog {
                     return;
                 }
             }
+            #[cfg(any(windows, target_os = "linux"))]
+            if process::use_child(ctx) {
+                match process::Viewer::start(ctx, self.targets[selected].clone(), settings) {
+                    Ok(viewer) => self.viewer = Some(viewer),
+                    Err(e) => self.error = Some(format!("Could not open Live View: {e}")),
+                }
+                return;
+            }
             let prefs = self.targets[selected].preferences(settings);
             self.profile = Default::default();
             let mut screen = LiveScreen::open(target, ctx, prefs.picture, prefs.audio);
@@ -807,7 +855,7 @@ impl UltimateDialog {
         }
         let previous = self.selected;
         let title = self.selected.map(|i| target_label(&self.targets[i])).unwrap_or_else(|| tr!("Выберите устройство…", "Choose a device…").into());
-        ui.add_enabled_ui(self.pending.is_none() && self.live_screen.is_none(), |ui| {
+        ui.add_enabled_ui(self.pending.is_none() && !self.has_live_screen(), |ui| {
             egui::ComboBox::from_id_salt("ultimate-target").selected_text(title).show_ui(ui, |ui| {
                 for (i, target) in self.targets.iter().enumerate() {
                     ui.selectable_value(&mut self.selected, Some(i), target_label(target));
@@ -1071,6 +1119,12 @@ impl MonkeyCommanderApp {
     pub(super) fn open_saved_game(&mut self, ctx: &egui::Context, target: &UltimateTarget,
         save: monkey_commander_infra::ultimate::monkey::transparent::snapshot::capture::SavedGame) -> Result<(),String> {
         let info=self.games.launch_info(None,Some(&save.game.id));
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &self.session_for(ctx,target)?.viewer {
+            v.focus();
+            v.send(process::Command::Load(save,info));
+            return Ok(());
+        }
         let screen=self.freeze_screen(ctx,target)?;
         screen.open_saved_game(save)?;
         screen.set_launch_info(info);
@@ -1078,9 +1132,13 @@ impl MonkeyCommanderApp {
     }
 
     pub(super) fn linked_game_id(&self) -> Option<&str> {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(id) = self.detached_ultimate.iter().find_map(|d| d.viewer.as_ref()?.status.linked.as_deref()) {return Some(id);}
         self.detached_ultimate.iter().find_map(|d| d.live_screen.as_ref()?.linked_game_id())
     }
     pub(super) fn has_frozen_game(&self) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.detached_ultimate.iter().any(|d| d.viewer.as_ref().is_some_and(|v| v.status.frozen)) {return true;}
         self.detached_ultimate.iter().any(|d| d.live_screen.as_ref().is_some_and(|s| s.frozen_game()))
     }
     pub(super) fn library_freeze(
@@ -1088,6 +1146,12 @@ impl MonkeyCommanderApp {
     ) -> Result<(), String> {
         use super::games::FreezeTool;
         let info=if let FreezeTool::Game(path)=&tool {Some(self.games.launch_info(path.as_deref(),None))}else{None};
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &self.session_for(ctx,target)?.viewer {
+            v.focus();
+            v.send(process::Command::Freeze(tool, info));
+            return Ok(());
+        }
         let screen = self.freeze_screen(ctx, target)?;
         if screen.freeze_tool_busy() {
             return Err("Finish the current freeze session first".into());
@@ -1106,7 +1170,7 @@ impl MonkeyCommanderApp {
                 let mut dialog = UltimateDialog::new(None, vec![target.clone()]);
                 dialog.refresh = false;
                 dialog.open_live(ctx, 0, &self.settings);
-                if dialog.live_screen.is_none() {
+                if !dialog.has_live_screen() {
                     return Err(dialog.error.unwrap_or_else(|| "Could not open Live View.".into()));
                 }
                 self.detached_ultimate.push(Box::new(dialog));
@@ -1129,6 +1193,8 @@ impl MonkeyCommanderApp {
     pub(super) fn track_before_play(&mut self, ctx: &egui::Context, target:&UltimateTarget)
         -> Result<std::sync::mpsc::Receiver<Result<(),String>>,String> {
         let dialog = self.session_for(ctx, target)?;
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &mut dialog.viewer { return v.track(); }
         let screen = dialog.live_screen.as_ref().ok_or("Live View is closing.")?;
         let session=screen.session.as_ref().map_err(Clone::clone)?;
         session.track_hardware(true)
@@ -1142,7 +1208,7 @@ impl MonkeyCommanderApp {
     // Reuse the same worker and confirmations whether the device was selected
     // directly from a pane or later in the multi-device chooser.
     fn attach_live_session(&mut self, dialog: &mut UltimateDialog) {
-        if dialog.live_screen.is_some() || dialog.pending.is_some() { return; }
+        if dialog.has_live_screen() || dialog.pending.is_some() { return; }
         let Some(index) = dialog.selected else { return };
         let Some(slot) = self.detached_ultimate.iter().position(|d| d.matches_target(&dialog.targets[index])) else { return };
         let mut active = self.detached_ultimate.remove(slot);
@@ -1158,6 +1224,10 @@ impl MonkeyCommanderApp {
 
     pub(super) fn sid_picture(&self, target: &UltimateTarget) -> Option<egui::TextureHandle> {
         self.detached_ultimate.iter().find_map(|d| {
+            #[cfg(any(windows, target_os = "linux"))]
+            if let Some(viewer)=&d.viewer {
+                return Arc::ptr_eq(&viewer.target.client, &target.client).then(|| viewer.picture()).flatten();
+            }
             let screen = d.live_screen.as_ref()?;
             if !Arc::ptr_eq(&screen.control_target.client, &target.client) { return None; }
             screen.sid_picture()
@@ -1165,6 +1235,12 @@ impl MonkeyCommanderApp {
     }
 
     pub(super) fn sid_live_tool(&mut self, ctx: &egui::Context, target: &UltimateTarget, tool: sid_player::LiveTool) -> Result<(),String> {
+        #[cfg(any(windows, target_os = "linux"))]
+        if let Some(v) = &self.session_for(ctx,target)?.viewer {
+            v.focus();
+            v.send(process::Command::Sid(tool));
+            return Ok(());
+        }
         let screen = self.freeze_screen(ctx, target)?;
         if !Arc::ptr_eq(&screen.control_target.client, &target.client) {
             return Err("The Live View connection changed. Reopen Live View.".into());
@@ -1172,9 +1248,63 @@ impl MonkeyCommanderApp {
         screen.sid_tool(ctx, tool)
     }
 
-    fn draw_live_window(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, embedded_close: bool) {
+    #[cfg(target_os = "linux")]
+    fn draw_deferred_live_window(&mut self, ui: &mut Ui, id: egui::ViewportId) {
+        let ctx = ui.ctx().clone();
+        // The controller can move between the device dialog and the detached
+        // list between repaints. Resolve it by endpoint, never by a stale index.
+        let owns = |d: &UltimateDialog| d.live_screen.as_ref()
+            .is_some_and(|s| live_viewport_id(&s.target) == id);
+        let index = self.detached_ultimate.iter().position(|d| owns(d));
+        let mut d = if let Some(index) = index {
+            self.detached_ultimate.remove(index)
+        } else if matches!(&self.modal, Modal::Ultimate(d) if owns(d)) {
+            let Modal::Ultimate(d) = std::mem::replace(&mut self.modal, Modal::None) else { unreachable!() };
+            d
+        } else {
+            return;
+        };
+        self.poll_ultimate(&mut d);
+        self.draw_live_window(&ctx, &mut d, false, Some(ui));
+        if !d.has_live_screen() {
+            // Only the parent can retire a deferred viewport. Uncover it even
+            // if the user closed Live View while in full screen.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        if index.is_none() && matches!(self.modal, Modal::None) {
+            self.modal = Modal::Ultimate(d);
+        } else if d.has_live_screen() || d.pending.is_some() {
+            self.detached_ultimate.insert(index.unwrap_or(self.detached_ultimate.len()), d);
+        }
+    }
+
+    fn draw_live_window(&mut self, ctx: &egui::Context, d: &mut UltimateDialog, embedded_close: bool, deferred: Option<&mut Ui>) {
+        #[cfg(any(windows, target_os = "linux"))]
+        if d.viewer.is_some() {
+            self.poll_viewer(ctx, d);
+            return;
+        }
+        let Some(screen) = d.live_screen.as_mut() else { return };
+        let (key, mut changed) = screen.control_target.resolve_profile(&mut self.settings);
+        if d.profile.key != key {
+            // Hardware discovery can finish after the viewport has already opened.
+            let profile = &self.settings.live_profiles.0[&key];
+            d.profile.bind(key.clone(), profile.window);
+            screen.apply_profile(ctx, profile.prefs);
+            d.last_live_settings = None;
+        }
+        #[cfg(target_os = "linux")]
+        if deferred.is_none() && d.defer_live_window(ctx) {
+            if changed { self.save_settings(); }
+            return;
+        }
         if let Some(screen) = d.live_screen.as_mut() {
-            self.update_sid_panel(ctx, &mut screen.sid_panel, &screen.control_target);
+            #[cfg(any(windows, target_os = "linux"))]
+            let child = process::is_child();
+            #[cfg(not(any(windows, target_os = "linux")))]
+            let child = false;
+            if !child { self.update_sid_panel(ctx, &mut screen.sid_panel, &screen.control_target); }
         }
         if let Some(screen) = d.live_screen.as_ref() {
             let target = screen.control_target.clone();
@@ -1190,17 +1320,9 @@ impl MonkeyCommanderApp {
             screen.checkpoints(&mut self.games, d.pending.is_none() && d.confirm_machine.is_none());
         }
         let previous = self.settings.live_capture.clone();
-        let Some(screen) = d.live_screen.as_mut() else { return };
-        let (key, mut changed) = screen.control_target.resolve_profile(&mut self.settings);
         let defaults = self.settings.live_defaults();
         let profile = &self.settings.live_profiles.0[&key];
         let mut ports = profile.prefs.ports;
-        if d.profile.key != key {
-            // Hardware discovery can finish after the viewport has already opened.
-            d.profile.bind(key.clone(), profile.window);
-            screen.apply_profile(ctx, profile.prefs);
-            d.last_live_settings = None;
-        }
         let drawer = d.live_screen.as_ref().and_then(|screen| {
             let p = self.quick_windows.iter_mut().find(|p| p.matches(&screen.control_target))?;
             p.poll(ctx);
@@ -1215,7 +1337,12 @@ impl MonkeyCommanderApp {
                 height: &mut self.settings.quick_drawer_height,
             })
         });
-        let update = d.live_window_ui(ctx, embedded_close, &mut self.settings.live_capture, &mut ports, &self.ultimate_disk_sets, drawer, &self.settings.live_profiles, defaults);
+        let is_deferred = deferred.is_some();
+        let update = d.live_window_ui(ctx, embedded_close, deferred, &mut self.settings.live_capture, &mut ports, &self.ultimate_disk_sets, drawer, &self.settings.live_profiles, defaults);
+        if is_deferred && (d.lighting_requested.is_some() || d.reu_requested.is_some()
+            || d.config_requested.is_some() || d.menu_requested.is_some()) {
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         let profile = self.settings.live_profiles.0.get_mut(&key).unwrap();
         if let Some((picture, audio)) = update {
             changed |= profile.prefs.picture != picture || profile.prefs.audio != audio;
@@ -1234,6 +1361,11 @@ impl MonkeyCommanderApp {
         if let Some(target) = d.quick_requested.take() {
             self.open_quick(target, None);
             ctx.request_repaint();
+        }
+        #[cfg(any(windows, target_os = "linux"))]
+        if process::is_child() {
+            if changed || previous != self.settings.live_capture { self.save_settings(); }
+            return;
         }
         if let Some(target) = d.lighting_requested.take() {
             self.open_lighting(target);
@@ -1284,7 +1416,7 @@ impl MonkeyCommanderApp {
     pub(super) fn detached_ultimate_ui(&mut self, ctx: &egui::Context) {
         for mut d in std::mem::take(&mut self.detached_ultimate) {
             self.poll_ultimate(&mut d);
-            self.draw_live_window(ctx, &mut d, false);
+            self.draw_live_window(ctx, &mut d, false, None);
             if d.has_live_screen() || d.pending.is_some() {
                 self.detached_ultimate.push(d);
             }
@@ -1299,7 +1431,7 @@ impl MonkeyCommanderApp {
             return keep
         }
         if d.has_live_screen() {
-            self.draw_live_window(ctx, d, esc && ctx.embed_viewports());
+            self.draw_live_window(ctx, d, esc && ctx.embed_viewports(), None);
             if ctx.embed_viewports() { return true; }
         } else if let Some(action) = d.confirm_machine {
             if let Some(request) = d.confirm_machine_ui(ctx, action, esc) { d.start(ctx, request); }

@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_SERVER_SPLIT: f32 = 0.34;
 
 mod storage;
+pub(crate) use storage::has_password;
 mod quick;
 pub use quick::QuickCommand;
 pub use monkey_commander_infra::ultimate::audio::Playback;
@@ -226,7 +227,7 @@ pub struct Connection {
     pub url: String,
     /// Log in with this key (SFTP); empty — with a password.
     pub key_file: String,
-    /// The password (or key passphrase) is kept in the Windows Credential Manager.
+    /// Remember the password or key passphrase in the operating system's credential store.
     pub save_password: bool,
     /// An explicitly configured Ultimate uses FTP for files and HTTP for device controls.
     pub ultimate_http_port: Option<u16>,
@@ -248,12 +249,21 @@ impl Connection {
         self.url == other.url && self.ultimate_http_port == other.ultimate_http_port && self.ultimate_wifi == other.ultimate_wifi
     }
 
-    /// A device password is shared with the specified HTTP service only.
+    /// An Ultimate password belongs to the configured FTP and HTTP endpoints.
+    /// Linux stores each SFTP key's passphrase separately from the account password.
     pub fn credential_target(&self) -> std::borrow::Cow<'_, str> {
         match self.ultimate_http_port {
             Some(port) if !self.ultimate_wifi.is_empty() =>
                 format!("ultimate:{port}:{}|wifi={}", self.url, self.ultimate_wifi).into(),
             Some(port) => format!("ultimate:{port}:{}", self.url).into(),
+            #[cfg(target_os = "linux")]
+            None if !self.key_file.is_empty()
+                && self.url.split_once("://").is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("sftp")) => {
+                use sha2::{Digest, Sha256};
+                // Match the exact saved path without exposing it in the keyring attributes.
+                let digest = Sha256::digest(self.key_file.as_bytes());
+                format!("sftp-key:{digest:x}:{}", self.url).into()
+            }
             None => self.url.as_str().into(),
         }
     }
@@ -453,6 +463,7 @@ impl Settings {
         let mut s = Settings::default();
         let mut places = Vec::new();
         let mut saw_places = false;
+        let mut old_quick_presets = true;
         let mut recognized = false;
         let mut lines = text.trim_start_matches('\u{feff}').lines().peekable();
         while let Some(line) = lines.next() {
@@ -464,6 +475,7 @@ impl Settings {
                 ["quick_drawer_height", value] => {
                     s.quick_drawer_height = value.parse::<f32>().ok().filter(|h| h.is_finite() && *h > 0.);
                 }
+                ["quick_presets_version", _] => old_quick_presets = false,
                 ["quick_commands", value] => {
                     if let Ok(commands) = serde_json::from_str(value) {
                         s.quick_commands = commands;
@@ -676,6 +688,9 @@ impl Settings {
         if saw_places {
             s.places = places;
         }
+        if old_quick_presets {
+            quick::upgrade_waits(&mut s.quick_commands);
+        }
         (s, recognized)
     }
 
@@ -771,6 +786,7 @@ impl Settings {
         if let Some(height) = self.quick_drawer_height {
             out.push_str(&format!("quick_drawer_height\t{height}\n"));
         }
+        out.push_str("quick_presets_version\t2\n");
         out.push_str(&format!("quick_commands\t{}\n", serde_json::to_string(&self.quick_commands).unwrap()));
         out.push_str(&format!("disk_sets\t{}\n", serde_json::to_string(&self.disk_sets).unwrap()));
         out.push_str(&format!("server_split\t{}\n", self.server_split));
@@ -981,6 +997,43 @@ mod tests {
         assert_eq!(Settings::from_text("live_joysticks\tmouse:11\tmouse:5\n").live_joysticks, [Off, Off]);
         assert_eq!(Settings::from_text("live_joysticks\txinput5\tkeys\n").live_joysticks, [Off, Keys]);
         assert_eq!(Settings::from_text("live_joysticks\txinput1\txinput1\n").live_joysticks, [Pad(0), Off]);
+    }
+
+    #[test]
+    fn password_and_ultimate_credential_targets_keep_their_existing_names() {
+        let mut profile = Connection { url: "sftp://Bob@host:2222".into(), ..Default::default() };
+        assert_eq!(profile.credential_target(), "sftp://Bob@host:2222");
+        profile.key_file = "/home/bob/.ssh/id_ed25519".into();
+        #[cfg(windows)]
+        assert_eq!(profile.credential_target(), "sftp://Bob@host:2222");
+        profile.url = "ftp://guest@wired".into();
+        assert_eq!(profile.credential_target(), "ftp://guest@wired");
+        profile.ultimate_http_port = Some(8080);
+        assert_eq!(profile.credential_target(), "ultimate:8080:ftp://guest@wired");
+        profile.ultimate_wifi = "wireless".into();
+        assert_eq!(profile.credential_target(), "ultimate:8080:ftp://guest@wired|wifi=wireless");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sftp_passphrases_are_scoped_to_the_account_and_exact_key_path() {
+        let mut profile = Connection {
+            url: "sftp://Bob@host:2222".into(),
+            key_file: "/home/bob/.ssh/Office clé".into(),
+            ..Default::default()
+        };
+        let target = profile.credential_target().into_owned();
+        assert!(!target.contains("Office clé"));
+        profile.name = "Office".into();
+        assert_eq!(profile.credential_target(), target);
+        profile.key_file = "/home/bob/.ssh/office clé".into();
+        assert_ne!(profile.credential_target(), target);
+        profile.key_file = "/home/bob/.ssh/Office clé".into();
+        profile.url = "sftp://bob@host:2222".into();
+        assert_ne!(profile.credential_target(), target);
+        profile.url = "sftp://Bob@host:2222".into();
+        profile.key_file.clear();
+        assert_ne!(profile.credential_target(), target);
     }
 
     #[test]

@@ -28,6 +28,25 @@ pub fn accepts(spec: &Value, value: &Value) -> bool {
 }
 
 impl Lighting {
+    /// Auto SID can still drive the physical LEDs when the base effect is Off.
+    pub fn lights_off(&self) -> Values {
+        let mut off = Values::new();
+        for (zone, specs) in &self.specs {
+            for (key, value) in [
+                ("LedStrip Mode", "Off"),
+                ("LedStrip Auto SID Mode", "Disabled"),
+            ] {
+                let value = Value::from(value);
+                if specs.get(key).is_some_and(|spec| accepts(spec, &value)) {
+                    off.entry(zone.clone())
+                        .or_default()
+                        .insert(key.into(), value);
+                }
+            }
+        }
+        off
+    }
+
     fn add(&mut self, zone: &str, report: &Value) -> Result<(), String> {
         let fields = report[zone]
             .as_object()

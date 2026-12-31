@@ -122,7 +122,7 @@ struct Entry {
     source: Source,
     song: u16,
 }
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Track {
     entry: Entry,
     meta: Metadata,

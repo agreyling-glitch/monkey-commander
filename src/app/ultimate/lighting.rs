@@ -290,6 +290,7 @@ impl Panel {
             ui.disable();
         }
         let before = self.draft.clone();
+        let off = self.state.lights_off();
         self.preset_bar(ui, games);
         ui.add_space(6.);
         ui.horizontal_wrapped(|ui| {
@@ -300,19 +301,37 @@ impl Panel {
             ui.checkbox(&mut self.preview, "Live preview")
                 .on_hover_text("Apply edits automatically. Closing the window keeps them active.");
             let restore = !self.previous.is_empty()
-                && self
-                    .draft
-                    .values()
-                    .all(|m| m.get(FIELDS[0].0).is_some_and(|v| v == "Off"));
+                && off.iter().all(|(zone, settings)| {
+                    settings.iter().all(|(key, value)| {
+                        self.draft.get(zone).and_then(|m| m.get(key)) == Some(value)
+                    })
+                });
             if ui
-                .button(if restore {
-                    "Restore lights"
+                .add_enabled(
+                    !off.is_empty(),
+                    egui::Button::new(if restore {
+                        "Restore lights"
+                    } else {
+                        "Lights off"
+                    }),
+                )
+                .on_disabled_hover_text(if busy {
+                    "Wait for the current lighting request to finish."
                 } else {
-                    "Lights off"
+                    "This firmware offers no writable Off or Auto SID switch."
+                })
+                .on_hover_text(if restore {
+                    "Restore the previous effect and Auto SID settings for each zone."
+                } else {
+                    "Turn off effects and disable Auto SID for both lighting zones."
                 })
                 .clicked()
             {
-                self.toggle(restore);
+                if restore {
+                    set_lights(&mut self.draft, std::mem::take(&mut self.previous));
+                } else {
+                    self.previous = set_lights(&mut self.draft, off.clone());
+                }
             }
             if ui
                 .button("Defaults")
@@ -359,6 +378,12 @@ impl Panel {
                 {
                     let value = linked_value(s, &v);
                     if let Some(value) = value {
+                        if k == "LedStrip Mode"
+                            && value == "Off"
+                            && let Some(settings) = off.get(z)
+                        {
+                            fields.extend(settings.clone());
+                        }
                         fields.insert(k.into(), value);
                     } else {
                         self.message =
@@ -398,29 +423,26 @@ impl Panel {
             }
         });
     }
+}
 
-    fn toggle(&mut self, restore: bool) {
-        let key = FIELDS[0].0;
-        if !restore {
-            self.previous.clear();
-        }
-        for (zone, fields) in &mut self.draft {
-            let Some(mode) = fields.get_mut(key) else {
-                continue;
-            };
-            if restore {
-                if let Some(old) = self.previous.get(zone).and_then(|m| m.get(key)) {
-                    *mode = old.clone();
+// Remember only what the button changed, so later brightness and colour edits survive.
+fn set_lights(draft: &mut Values, changes: Values) -> Values {
+    let mut previous = Values::new();
+    for (zone, settings) in changes {
+        if let Some(fields) = draft.get_mut(&zone) {
+            for (key, value) in settings {
+                if let Some(current) = fields.get_mut(&key)
+                    && *current != value
+                {
+                    previous
+                        .entry(zone.clone())
+                        .or_default()
+                        .insert(key, std::mem::replace(current, value));
                 }
-            } else if *mode != "Off" && accepts(&self.state.specs[zone][key], &Value::from("Off")) {
-                self.previous
-                    .entry(zone.clone())
-                    .or_default()
-                    .insert(key.into(), mode.clone());
-                *mode = Value::from("Off");
             }
         }
     }
+    previous
 }
 
 fn linked_value(spec: &Value, v: &Value) -> Option<Value> {
@@ -551,6 +573,60 @@ fn swatch(name: &str) -> Option<Color32> {
     };
     let [_, r, g, b] = rgb.to_be_bytes();
     Some(Color32::from_rgb(r, g, b))
+}
+
+#[test]
+fn lights_off_suppresses_auto_sid_even_when_the_effect_is_already_off() {
+    use serde_json::json;
+    let [case, keyboard] = ZONES;
+    let effect = "LedStrip Mode";
+    let auto = "LedStrip Auto SID Mode";
+    let mut state = Lighting::default();
+    for (zone, mode) in [(case, "Off"), (keyboard, "Rainbow")] {
+        let specs = state.specs.entry(zone.into()).or_default();
+        specs.insert(effect.into(), json!({"values": ["Off", "Rainbow"]}));
+        specs.insert(auto.into(), json!({"values": ["Enabled", "Disabled"]}));
+        let fields = state.current.entry(zone.into()).or_default();
+        fields.insert(effect.into(), json!(mode));
+        fields.insert(auto.into(), json!("Enabled"));
+    }
+    let mut draft = state.current.clone();
+    let previous = set_lights(&mut draft, state.lights_off());
+    for zone in ZONES {
+        assert_eq!(draft[zone][effect], "Off");
+        assert_eq!(draft[zone][auto], "Disabled");
+    }
+    assert_eq!(state.changes(&draft).unwrap()[case].len(), 1);
+    draft
+        .get_mut(case)
+        .unwrap()
+        .insert("Strip Intensity".into(), json!(7));
+    set_lights(&mut draft, previous);
+    assert_eq!(draft[case]["Strip Intensity"], 7);
+    assert_eq!(draft[case][effect], "Off");
+    assert_eq!(draft[case][auto], "Enabled");
+    assert_eq!(draft[keyboard], state.current[keyboard]);
+}
+
+#[test]
+fn lights_off_ignores_unavailable_auto_sid_settings() {
+    let mut state = Lighting::default();
+    for zone in ZONES {
+        state.specs.entry(zone.into()).or_default().insert(
+            "LedStrip Mode".into(),
+            serde_json::json!({"values":["Off","Rainbow"]}),
+        );
+    }
+    state.specs.get_mut(ZONES[0]).unwrap().insert(
+        "LedStrip Auto SID Mode".into(),
+        serde_json::json!({"values":["Enabled"]}),
+    );
+    let off = state.lights_off();
+    state.validate(&off).unwrap();
+    for zone in ZONES {
+        assert_eq!(off[zone].len(), 1);
+        assert_eq!(off[zone]["LedStrip Mode"], "Off");
+    }
 }
 
 #[test]

@@ -142,7 +142,7 @@ impl Thumbnail {
                     }
                 } else {
                     ui.small(summary);
-                    ui.spinner();
+                    super::busy_indicator(ui);
                 }
             });
         });

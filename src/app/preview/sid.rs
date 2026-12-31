@@ -45,7 +45,7 @@ pub(in crate::app) fn describe(data: &[u8]) -> io::Result<(String, String)> {
     describe_sid(data, true)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(in crate::app) struct Metadata {
     pub title: String,
     pub author: String,

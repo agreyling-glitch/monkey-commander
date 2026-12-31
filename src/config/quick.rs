@@ -23,14 +23,29 @@ impl Default for QuickCommand {
     }
 }
 
+const LOAD_AND_RUN: &str = "Load and run first program";
+const DIRECTORY: &str = "Display disk directory";
+const LOAD_SCRIPT: &str = "LOAD\"*\",8,1\n{WAIT READY}\nRUN";
+const DIRECTORY_SCRIPT: &str = "LOAD\"$\",8\n{WAIT READY}\nLIST";
+
+pub(super) fn upgrade_waits(commands: &mut [QuickCommand]) {
+    for c in commands {
+        if c.literal || !c.enter || c.delay_ms != 250 {
+            continue;
+        }
+        match (c.name.as_str(), c.text.as_str()) {
+            (LOAD_AND_RUN, "LOAD\"*\",8,1\n{WAIT 8000}\nRUN") => c.text = LOAD_SCRIPT.into(),
+            (DIRECTORY, "LOAD\"$\",8\n{WAIT 3000}\nLIST") => c.text = DIRECTORY_SCRIPT.into(),
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn presets() -> Vec<QuickCommand> {
     [
-        (
-            "Load and run first program",
-            "LOAD\"*\",8,1\n{WAIT 8000}\nRUN",
-        ),
+        (LOAD_AND_RUN, LOAD_SCRIPT),
         ("Load first program", "LOAD\"*\",8,1"),
-        ("Display disk directory", "LOAD\"$\",8\n{WAIT 3000}\nLIST"),
+        (DIRECTORY, DIRECTORY_SCRIPT),
         ("Run program", "RUN"),
         ("List program", "LIST"),
         ("Clear screen", "{CLEAR}"),
@@ -46,6 +61,35 @@ pub(super) fn presets() -> Vec<QuickCommand> {
         ..Default::default()
     })
     .collect()
+}
+
+#[test]
+fn only_upgrade_old_stock_waits_once_and_keep_user_shortcuts() {
+    let mut old = presets();
+    old[0].text = "LOAD\"*\",8,1\n{WAIT 8000}\nRUN".into();
+    old[0].favorite = true;
+    old[0].shortcut = 2;
+    old[2].text = "LOAD\"$\",8\n{WAIT 3000}\nLIST".into();
+    let mut custom = old[0].clone();
+    custom.text = custom.text.replace("8000", "12000");
+    old.push(custom);
+    old.push(QuickCommand {
+        name: "My load".into(),
+        ..old[0].clone()
+    });
+    let text = format!("quick_commands\t{}\n", serde_json::to_string(&old).unwrap());
+    let mut migrated = super::Settings::from_text(&text);
+    assert_eq!(migrated.quick_commands[0].text, LOAD_SCRIPT);
+    assert!(migrated.quick_commands[0].favorite);
+    assert_eq!(migrated.quick_commands[0].shortcut, 2);
+    assert_eq!(migrated.quick_commands[2].text, DIRECTORY_SCRIPT);
+    assert_eq!(migrated.quick_commands[3..], old[3..]);
+    // Reverting the wait explicitly in the editor must survive a restart.
+    migrated.quick_commands = old.clone();
+    assert_eq!(
+        super::Settings::from_text(&migrated.to_text()).quick_commands,
+        old
+    );
 }
 
 #[test]

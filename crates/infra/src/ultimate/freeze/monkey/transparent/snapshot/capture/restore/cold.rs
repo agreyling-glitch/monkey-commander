@@ -4,7 +4,7 @@ use super::*;
 use crate::ultimate::monkey::transparent::Release;
 use std::path::PathBuf;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedGame {
     pub game: Identity,
     pub path: PathBuf,

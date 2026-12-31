@@ -373,8 +373,8 @@ enum Access {
     Recycle,
 }
 
-/// The keeper stays open with write and delete sharing denied. Rename obtains delete
-/// access on the very handle whose contents we hash, and only that handle is moved.
+/// On Windows the keeper stays open with write and delete sharing denied.
+/// Rename obtains delete access on the handle whose contents we hash.
 fn verified(path: &Path, expected: &str, access: Access) -> io::Result<File> {
     check_path(path)?;
     let mut options = OpenOptions::new();
@@ -407,6 +407,11 @@ fn verified(path: &Path, expected: &str, access: Access) -> io::Result<File> {
     }
     #[cfg(not(windows))]
     let _ = access;
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
     let mut file = options.open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || crate::stdfs::is_link(&metadata) || metadata.len() == 0 {
@@ -526,11 +531,37 @@ fn recycle_file(path: &Path, verified_copy: &File) -> io::Result<()> {
         .map_err(|e| io::Error::other(format!("Could not move to the Windows Recycle Bin: {e}")))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn check_trash_pair(entry: &Entry, keeper: &File, copy: &File) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    // Linux permits renaming an open file. Recheck both names after hashing,
+    // immediately before giving the desktop the path of the extra copy.
+    fn identity(path: &Path, verified: &File) -> io::Result<(u64, u64)> {
+        check_path(path)?;
+        let current = fs::symlink_metadata(path)?;
+        let opened = verified.metadata()?;
+        let id = (opened.dev(), opened.ino());
+        if !current.is_file() || (current.dev(), current.ino()) != id {
+            return Err(invalid("File was replaced"));
+        }
+        Ok(id)
+    }
+
+    crate::safety::check_file(&entry.source, true).map_err(io::Error::other)?;
+    if identity(&entry.keeper, keeper)? == identity(&entry.source, copy)? {
+        return Err(invalid(
+            "The keeper and the extra copy refer to the same file",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn recycle_file(_: &Path, _: &File) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "Recycle Bin is available only on Windows",
+        "Trash is unavailable on this platform",
     ))
 }
 
@@ -604,7 +635,7 @@ pub fn archive(
     Ok(result)
 }
 
-/// Send reviewed extras to the Windows Recycle Bin. Files can be restored in Explorer.
+/// Send reviewed extras to the desktop's Trash or Recycle Bin.
 pub fn recycle(
     root: &Path,
     archive_name: &str,
@@ -622,6 +653,12 @@ pub fn recycle(
             let _copy_dir = pin_dir(parent(&entry.source)?, false)?;
             let _keeper = verified(&entry.keeper, &entry.hash, Access::Keep)?;
             let copy = verified(&entry.source, &entry.hash, Access::Recycle)?;
+            #[cfg(target_os = "linux")]
+            {
+                check_trash_pair(&entry, &_keeper, &copy)?;
+                crate::fsops::linux_trash::trash(&entry.source)
+            }
+            #[cfg(not(target_os = "linux"))]
             recycle_file(&entry.source, &copy)
         })();
         match attempt {
@@ -940,6 +977,91 @@ mod tests {
         assert!(!archive.exists());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trash_is_never_a_scan_root_or_a_keeper() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        media(root, "album/picture.jpg", b"same");
+        let old = media(root, ".Trash-1000/files/picture.jpg", b"same");
+        let scan_photos = |path: &Path| {
+            scan(path, ARCHIVE_DIR, true, false, &AtomicBool::new(false), |_| {})
+        };
+        let result = scan_photos(root).unwrap();
+        assert!(result.issues.is_empty() && result.groups.is_empty());
+        assert_eq!(result.unique, 1);
+        assert!(scan_photos(old.parent().unwrap()).is_err());
+        let tree = Tree::open(root, ARCHIVE_DIR).unwrap();
+        assert!(tree.source(&old).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn trash_rechecks_both_names_after_hashing() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let first = media(root, "a.jpg", b"same");
+        let second = media(root, "b.jpg", b"same");
+        let tree = Tree::open(root, ARCHIVE_DIR).unwrap();
+        let entry = plan(&tree, &groups(root), &[0]).unwrap().pop().unwrap();
+        let keeper = verified(&first, &entry.hash, Access::Keep).unwrap();
+        let copy = verified(&second, &entry.hash, Access::Recycle).unwrap();
+        check_trash_pair(&entry, &keeper, &copy).unwrap();
+        for path in [&first, &second] {
+            let saved = root.join("saved");
+            fs::rename(path, &saved).unwrap();
+            fs::write(path, b"same").unwrap();
+            assert!(check_trash_pair(&entry, &keeper, &copy).is_err());
+            fs::rename(saved, path).unwrap();
+        }
+        fs::remove_file(&second).unwrap();
+        fs::hard_link(&first, &second).unwrap();
+        let alias = verified(&second, &entry.hash, Access::Recycle).unwrap();
+        assert!(check_trash_pair(&entry, &keeper, &alias).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires desktop Trash support and uses an isolated temporary home"]
+    fn linux_trash_moves_only_the_reviewed_extra() {
+        // Set the desktop's data folder in a child to avoid changing the real
+        // Trash or the environment of other tests in this process.
+        const CHILD: &str = "MONKEY_COMMANDER_DUPLICATE_TRASH_HOME";
+        let Some(home) = std::env::var_os(CHILD) else {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "duplicates::journal::tests::linux_trash_moves_only_the_reviewed_extra",
+                ])
+                .env(CHILD, home.path())
+                .env("HOME", home.path())
+                .env("XDG_DATA_HOME", home.path())
+                .env("GIO_USE_VFS", "local")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            let trashed = home.path().join("Trash/files/image Copy.jpg");
+            assert_eq!(fs::read(trashed).unwrap(), b"photo");
+            return;
+        };
+        let temp = tempfile::tempdir_in(home).unwrap();
+        let root = temp.path();
+        let keeper = media(root, "image.jpg", b"photo");
+        let extra = media(root, "image Copy.jpg", b"photo");
+        let matches = groups(root);
+        let keepers = [matches[0].default_keeper()];
+        let result = recycle(root, ARCHIVE_DIR, &matches, &keepers).unwrap();
+        assert_eq!(result.count, 1, "{result:?}");
+        assert_eq!(fs::read(keeper).unwrap(), b"photo");
+        assert!(!extra.exists());
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "exercise the current user's Windows Recycle Bin with temporary media"]
@@ -955,7 +1077,8 @@ mod tests {
         let result = recycle(root, ARCHIVE_DIR, &matches, &keepers).unwrap();
         assert_eq!(result.count, 1, "{result:?}");
         assert!(keeper.is_file() && !copy.exists());
-        let mut job = crate::fsops::start_unrecycle(vec![copy.clone()], Waker::noop());
+        let item = monkey_commander_domain::ops::TrashedItem { original: copy.clone() };
+        let mut job = crate::fsops::start_unrecycle(vec![item], Waker::noop());
         let started = Instant::now();
         while job.finished.is_none() && started.elapsed() < Duration::from_secs(20) {
             std::thread::sleep(Duration::from_millis(20));

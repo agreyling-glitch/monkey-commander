@@ -477,12 +477,14 @@ For unsupported destination names, review the suggested replacements and choose 
 
 ## Delete and recover
 
-**F8** or **Delete** asks to move local items to the Windows Recycle Bin where supported. **Shift+Delete** or **Shift+F8** requests permanent deletion. Check the confirmation, especially for folders and network locations.
+Press **F8** or **Delete** and check the confirmation. On supported drives, local items go to the Windows Recycle Bin or the Linux desktop Trash. If Linux cannot move an item to Trash, it leaves the item in place.
 
-Use **Undo** in the notification or **Ctrl+Z** for the last recoverable recycle, move or batch rename. A move can involve copying before deleting the source. Overwritten files and items merged into existing folders may be impossible to recover.
+Choose **Undo** in the notification or press **Ctrl+Z** to restore the last recoverable deletion. On Linux, Undo needs the GVfs Trash service and restores only the exact item you deleted. If the service is unavailable, Undo cannot identify the item or the original name is in use, open **Trash** in your desktop file manager. Undo leaves existing files untouched.
+
+You can also undo a move or batch rename. Overwritten files and items merged into existing folders may be impossible to recover.
 
 > [!WARNING]
-> Deleting inside an archive or on FTP, FTPS, SFTP or an MTP device is permanent. Keep a separate copy before editing important files.
+> **Shift+Delete** and **Shift+F8** delete permanently. Deleting inside an archive or on FTP, FTPS, SFTP or an MTP device is also permanent. Keep a separate copy before editing important files.
 
 ## Browse and unpack archives
 
@@ -533,7 +535,7 @@ Choose **Tools → Find duplicate photos and videos**. Select a local folder or 
 - **Photos** include JPG, JPEG, PNG, GIF, WebP, BMP, TIF, TIFF, HEIC, HEIF, HIF, AVIF, DNG, CR2, CR3, NEF and ARW.
 - **Videos** include MP4, MOV, MKV, AVI, WMV, WebM, M4V, MTS, M2TS, MPG, MPEG, 3GP, FLV and TS.
 
-The scan skips links and the configured duplicate archive. Empty media files appear among skipped items. A file can qualify for comparison even if Windows cannot display a thumbnail.
+The scan skips links, the configured duplicate archive and, on Linux, desktop Trash folders. Empty media files appear among skipped items. A file can qualify for comparison even if Windows cannot display a thumbnail.
 
 ### Choose which copies to keep
 
@@ -544,9 +546,11 @@ Drag a window edge to make room for long paths. Click a photo thumbnail to enlar
 > [!WARNING]
 > Review the keepers on every page. Confirmation applies to all groups across all pages.
 
-**Move to archive** moves extras to a subfolder named `Duplicates` by default. Choose **Review move** and confirm. Change the destination name under **Settings → Search → Duplicate media**. Use `DupeHarbor Duplicates` to share new move journals with DupeHarbor.
+**Move to archive** is the default. Choose **Review move…** and confirm to move extras to the archive subfolder, initially named `Duplicates`. Change the destination name under **Settings → Search → Duplicate media**. Use `DupeHarbor Duplicates` to share new move journals with DupeHarbor.
 
-**Undo last move** restores the last archived batch for the scanned folder, skipping occupied destinations. For **Send to Recycle Bin**, use **Review recycling** and restore through the Windows Recycle Bin. Scan again to refresh the list.
+**Undo last move…** restores the last archived batch for the scanned folder, skipping occupied destinations.
+
+On Linux, you can select **Move to Trash**, choose **Review copies…** and confirm with **Move to Trash**. Restore those copies through **Trash** in your desktop file manager. On Windows, select **Send to Recycle Bin**, choose **Review recycling…** and restore through the Recycle Bin. Scan again to refresh the list.
 
 ## Windows tools
 

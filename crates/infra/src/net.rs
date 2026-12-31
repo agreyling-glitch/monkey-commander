@@ -10,6 +10,11 @@
 //! re-established transparently on the next call.
 
 pub use crate::smb::{SmbLease, connect_smb};
+#[cfg(target_os = "linux")]
+#[path = "smb/browse.rs"]
+mod browse;
+#[cfg(target_os = "linux")]
+pub use browse::browse_smb_shares;
 use crate::{ftp, mtp, sftp};
 use monkey_commander_core::ports::Size;
 use monkey_commander_domain::entry::Meta;

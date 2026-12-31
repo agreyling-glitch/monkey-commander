@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub mod freeze_probe;
 mod sid;
 pub use sid::{SidSnapshot, SidStatus};
+pub use super::playback::AudioDiagnostics;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VideoStatus {
@@ -50,6 +51,7 @@ struct State {
     status: VideoStatus,
     receiver: Option<VideoReceiver>,
     audio: Option<AudioReceiver>,
+    previous_underruns: u64,
     audio_error: Option<String>,
     audio_connecting: bool,
     playback: Playback,
@@ -117,6 +119,7 @@ impl LiveVideo {
             sid_samples: Default::default(),
             receiver: None,
             audio: None,
+            previous_underruns: 0,
             audio_error: None,
             audio_connecting: true,
             playback: Playback::default(),
@@ -324,10 +327,20 @@ impl LiveVideo {
     }
 
     pub fn diagnostics(&self) -> (super::video::VideoStats, Option<f64>) {
+        let (video, audio) = self.performance_diagnostics();
+        (video, audio.map(|a| a.buffered_ms))
+    }
+
+    pub fn performance_diagnostics(&self) -> (super::video::VideoStats, Option<AudioDiagnostics>) {
         let state = self.state.lock().unwrap();
         let video = state.receiver.as_ref().map(VideoReceiver::stats).unwrap_or_default();
         let audio = state.audio.as_ref().filter(|_| state.audio_status() == AudioStatus::Playing);
-        (video, audio.map(AudioReceiver::buffered_ms))
+        let audio = audio.map(|receiver| {
+            let mut stats = receiver.diagnostics();
+            stats.underruns += state.previous_underruns;
+            stats
+        });
+        (video, audio)
     }
 
     /// Copy only the most recent window. All analysis runs outside the audio locks.
@@ -692,7 +705,14 @@ fn replace_audio(
     // Retain ownership on a failed stop so a retry or viewer close can clean up.
     if state.lock().unwrap().audio.is_some() {
         stop_stream(client, "audio", Ok(()))?;
-        let previous = state.lock().unwrap().audio.take();
+        let previous = {
+            let mut state = state.lock().unwrap();
+            let previous = state.audio.take();
+            if let Some(audio) = &previous {
+                state.previous_underruns += audio.diagnostics().underruns;
+            }
+            previous
+        };
         drop(previous);
     }
     start_stream(client, "audio", state, multicast, |multicast| {

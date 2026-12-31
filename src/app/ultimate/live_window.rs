@@ -1,6 +1,9 @@
 use super::*;
+use crate::config::live_profiles::Placement;
 
 pub(super) fn live_viewport_id(target: &UltimateTarget) -> egui::ViewportId {
+    #[cfg(any(windows, target_os = "linux"))]
+    if process::is_child() { return egui::ViewportId::ROOT; }
     // A Wi-Fi control connection can use a separate Ethernet endpoint for video.
     let host = match &target.live {
         remote::LiveRoute::Ethernet(host, _) => host,
@@ -10,10 +13,48 @@ pub(super) fn live_viewport_id(target: &UltimateTarget) -> egui::ViewportId {
 }
 
 impl UltimateDialog {
+    fn live_title(screen: &LiveScreen) -> String {
+        format!("{} — {}", tr!("Экран C64", "Live screen"), target_label(&screen.target))
+    }
+
+    fn live_viewport(ctx: &egui::Context, title: String, initial: Option<Placement>) -> egui::ViewportBuilder {
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size(Self::live_size(initial))
+            .with_min_inner_size([360., 280.])
+            .with_resizable(true)
+            .with_visible(!crate::tray::window_hidden());
+        if let Some(pos) = initial.and_then(|w| live_profile::position(w, ctx)) {
+            builder = builder.with_position(pos);
+        }
+        #[cfg(target_os = "linux")]
+        let builder = builder.with_app_id(crate::linux_display::APP_ID);
+        builder
+    }
+
+    pub(super) fn live_size(initial: Option<Placement>) -> egui::Vec2 {
+        initial.map_or(vec2(800., 680.), |w| vec2(w.width as f32, w.height as f32))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn defer_live_window(&self, ctx: &egui::Context) -> bool {
+        let Some(app) = crate::linux_display::deferred_app(ctx) else { return false };
+        let Some(screen) = self.live_screen.as_ref() else { return false };
+        let id = live_viewport_id(&screen.target);
+        let builder = Self::live_viewport(ctx, Self::live_title(screen), self.profile.initial);
+        ctx.show_viewport_deferred(id, builder, move |ui, _| {
+            if let Some(app) = app.upgrade() {
+                app.lock().unwrap().draw_deferred_live_window(ui, id);
+            }
+        });
+        true
+    }
+
     pub(super) fn live_window_ui(
         &mut self,
         ctx: &egui::Context,
         embedded_close: bool,
+        deferred: Option<&mut Ui>,
         prefs: &mut config::LiveCapture,
         ports: &mut [config::JoystickSource; 2],
         sets:&[DiskSet],
@@ -33,11 +74,7 @@ impl UltimateDialog {
             self.last_live_settings = Some((screen.picture, screen.playback()));
         }
         let previous_ports = screen.keyboard().ports();
-        let title = format!(
-            "{} — {}",
-            tr!("Экран C64", "Live screen"),
-            target_label(&screen.target)
-        );
+        let title = Self::live_title(&screen);
         let mut request = None;
         let mut save_picture = None;
         let embedded_fullscreen = ctx.embed_viewports() && screen.fullscreen;
@@ -188,9 +225,11 @@ impl UltimateDialog {
             }
             keep
         };
-        let size = initial.map_or(vec2(800., 680.), |w| vec2(w.width as f32, w.height as f32));
-        let min_size = vec2(360.0, 280.0);
-        let keep = if embedded_fullscreen {
+        let native_input = |ui: &Ui| ui.input(|i| (i.viewport().close_requested(), i.key_pressed(Key::Escape)));
+        let keep = if let Some(ui) = deferred {
+            let (close, escape) = native_input(ui);
+            draw(ui, close || embedded_close, escape)
+        } else if embedded_fullscreen {
             let rect = ctx.content_rect();
             egui::Area::new(Id::unique(("ultimate-live-fullscreen", viewport)))
                 .order(egui::Order::Foreground)
@@ -208,8 +247,8 @@ impl UltimateDialog {
                 .order(egui::Order::Foreground)
                 .collapsible(false)
                 .open(&mut open)
-                .default_size(size.min(ctx.content_rect().size()))
-                .min_size(min_size.min(ctx.content_rect().size()))
+                .default_size(Self::live_size(initial).min(ctx.content_rect().size()))
+                .min_size(vec2(360., 280.).min(ctx.content_rect().size()))
                 .show_with_grip(ctx, |ui| draw(ui, false, embedded_close));
             let keep = window.unwrap_or(true);
             if !open {
@@ -219,18 +258,9 @@ impl UltimateDialog {
                 keep
             }
         } else {
-            let mut builder = egui::ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size(size)
-                .with_min_inner_size(min_size)
-                .with_resizable(true)
-                .with_visible(!crate::tray::window_hidden());
-            if let Some(pos) = initial.and_then(|w| live_profile::position(w, ctx)) {
-                builder = builder.with_position(pos);
-            }
+            let builder = Self::live_viewport(ctx, title, initial);
             ctx.show_viewport_immediate(viewport, builder, |ui, _| {
-                let (close, escape) =
-                    ui.input(|i| (i.viewport().close_requested(), i.key_pressed(Key::Escape)));
+                let (close, escape) = native_input(ui);
                 draw(ui, close, escape)
             })
         };

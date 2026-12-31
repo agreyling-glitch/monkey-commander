@@ -2,7 +2,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,22 +14,81 @@ pub(super) const NTSC_RATE: u32 = 47_940;
 use super::live::LatencyProfile;
 const MAX_FRAMES: usize = 8192;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AudioDiagnostics {
+    /// Remaining software queue after the last callback.
+    pub buffered_ms: f64,
+    /// Backend estimate from callback to playback, excluding our queue.
+    pub output_latency_ms: Option<f64>,
+    /// Local playout starvation events plus driver-reported underruns.
+    pub underruns: u64,
+}
+
+#[derive(Default)]
+struct OutputStats {
+    buffered_us: AtomicU32,
+    latency_us: AtomicU32,
+    playing: AtomicBool,
+    underruns: AtomicU32,
+}
+
+impl OutputStats {
+    // The data callback is the only writer of the playback state. Count a
+    // depleted queue once, not every silent callback while it fills again.
+    fn update(&self, playing: bool, buffered_us: u32, delay: Option<Duration>) {
+        if !playing && self.playing.load(Ordering::Relaxed) {
+            self.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+        let us = delay
+            .and_then(|d| u32::try_from(d.as_micros()).ok())
+            .unwrap_or(u32::MAX);
+        self.latency_us.store(us, Ordering::Relaxed);
+        self.buffered_us.store(buffered_us, Ordering::Relaxed);
+        self.playing.store(playing, Ordering::Relaxed);
+    }
+
+    fn reset_playout(&self) {
+        self.playing.store(false, Ordering::Relaxed);
+        self.buffered_us.store(0, Ordering::Relaxed);
+    }
+
+    fn driver_underrun(&self) {
+        if self.playing.load(Ordering::Relaxed) {
+            self.underruns.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn snapshot(&self) -> AudioDiagnostics {
+        let us = self.latency_us.load(Ordering::Relaxed);
+        AudioDiagnostics {
+            buffered_ms: f64::from(self.buffered_us.load(Ordering::Relaxed)) / 1000.,
+            output_latency_ms: (self.playing.load(Ordering::Relaxed) && us != u32::MAX)
+                .then(|| f64::from(us) / 1000.),
+            underruns: u64::from(self.underruns.load(Ordering::Relaxed)),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct BufferControl {
-    pub buffered_us: Arc<AtomicU32>,
+    stats: Arc<OutputStats>,
     target: Arc<AtomicU32>,
 }
 
 impl Default for BufferControl {
     fn default() -> Self {
         Self {
-            buffered_us: Default::default(),
+            stats: Default::default(),
             target: Arc::new(AtomicU32::new(LatencyProfile::Quality.buffer_frames() as u32)),
         }
     }
 }
 
 impl BufferControl {
+    pub(super) fn diagnostics(&self) -> AudioDiagnostics {
+        self.stats.snapshot()
+    }
+
     pub fn set_profile(&self, profile: LatencyProfile) {
         self.target.store(profile.buffer_frames() as u32, Ordering::Relaxed);
     }
@@ -141,7 +200,42 @@ impl AudioOutput {
     }
 }
 
+// On VirtualBox, a 512-frame ALSA period can run dry every other 1024-frame
+// PipeWire cycle, even with an unlimited source. Request a longer period on
+// this stream only. A guest may also be using a different output device.
+#[cfg(target_os = "linux")]
+fn linux_output<T, E>(
+    product: Option<&str>,
+    config: &StreamConfig,
+    mut open: impl FnMut(&StreamConfig) -> Result<T, E>,
+) -> Result<T, E> {
+    if product.map(str::trim) == Some("VirtualBox")
+        && config.buffer_size == cpal::BufferSize::Default
+    {
+        let mut guest = config.clone();
+        guest.buffer_size = cpal::BufferSize::Fixed(1024);
+        if let Ok(stream) = open(&guest) {
+            return Ok(stream);
+        }
+    }
+    open(config)
+}
+
 fn build<T: SizedSample + FromSample<f32>>(
+    device: &Device,
+    config: &StreamConfig,
+    shared: &Arc<Shared>,
+) -> Result<Stream, cpal::BuildStreamError> {
+    #[cfg(target_os = "linux")]
+    {
+        let product = std::fs::read_to_string("/sys/class/dmi/id/product_name").ok();
+        linux_output(product.as_deref(), config, |cfg| build_stream::<T>(device, cfg, shared))
+    }
+    #[cfg(not(target_os = "linux"))]
+    build_stream::<T>(device, config, shared)
+}
+
+fn build_stream<T: SizedSample + FromSample<f32>>(
     device: &Device,
     config: &StreamConfig,
     shared: &Arc<Shared>,
@@ -155,16 +249,16 @@ fn build<T: SizedSample + FromSample<f32>>(
     let mut seen_generation = 0;
     device.build_output_stream(
         config,
-        move |output: &mut [T], _| {
+        move |output: &mut [T], info| {
             source.callback_count.fetch_add(1, Ordering::Relaxed);
             output.fill(T::EQUILIBRIUM);
             let generation = source.mute_generation.load(Ordering::Acquire);
             if generation != seen_generation {
                 playout.clear();
+                source.buffer.stats.reset_playout();
                 seen_generation = generation;
             }
             if generation % 2 != 0 {
-                source.buffer.buffered_us.store(0, Ordering::Relaxed);
                 return;
             }
             // Swap preallocated buffers so neither the UDP worker nor the audio driver
@@ -182,11 +276,20 @@ fn build<T: SizedSample + FromSample<f32>>(
             playout.render(output, channels, rate, output_rate);
             // Remaining software queue after this callback, excluding hardware latency.
             let us = playout.queue.len() as u64 * 1_000_000 / u64::from(rate);
-            source.buffer.buffered_us.store(us as u32, Ordering::Relaxed);
+            let ts = info.timestamp();
+            source.buffer.stats.update(
+                playout.playing,
+                us as u32,
+                ts.playback.duration_since(&ts.callback),
+            );
         },
         move |error| {
             // The backend can resume after an occasional hardware underrun.
-            if !matches!(error, cpal::StreamError::BufferUnderrun) {
+            if matches!(error, cpal::StreamError::BufferUnderrun) {
+                if status.mute_generation.load(Ordering::Relaxed) % 2 == 0 {
+                    status.buffer.stats.driver_underrun();
+                }
+            } else {
                 *status.error.lock().unwrap() = Some(format!("Audio playback failed: {error}"));
             }
         },
@@ -197,6 +300,77 @@ fn build<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_estimate_excludes_software_queue_and_clears_without_timing() {
+        let control = BufferControl::default();
+        let client = control.clone();
+        assert_eq!(client.diagnostics(), AudioDiagnostics::default());
+        control.stats.update(true, 24_000, Some(Duration::from_micros(11_725)));
+        let stats = client.diagnostics();
+        assert_eq!(stats.buffered_ms, 24.);
+        assert_eq!(stats.output_latency_ms, Some(11.725));
+        control.stats.update(true, 500, None);
+        assert_eq!(client.diagnostics().output_latency_ms, None);
+        control.stats.update(true, 500, Some(Duration::ZERO));
+        assert_eq!(client.diagnostics().output_latency_ms, Some(0.));
+    }
+
+    #[test]
+    fn underruns_count_driver_events_and_each_starvation_once_per_stream() {
+        let stats = OutputStats::default();
+        let mut playout = Playout::new();
+        let render = |p: &mut Playout| {
+            // Silent PCM is still valid audio, even when the buffer is full of zeroes.
+            p.render(&mut [0_i16; 960], 2, 48_000, 48_000);
+            stats.update(p.playing, 0, Some(Duration::from_millis(10)));
+        };
+        stats.driver_underrun();
+        render(&mut playout);
+        assert_eq!(stats.snapshot(), AudioDiagnostics::default());
+        playout.queue.resize(1700, [0, 0]);
+        render(&mut playout);
+        assert_eq!(stats.snapshot().underruns, 0);
+        stats.driver_underrun();
+        assert_eq!(stats.snapshot().underruns, 1);
+        for _ in 0..8 {
+            render(&mut playout);
+        }
+        assert_eq!(stats.snapshot().underruns, 2);
+        assert_eq!(stats.snapshot().output_latency_ms, None);
+        playout.queue.resize(1700, [0, 0]);
+        render(&mut playout);
+        playout.clear();
+        stats.reset_playout();
+        stats.driver_underrun();
+        render(&mut playout);
+        assert_eq!(stats.snapshot().underruns, 2);
+        assert_eq!(OutputStats::default().snapshot().underruns, 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn virtualbox_output_changes_only_the_default_period_and_retries_if_rejected() {
+        use cpal::BufferSize::{Default, Fixed};
+        let mut cfg = StreamConfig { channels: 2, sample_rate: 44_100, buffer_size: Default };
+        for (product, reject, expected) in [
+            (Some("VirtualBox\n"), false, vec![Fixed(1024)]),
+            (Some("VirtualBox"), true, vec![Fixed(1024), Default]),
+            (Some("VMware Virtual Platform"), false, vec![Default]),
+            (None, false, vec![Default]),
+        ] {
+            let mut sizes = Vec::new();
+            linux_output(product, &cfg, |c| {
+                assert_eq!((c.channels, c.sample_rate), (2, 44_100));
+                sizes.push(c.buffer_size);
+                if reject && c.buffer_size != Default { Err(()) } else { Ok(()) }
+            }).unwrap();
+            assert_eq!(sizes, expected);
+        }
+        cfg.buffer_size = Fixed(2048);
+        let selected = linux_output(Some("VirtualBox"), &cfg, |c| Ok::<_, ()>(c.buffer_size));
+        assert_eq!(selected, Ok(Fixed(2048)));
+    }
 
     #[test]
     fn profile_switch_shortens_playout_without_changing_the_device_block() {

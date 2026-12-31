@@ -160,6 +160,21 @@ pub fn unregister_ultimate(site: &Site) {
     if let Ok(conn) = session(site) { *conn.ultimate.lock().unwrap() = None; }
 }
 
+/// Reuse the parent's verified Ultimate endpoint for file-backed actions in
+/// a viewer. Opening a window by itself must not start a second FTP session.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn register_live_view(site: &Site, client: Arc<crate::ultimate::UltimateClient>) -> io::Result<()> {
+    let _guard = client.activity()?;
+    if site.protocol != Protocol::Ftp { return Err(io::ErrorKind::InvalidInput.into()); }
+    crate::ultimate::access::remember_ftp(&site.host, site.port);
+    let conn = Conn {
+        site: site.clone(), login: client.viewer_login(), ultimate: Mutex::new(Some(client)),
+        control: Mutex::new(None), listings: Mutex::default(), mlsd: false,
+    };
+    registry().lock().unwrap().insert(site.clone(), Arc::new(conn));
+    Ok(())
+}
+
 pub fn is_ultimate(site: &Site) -> bool {
     ultimate_client(site).is_some()
 }

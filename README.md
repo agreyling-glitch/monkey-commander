@@ -5,7 +5,7 @@
 <h1 align="center">Monkey Commander</h1>
 
 <p align="center">
-  <b>A dual-pane Windows file manager with live video and stereo audio from your C64 Ultimate, plus tools for Commodore disk images.</b>
+  <b>A dual-pane file manager for Windows and Linux with live video and stereo audio from your C64 Ultimate, plus tools for Commodore disk images.</b>
 </p>
 
 <p align="center">
@@ -25,7 +25,14 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - **Offline user guide** — choose **Help → User guide** for 15 illustrated chapters. Start with the C64 network menus in chapter 01, copy between two Ultimates in chapter 03 or try a hands-on project in chapter 14. [Edit the Markdown chapters](manual/README.md) and see saved changes in the open guide.
 - **First connection** — on the C64, open **Network Services & Timezone**. Enable **FTP File Service** and **Web Remote Control Service** for a manual connection. **Find Ultimate devices** also needs **Ultimate Ident Service**. Use **Ctrl+K → + New → C64 Ultimate** on the PC. Give each machine its own profile. Set **Accent colour** to **Auto**, choose a preset or mix a custom colour. The sidebar, tab, path and C64 button identify the machine. Hover over its name for connection details or press **Ctrl+L** to copy or edit the FTP address.
 
-### New in 0.17.0
+### New in 0.18.0
+
+- Run Monkey Commander on Linux x86-64 with Wayland or X11. Use the desktop Trash, save connection passwords in your keyring and open SMB shares with **Ctrl+K**.
+- Open a separate Live View for each Ultimate. Check latency and audio underruns in **Stream → Performance diagnostics**.
+- Find wired and Wi-Fi addresses together in **Find Ultimate devices**. Use **Wait for READY** in Quick Commands to wait for the BASIC prompt.
+- Choose **Help → Feedback / Report a bug…** to send feedback from either platform.
+
+### More features
 
 - [Safe Mode and device locks](manual/chapters/02-file-management.md#safe-mode) limit changes. Check the destination and verification options before a transfer. Press **Ctrl+J** to inspect individual results.
 - [Back up selected folders](manual/chapters/04-c64-ultimate.md#back-up-selected-folders) to the PC. Test a restore in a fresh folder before replacing files on the Ultimate.
@@ -48,7 +55,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 ### Working with files
 - **Find duplicate photos and videos** — open the folder or SMB share you want to check, then choose **Tools → Find duplicate photos and videos**. Select photos, videos, or both and scan the folder and its subfolders. Files with the same size and SHA-256 hash appear together, even when their names differ.
   The suggested keeper is the first path alphabetically whose filename lacks a standalone `Copy` marker. If every name has the marker, the first path wins. You can choose a different keeper in each group. Drag an edge or corner to resize the review window. The move, recycle, review, and undo controls stay visible while you scroll.
-  **Move to archive** puts extra copies in a `Duplicates` folder inside the folder you scanned. Change its name under **Settings → Search → Duplicate media → Duplicate folder name**. **Undo last move** can restore an earlier batch after you change the name and skips occupied paths. To share new move journals with the standalone DupeHarbor app, choose its original folder name, `DupeHarbor Duplicates`. You can also send copies to the Windows Recycle Bin where supported and restore them through the Recycle Bin.
+  By default, **Move to archive** puts extra copies in a `Duplicates` folder inside the folder you scanned. Change its name under **Settings → Search → Duplicate media → Duplicate folder name**. **Undo last move** can restore an earlier batch after you change the name and skips occupied paths. To share new move journals with the standalone DupeHarbor app, choose its original folder name, `DupeHarbor Duplicates`. On Linux, the scan skips Trash. To send extras there, select **Move to Trash**, click **Review copies…** and confirm. Restore those copies through your desktop Trash. On Windows, use the Recycle Bin where supported.
 - 📁 **Copy, move, delete** — with F5, F6, F8, `Ctrl+C` / `Ctrl+V` or drag and drop, also to and from other programs. Big jobs run in the background, and you can pause or cancel them.
 - ↩️ **Undo** (`Ctrl+Z`) — bring back deleted files, undo a move or a rename.
 - 🏷️ **Rename many files at once** (`Ctrl+M`) — see the new names before anything changes. [More below](#batch-rename-ctrlm).
@@ -66,6 +73,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - 🖱️ **The usual Windows menu and Properties** — every command you know from Explorer is one click away.
 - 💽 **Drives and devices** — free space at a glance; USB sticks, memory cards and phones show up as soon as you plug them in.
 - 🌐 **Servers** (`Ctrl+K`) — on Windows, choose **SMB** and enter `\\nas4` to browse the server’s published file shares. Double-click a share to open it, or enter `\\nas4\photos` to open it directly. Enter a username and password to use another account, or leave both blank to use your Windows account. The dialog also supports SFTP, FTP and FTPS.
+- **Saved logins** — in **Ctrl+K**, select **Remember the password** or, for an SFTP key, **Remember the passphrase** and choose **Save**. The profile can reuse the credential from Windows Credential Manager or the Linux desktop keyring. Clear the checkbox and save again to remove it if no other profile uses it.
 - 📌 **Tray icon** — right-click the Windows tray icon and choose a connected Ultimate for the same commands as the blue C64 dropdown. Click Performance, Drives, Swap joystick ports or Video standard to load that machine’s current choices. **Tray shortcuts** includes the native menu browser, lighting presets, audio presets and **Game Library → Recently played…**.
 - **Mount & Run** on a D64 in Assembly64 starts the first readable PRG. In the F3 disk preview or Assembly64 preview, select a PRG and click **Mount & Run**, double-click its row, or right-click and choose **Run on Ultimate**. This replaces the disk in the selected drive, mounts the image read-only, and resets the C64 to start the program. The disk remains mounted for further loads. Use device 8 (usually Drive A) for programs that expect it. The Assembly64 mount icon still mounts without starting a program.
 - **Tools → Assembly64…** searches the online catalogue. Click **Ultimate disconnected** to connect and resume the current release. When you close Assembly64, the active pane shows the Ultimate FTP tab with the C64 controls. Your previous folder stays open in its own tab. Enter a title, leave the search blank for recent releases, or use AQL such as **year:1987 category:games**. The source and type menus refresh from Assembly64 each time you open the browser. Choose a source to see its available categories. Set the minimum rating, time range and sort order if needed, then press **Search**. Give a query a name and click **Save search** to reuse it. Select a release to browse its files, then use **Back** to return to the results. **Runnable** filters the list to supported media. **F7** toggles a saved favourite. **F3** previews image files, disk directories, SID information, text or a hex sample. **F5** downloads the selected file to the displayed folder without overwriting existing files. Files are limited to 32 MiB.
@@ -103,7 +111,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - **HVSC song lengths** are downloaded from [HVSC](https://hvsc.c64.org/download/C64Music/DOCUMENTS/Songlengths.md5) on the first SID preview or launch. Monkey Commander matches the complete file locally, so no music or filenames go to HVSC. The cache lives in `%LOCALAPPDATA%\Monkey Commander\HVSC`. Use **Tools → Update HVSC song lengths** to refresh it, then reopen the preview or reload the SID. The last working database remains available offline.
 - **F3** and **Assembly64 → Preview** show each matched subtune's duration. For playback, Monkey Commander sends the SID and its timing data together, including when switching songs. The Ultimate accepts whole seconds, so fractional durations round up. For matched Ultimate FTP files, the app reads the SID and sends it back with the timings without writing a sidecar to your drive. Unknown files, unavailable data and files over 1 MiB keep normal firmware playback, typically 5:00 per subtune.
 - Press **F3** on a SID file to inspect its credits, subtunes, SID chip model, video standard, and addresses. To play music, right-click a `.sid` file in a local folder, SMB share, or connected Ultimate FTP pane and choose **Play SID**. If several Ultimates are connected, choose the destination from the submenu. Open **C64 ▾ → Pause / resume SID** to freeze playback and open the Ultimate menu. Choose it again to close the menu and continue the tune. This uses the Ultimate’s **User Interface Settings → Interface Type → Freeze** setting. In **Overlay on HDMI** mode, Pause uses the player's Space shortcut, which requires a keyboard-responsive tune. **Stop SID (reset C64)** ends either a playing or paused tune with a soft reset. Previous and Next request a specific subtune from the Ultimate and wrap between the first and last songs. The counter follows selections made in Monkey Commander. Changes made on the physical keyboard do not sync back. If the SID header is unavailable, Previous and Next use the player’s keyboard shortcuts. Fast forward also uses a keyboard shortcut. The controls become available after Monkey Commander starts a SID on that connection. [Ultimate SID player keys](https://github.com/GideonZ/1541u-documentation/blob/master/faq.rst#how-do-i-use-the-built-in-sid-the-ultimate-c64-sid-player)
-- **Live screen** — connect the Ultimate’s Ethernet port to your network. In **Ctrl+K → Ultimate**, enter the wired IPv4 address under **Ethernet**. You can also enter a **Wi-Fi** address. **Find Ultimate devices** matches the device’s MAC addresses against the Windows IPv4 neighbor table and verifies the device ID over HTTP without sending a password. Select **Use this device** to fill the verified addresses. If an interface is missing from the cache, enter it manually. If discovery cannot verify the interface, choose **Ethernet** or **Wi-Fi** beside the address. **Test connections** checks the HTTP interfaces and compares device IDs when both respond. **Preferred** selects the interface for FTP and device controls. **Auto fallback** tries the other interface at login if the preferred one fails. Reconnect to switch after a dropped connection. Live video, audio, and firewall setup always use Ethernet. Existing single addresses appear under Ethernet, so move any wireless address to Wi-Fi. Choose **C64 ▾ → Live View** in the connected FTP pane to watch the C64 and hear its stereo sound through your PC’s default audio output. **Audio → Mute** silences playback while the picture continues. If the Ultimate cannot resolve the PC’s Ethernet address for video, the viewer uses **LAN multicast**. **Stream → Stop stream** stops the picture and sound and leaves the viewer open. Choose **Stream → Start stream** to resume, or click the viewer’s **X** to stop both feeds and close the viewer. [Windows Firewall setup](#live-screen-firewall-setup-on-windows)
+- **Live screen** — connect the Ultimate’s Ethernet port to your network. In **Ctrl+K → Ultimate**, enter the wired IPv4 address under **Ethernet**. You can also enter a **Wi-Fi** address. **Find Ultimate devices** opens a separate window with Ethernet and Wi-Fi addresses for each C64. On Windows and Linux, discovery checks local network entries and can look up the C64’s hostname to find a missing wired address. It verifies the device ID and adapter MAC without sending a password. Choose **Use this device** to fill in the connection details. If discovery cannot verify the interface, choose **Ethernet** or **Wi-Fi** beside the address. **Test connections** checks the HTTP interfaces and compares device IDs when both respond. **Preferred** selects the interface for FTP and device controls. **Auto fallback** tries the other interface at login if the preferred one fails. Reconnect to switch after a dropped connection. Live video, audio, and firewall setup always use Ethernet. Existing single addresses appear under Ethernet, so move any wireless address to Wi-Fi. Choose **C64 ▾ → Live View** in the connected FTP pane to watch the C64 and hear its stereo sound through your PC’s default audio output. **Audio → Mute** silences playback while the picture continues. If the Ultimate cannot resolve the PC’s Ethernet address for video, the viewer uses **LAN multicast**. **Stream → Stop stream** stops the picture and sound and leaves the viewer open. Choose **Stream → Start stream** to resume, or click the viewer’s **X** to stop both feeds and close the viewer. [Windows Firewall setup](#live-screen-firewall-setup-on-windows)
 - **Live screen** opens in its own window and dismisses the device dialog. Click either file pane to browse or use **F5** to copy files, including over FTP, while video and audio continue. You can reopen and close **C64 ▾ → Information** during playback. Drag an edge or use the title bar’s **Maximize** button to enlarge the picture. The picture scales to the area beneath the menu bar. Open **Stream** to see the incoming PAL or NTSC dimensions.
 - In **Live screen → Picture**, choose **Cyberpunk** for the monitor and clickable keyboard, or **No frame** to give the picture the full viewing area. The viewer remembers your choice. Click the purple **MENU** button to the right of the space bar to open or close the Ultimate menu.
 - Click the pictured keys to type while the stream is running. Click **Shift**, **CTRL**, or **Commodore** before another key to send a combination. **Shift Lock** stays selected until clicked again or focus leaves the viewer.
@@ -163,7 +171,7 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - **Multi-disk games** — connect using **Ctrl+K → Ultimate**, then mark two or more disk images in its FTP pane. Choose **C64 ▾ → Create disk set…**, or right-click a marked image and choose **Create disk set…**. Arrange the images with **Move up** and **Move down**, choose an empty drive, and click **Mount first disk**. When the game asks for another disk, use **Next disk** or **Previous disk** in **C64 ▾ → Information**. The C64 keeps running while the drive changes images. Disk sets use read-only mounts and stay available for that Ultimate connection after you close the dialog.
 - ⌨️ **Your own shortcuts** — change any keyboard shortcut in Settings.
 - **Color themes** — open **Settings → Appearance → Theme** to choose from 16 palettes, each available in light and dark variants.
-- **Transfer settings** — use **Export…** in Settings on one computer and **Import…** on the other. This transfers favorites, shortcuts, appearance, saved server profiles, and your duplicate folder name. The receiving computer keeps its open tabs. Enter saved passwords again on the new computer.
+- **Transfer settings** — use **Export…** in Settings on one computer and **Import…** on the other. This transfers favorites, shortcuts, appearance, saved server profiles, and your duplicate folder name. The receiving computer keeps its open tabs. Settings and exports omit remembered passwords and SFTP key passphrases. Enter them again unless a matching local profile can reuse a credential already saved there.
 
 ### REU and GeoRAM
 
@@ -355,7 +363,7 @@ Other sources include [Libretro C64 thumbnails](https://github.com/libretro-thum
 
 ## Installation
 
-To test Monkey Commander on Windows, run `release/monkey-commander.exe` from this checkout after completing the build below.
+**Linux x86-64** requires glibc 2.35 or later. Download the [Linux archive and checksum](https://commander.monkeytactics.com/#linux) into the same directory. Run `sha256sum -c monkey-commander-linux-x86_64.tar.gz.sha256` there. After a successful check, extract the archive, open the extracted folder and run `./monkey-commander`. Read `README-Linux.txt` for desktop dependencies and launcher setup.
 
 Download the Windows x64 MSI or extract the portable ZIP from the [Monkey Commander website](https://commander.monkeytactics.com/#download). Choose **Help → Check for updates** to check the latest GitHub release. If a newer version is available, you can download and open its verified Windows installer directly from Monkey Commander. The app closes when Setup opens. Running setup from a portable copy installs the application separately.
 
@@ -441,6 +449,54 @@ if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 New-Item -ItemType Directory -Path release -Force | Out-Null
 Copy-Item -LiteralPath target/release/monkey-commander.exe -Destination release/monkey-commander.exe -Force
 ```
+
+For a Linux release build on Ubuntu 24.04 LTS (x86-64), install stable Rust and the development packages below. The archive tests and the running app use `libarchive.so.13`, provided by `libarchive13t64`. Run the tests serially on a small VM to avoid timeouts when several tests compete for CPU time.
+
+```bash
+sudo apt install build-essential python3 ubuntu-keyring pkg-config libasound2-dev libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libegl-dev libarchive13t64 zenity
+cargo test --workspace --locked -- --test-threads=1 &&
+  python3 scripts/build_linux.py &&
+  python3 scripts/package_linux.py
+```
+
+Run the build script as your normal user. It downloads Ubuntu 22.04 libraries through APT into a temporary directory and links the executable against glibc 2.35. The host libraries stay in place. The script checks the linker inputs and rejects newer glibc references, including optional ones, before copying the executable to `release/monkey-commander`.
+
+From the Ubuntu desktop, run `./release/monkey-commander` in a terminal. Before distributing the archive, also check the extracted executable on Linux Mint 21.3 with `ldd -r ./monkey-commander` and launch it. Check both outputs for missing libraries, unresolved symbols and version warnings.
+
+Linux Trash uses the GIO runtime (`libgio-2.0.so.0`). No GIO development package is needed to build. **Undo** for trashed items requires the GVfs Trash backend in your desktop session.
+
+Saving logins on Linux requires `libsecret-1.so.0` and a desktop Secret Service provider such as GNOME Keyring. Unlock the keyring if prompted. If it is unavailable, enter the password or passphrase manually with saving off. Monkey Commander has no plain-text fallback.
+
+**SMB on Linux** needs a desktop session with `/usr/bin/python3`, `python3-gi`, the GVfs SMB backend (`gvfs-backends`) and `gvfs-fuse`. Listing shares also needs `libsmbclient.so.0`. In **Ctrl+K**, choose **SMB** and enter `\\nas4`. Sign in with a user name, `DOMAIN\user` or `user@domain` and a password, or leave both fields blank for guest access. Choose **Connect**, filter the list, select **Show hidden shares** if needed and click a share name.
+
+A saved server opens the list again. To skip the list or connect when browsing is unavailable, enter `\\nas4\photos\Trips` or `smb://nas4/photos`. You can save this path too. **Ctrl+L** can fill in the dialog from an SMB address. **Backspace** at the share root returns to **This PC**. Use **Tools → Disconnect from server** or right-click a saved connection and choose **Disconnect**. Shares already mounted by other apps stay mounted.
+
+Each C64 Ultimate opens Live View in its own process. The title bar shows the saved C64 name and address, or just the address if the connection has no name. Reopening the same C64 reuses its viewer. You can close and reopen one viewer while another keeps streaming. Exiting Monkey Commander closes the viewers.
+
+On Wayland in VirtualBox with VMSVGA, the file manager and each Live View use Mesa software rendering to prevent the windows from turning black. This can lower the frame rate, especially with two viewers and CRT effects. Native Linux desktops keep their usual graphics driver. For troubleshooting, launch with `LIBGL_ALWAYS_SOFTWARE=1` to force software rendering or `LIBGL_ALWAYS_SOFTWARE=0` to try the default driver, which can bring back black windows on VirtualBox. These overrides apply to that launch and its viewers.
+
+On Linux in VirtualBox, Live View requests a 1,024-frame audio buffer for its own output stream to reduce dropouts. If the device rejects that size, Live View retries with the device default. This leaves desktop audio settings unchanged.
+
+The [Linux Live View benchmark](docs/linux-live-view-benchmark.md) compares two C64s in VirtualBox and explains how to repeat the tests with simulated devices.
+
+Linux Save dialogs use the desktop portal to suggest an editable filename for new files. If the portal is unavailable, Monkey Commander falls back to Zenity, which may leave the name blank. Open and folder dialogs use Zenity. If a dialog is missing, install `zenity` with your distribution's package manager. For suggested names, install `xdg-desktop-portal` and the portal backend for your desktop.
+
+The SSH key picker starts in the current key's folder or `~/.ssh` when available. For custom icons, choose an ICO, PNG, JPEG, SVG, BMP, GIF or WebP image. For VICE, select the local `x64sc` or `x64` executable.
+
+In Live View, choose **Capture → Capture to folder**, select a folder, then click the camera to save a timestamped PNG there. If folder capture is off, starting a recording prompts you for a destination.
+
+Choose **Help → User guide** to open the bundled guide in your default browser. Leave Monkey Commander running while reading it. On Linux the app tries the desktop portal through `gdbus` first, then falls back to the normal browser launcher.
+
+To add Monkey Commander to Ubuntu's application menu and show its logo in the dock, install the launcher and icon for your user. Run these commands from the project root and keep the executable at the indicated path.
+
+```bash
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+install -Dm644 assets/monkey-commander.svg "$data/icons/hicolor/scalable/apps/monkey-commander.svg"
+desktop-file-install --dir="$data/applications" --set-key=Exec \
+  --set-value="\"$PWD/release/monkey-commander\"" installer/monkey-commander.desktop
+```
+
+On a Wayland desktop, Live View redraws independently of the file manager. Start Monkey Commander normally and press F11 in Live View to enter or leave full screen. If you used the earlier Ubuntu test launcher that forced XWayland, reinstall the launcher with the commands above to use native Wayland.
 
 Run the finished executable at `release/monkey-commander.exe` (`release/monkey-commander` on Linux/macOS). Cargo uses `target/` for build artifacts; distribute and run the finished build from `release/`. Windows release builds do not open a console window.
 
@@ -581,10 +637,11 @@ In the Size column, `…` means queued or calculating, and `≥` indicates a par
 - **Writing to an Ultimate D64** requires an Ultimate connection with both the web and FTP services enabled. If the image is mounted, eject it using **C64 ▾ → Drives → Eject** before pressing **F5**. Monkey Commander checks drive status again before replacing the image and verifies the saved bytes over FTP. If a connection failure interrupts the replacement and leaves a backup, the operation queue shows its path.
 - **F5 inside a D64** copies closed PRG, SEQ, USR, and REL files. PRGs retain their load addresses, and REL files export their raw record data. Exported names use the corresponding file extension. Duplicate names get a numbered suffix. Unclosed files and files with unreadable sector chains remain visible in the directory.
 - **F5 inside ZIP, 7z, RAR, and tar.gz archives** extracts selected items while preserving subfolder structure. Existing files are skipped or replaced according to the checkbox. ZIP CRC is checked; cancellation or corrupt data does not replace an existing destination file. Unsafe ZIP names are hidden, and extraction through links/junctions is prohibited.
-- **Delete** (F8, Delete) moves files to the Windows Recycle Bin; Undo in the notification or Ctrl+Z restores them. **Shift+F8 / Shift+Delete** deletes permanently (deletion is always permanent on other operating systems). Read-only files are deleted after clearing their attribute.
+- **F8** or **Delete** moves local items to the Windows Recycle Bin or Linux desktop Trash where supported. Use **Undo** in the notification or **Ctrl+Z** to restore them. If Linux cannot move an item to Trash, it stays in place. If Undo is unavailable, cannot identify the exact item or finds its original name in use, open Trash in your file manager. Undo never overwrites an existing file on Linux.
+- **Shift+F8** or **Shift+Delete** deletes permanently. Deletion is also permanent inside archives, on remote connections and on operating systems other than Windows and Linux. Windows clears the read-only attribute before deleting a read-only file.
 - **Copying into the same folder** creates a copy with a `- Copy`, `- Copy (2)`, etc. suffix.
 - **Multiple sources with a nonexistent destination**: the destination folder is created automatically.
-- **Existing files** are skipped by default; the “Overwrite existing files” checkbox enables overwriting. The final message reports how many files were skipped.
+- **Existing files** are skipped by default; the “Overwrite existing files” checkbox enables overwriting. The final message reports how many files were skipped. For **F5** and **F6** to an SMB share on Linux, use a new name. These transfers cannot replace existing files on the share. Deleting a file on the share is permanent once you confirm.
 - **Move** first tries `rename`; for another volume or a merge into an existing folder, it copies and then deletes the source. Undo in the notification or Ctrl+Z moves items back (files merged into an existing folder and overwritten files cannot be restored).
 - Copying or moving a folder into itself is blocked.
 - Ctrl+C / Ctrl+X places selected files and folders on the Windows system clipboard; Ctrl+V pastes them into the current folder. Exchange with File Explorer is supported. Cutting moves files only when pasted. Name collisions open a replacement settings dialog; without replacement, existing files are skipped. In text fields, these shortcuts operate on text.

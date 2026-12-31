@@ -16,7 +16,7 @@ pub enum Protocol {
     Ftp,
     /// FTP with explicit TLS (`AUTH TLS`).
     Ftps,
-    /// Windows SMB share, navigated using a native UNC path after authentication.
+    /// SMB share navigated through the OS filesystem after authentication.
     Smb,
     /// A phone, camera or player connected over MTP (Windows Portable Devices):
     /// `mtp://Device name/Storage/folder`. Not a server: no login, no port.
@@ -24,9 +24,9 @@ pub enum Protocol {
 }
 
 impl Protocol {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub const ALL: [Protocol; 4] = [Protocol::Sftp, Protocol::Ftp, Protocol::Ftps, Protocol::Smb];
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub const ALL: [Protocol; 3] = [Protocol::Sftp, Protocol::Ftp, Protocol::Ftps];
 
     pub fn scheme(self) -> &'static str {
@@ -161,7 +161,7 @@ fn text(path: &Path) -> Option<(Protocol, String)> {
     let s = path.to_str()?.replace('\\', "/");
     let (scheme, rest) = s.split_once("://")?;
     let protocol = Protocol::from_scheme(scheme)?;
-    // SMB profiles use URLs for storage. The connected folder is always a native UNC path.
+    // SMB profiles use URLs for storage. Connected folders use native UNC paths or desktop mounts.
     (protocol != Protocol::Smb).then(|| (protocol, rest.to_string()))
 }
 

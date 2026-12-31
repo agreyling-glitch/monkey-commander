@@ -4,7 +4,11 @@ use monkey_commander_domain::{tr, trf};
 use monkey_commander_core::job::{Job, Reporter};
 use monkey_commander_core::ports::FileOps;
 use monkey_commander_core::Waker;
-use monkey_commander_domain::{OpSpec, ops::ArchiveFormat};
+use monkey_commander_domain::{OpSpec, ops::{ArchiveFormat, TrashedItem}};
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_smb;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_trash;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -57,6 +61,8 @@ fn unique_copy_name(p: &Path) -> PathBuf {
 }
 
 fn tree_size(p: &Path) -> (u64, u64) {
+    #[cfg(target_os = "linux")]
+    if linux_smb::check_item(p).is_err() { return (0, 0); }
     if crate::archive::is_member(p) { return (crate::archive::size(p).unwrap_or(0), 1); }
     match fs::symlink_metadata(p) {
         Ok(m) if m.is_dir() && !crate::stdfs::is_link(&m) => {
@@ -138,6 +144,11 @@ fn copy_rec(src: &Path, dst: &Path, overwrite: bool, rep: &mut Reporter) -> io::
 }
 
 fn remove_file_force(p: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if linux_smb::on_share(p) {
+        // A failed unlink must not change permissions on a shared file.
+        return fs::remove_file(p);
+    }
     match fs::remove_file(p) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -157,6 +168,8 @@ fn remove_file_force(p: &Path) -> io::Result<()> {
 
 fn remove_rec(p: &Path, rep: &mut Reporter) -> io::Result<()> {
     rep.check()?;
+    #[cfg(target_os = "linux")]
+    linux_smb::check_item(p).map_err(io::Error::other)?;
     let m = fs::symlink_metadata(p)?;
     if m.is_dir() {
         for e in fs::read_dir(p)? {
@@ -185,6 +198,10 @@ fn summary(verb: &str, n: usize, skipped: usize) -> String {
 pub fn start_copy(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: Waker) -> Job {
     let title = trf!("Копирование: {}", "Copying: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, true, waker, move |rep| {
+        #[cfg(target_os = "linux")]
+        if linux_smb::on_share(&dest) || sources.iter().any(|p| linux_smb::on_share(p)) {
+            return crate::xfer::copy(&sources, &dest, overwrite, rep);
+        }
         if sources.len() > 1 && sources.iter().any(|p| crate::archive::is_member(p)) {
             crate::safe_write::check_target(&dest).map_err(|e| err_msg(e, &dest))?;
         }
@@ -204,6 +221,10 @@ pub fn start_copy(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: 
 
 pub fn start_move(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: Waker) -> Job {
     let title = trf!("Перемещение: {}", "Moving: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
+    #[cfg(target_os = "linux")]
+    if linux_smb::on_share(&dest) || sources.iter().any(|p| linux_smb::on_share(p)) {
+        return Job::spawn(title, true, waker, move |rep| crate::xfer::move_items(&sources, &dest, overwrite, rep));
+    }
     Job::spawn(title, false, waker, move |rep| {
         let pairs = resolve(&sources, &dest)?;
         move_pairs(&pairs, overwrite, rep)
@@ -214,6 +235,10 @@ pub fn start_move(sources: Vec<PathBuf>, dest: PathBuf, overwrite: bool, waker: 
 /// original place is taken again are skipped, nothing is overwritten.
 pub fn start_move_back(pairs: Vec<(PathBuf, PathBuf)>, waker: Waker) -> Job {
     let title = trf!("Отмена перемещения: {}", "Undoing move: {}", monkey_commander_domain::format::items_text(pairs.len() as u64));
+    #[cfg(target_os = "linux")]
+    if pairs.iter().any(|(a, b)| linux_smb::on_share(a) || linux_smb::on_share(b)) {
+        return Job::spawn(title, true, waker, move |rep| undo_transfers(&pairs, rep));
+    }
     Job::spawn(title, false, waker, move |rep| {
         for (_, original) in &pairs {
             if let Some(parent) = original.parent() {
@@ -292,6 +317,16 @@ fn move_pairs(pairs: &[(PathBuf, PathBuf)], overwrite: bool, rep: &mut Reporter)
 pub fn start_delete(sources: Vec<PathBuf>, waker: Waker) -> Job {
     let title = trf!("Удаление: {}", "Deleting: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
     Job::spawn(title, false, waker, move |rep| {
+        #[cfg(target_os = "linux")]
+        for path in &sources {
+            linux_smb::check_item(path)?;
+            if linux_smb::on_share(path) {
+                linux_smb::check_mount(path).map_err(|e| err_msg(e, path))?;
+                if let Some(parent) = path.parent() {
+                    crate::safe_write::check_target(parent).map_err(|e| err_msg(e, parent))?;
+                }
+            }
+        }
         rep.total = sources.iter().map(|s| tree_size(s).1).sum();
         rep.tick(true);
         for s in &sources {
@@ -441,16 +476,22 @@ fn com_init() {
     INIT.with(|_| ());
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn recycle_one(_p: &Path) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, tr!("корзина доступна только в Windows", "Recycle Bin is only available on Windows")))
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Whether "delete" can go to the Recycle Bin on this platform.
-pub const HAS_RECYCLE_BIN: bool = cfg!(windows);
+// An unavailable desktop service must fail the operation, never select permanent deletion.
+pub const HAS_RECYCLE_BIN: bool = cfg!(any(windows, target_os = "linux"));
 
 pub fn start_recycle(sources: Vec<PathBuf>, waker: Waker) -> Job {
-    let title = trf!("Перемещение в корзину: {}", "Moving to Recycle Bin: {}", monkey_commander_domain::format::items_text(sources.len() as u64));
+    let count = monkey_commander_domain::format::items_text(sources.len() as u64);
+    let title = if cfg!(target_os = "linux") {
+        trf!("Перемещение в корзину: {count}", "Moving {count} to Trash")
+    } else {
+        trf!("Перемещение в корзину: {count}", "Moving to Recycle Bin: {count}")
+    };
     Job::spawn(title, false, waker, move |rep| {
         rep.total = sources.len() as u64;
         rep.tick(true);
@@ -460,11 +501,20 @@ pub fn start_recycle(sources: Vec<PathBuf>, waker: Waker) -> Job {
             rep.done = i as u64;
             rep.tick(true);
             crate::safety::check_removal(s)?;
-            recycle_one(s).map_err(|e| err_msg(e, s))?;
+            #[cfg(target_os = "linux")]
+            let item = linux_trash::recycle(s).map_err(|e| err_msg(e, s))?;
+            #[cfg(not(target_os = "linux"))]
+            let item = {
+                recycle_one(s).map_err(|e| err_msg(e, s))?;
+                TrashedItem { original: s.clone() }
+            };
+            rep.recycled(item);
         }
         rep.done = rep.total;
         rep.tick(true);
-        Ok(summary(tr!("Перемещено в корзину", "Moved to Recycle Bin"), sources.len(), 0))
+        let label = if cfg!(target_os = "linux") { tr!("Перемещено в корзину", "Moved to Trash") }
+            else { tr!("Перемещено в корзину", "Moved to Recycle Bin") };
+        Ok(summary(label, sources.len(), 0))
     })
 }
 
@@ -539,30 +589,42 @@ fn unrecycle_one(original: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn unrecycle_one(_p: &Path) -> io::Result<()> {
-    Err(io::Error::new(io::ErrorKind::Unsupported, tr!("корзина доступна только в Windows", "Recycle Bin is only available on Windows")))
+    Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Restore items previously sent to the Recycle Bin by [`start_recycle`].
-pub fn start_unrecycle(originals: Vec<PathBuf>, waker: Waker) -> Job {
-    let title = trf!("Восстановление из корзины: {}", "Restoring from Recycle Bin: {}", monkey_commander_domain::format::items_text(originals.len() as u64));
+/// Restore only items the desktop accepted from [`start_recycle`].
+pub fn start_unrecycle(items: Vec<TrashedItem>, waker: Waker) -> Job {
+    let count = monkey_commander_domain::format::items_text(items.len() as u64);
+    let title = if cfg!(target_os = "linux") {
+        trf!("Восстановление из корзины: {count}", "Restoring {count} from Trash")
+    } else {
+        trf!("Восстановление из корзины: {count}", "Restoring from Recycle Bin: {count}")
+    };
     Job::spawn(title, false, waker, move |rep| {
-        rep.total = originals.len() as u64;
+        rep.total = items.len() as u64;
         rep.tick(true);
         let mut errors = Vec::new();
-        for (i, p) in originals.iter().enumerate() {
+        #[cfg(target_os = "linux")]
+        let index = linux_trash::TrashIndex::load(&items, rep).map_err(|e| e.to_string())?;
+        for (i, item) in items.iter().enumerate() {
+            let p = &item.original;
             rep.check().map_err(|e| err_msg(e, p))?;
             rep.current = name_of(p);
             rep.done = i as u64;
             rep.tick(true);
-            if let Err(e) = unrecycle_one(p) {
+            #[cfg(target_os = "linux")]
+            let result = index.restore(item);
+            #[cfg(not(target_os = "linux"))]
+            let result = unrecycle_one(p);
+            if let Err(e) = result {
                 errors.push(err_msg(e, p));
             }
         }
         rep.done = rep.total;
         rep.tick(true);
-        let restored = originals.len() - errors.len();
+        let restored = items.len() - errors.len();
         match errors.first() {
             None => Ok(summary(tr!("Восстановлено", "Restored"), restored, 0)),
             Some(first) if errors.len() == 1 && restored == 0 => Err(trf!("Не удалось восстановить {first}", "Failed to restore {first}")),
@@ -735,7 +797,7 @@ impl FileOps for StdFileOps {
             OpSpec::Move { sources, dest, overwrite } => start_move(sources, dest, overwrite, waker),
             OpSpec::Delete { sources } => start_delete(sources, waker),
             OpSpec::Recycle { sources } => start_recycle(sources, waker),
-            OpSpec::Restore { originals } => start_unrecycle(originals, waker),
+            OpSpec::Restore { items } => start_unrecycle(items, waker),
             OpSpec::MoveBack { pairs } => start_move_back(pairs, waker),
             OpSpec::Pack { sources, dest, format, encryption } => start_pack(sources, dest, format, encryption, waker),
             OpSpec::Unzip { archive, dest, overwrite } => start_unzip(archive, dest, overwrite, waker),
@@ -761,24 +823,35 @@ fn start_remote(spec: &OpSpec, waker: Waker, verify: bool) -> Option<Job> {
                 xfer::move_items(&sources, &dest, overwrite, rep)
             })
         }
-        // a server has no Recycle Bin: deleting there is always permanent
-        OpSpec::Delete { sources } | OpSpec::Recycle { sources } if xfer::involves_remote(&sources, None) => {
+        // Only an explicitly confirmed permanent deletion can go to a server.
+        OpSpec::Delete { sources } if xfer::involves_remote(&sources, None) => {
             Job::spawn(title, false, waker, move |rep| xfer::delete(&sources, rep))
         }
         OpSpec::MoveBack { pairs } if pairs.iter().any(|(a, b)| xfer::involves_remote(&[a.clone(), b.clone()], None)) => {
-            Job::spawn(title, false, waker, move |rep| {
-                for (from, to) in &pairs {
-                    let parent = monkey_commander_domain::paths::parent_of(to).unwrap_or_default();
-                    if !parent.as_os_str().is_empty() {
-                        crate::xfer::mkdir_all(&parent).map_err(|e| e.to_string())?;
-                    }
-                    crate::xfer::move_items(std::slice::from_ref(from), to, false, rep)?;
-                }
-                Ok(tr!("Перемещение отменено", "Move undone").into())
-            })
+            Job::spawn(title, false, waker, move |rep| undo_transfers(&pairs, rep))
         }
         _ => return None,
     })
+}
+
+fn undo_transfers(pairs: &[(PathBuf, PathBuf)], rep: &mut Reporter) -> Result<String, String> {
+    for (from, to) in pairs {
+        #[cfg(target_os = "linux")]
+        if linux_smb::on_share(from) || linux_smb::on_share(to) {
+            crate::xfer::undo_smb_move(from, to, rep)?;
+            continue;
+        }
+        let parent = monkey_commander_domain::paths::parent_of(to).unwrap_or_default();
+        if !parent.as_os_str().is_empty() {
+            crate::xfer::mkdir_all(&parent).map_err(|e| e.to_string())?;
+        }
+        crate::xfer::move_items(std::slice::from_ref(from), to, false, rep)?;
+    }
+    #[cfg(target_os = "linux")]
+    if rep.skipped > 0 && pairs.iter().any(|(a, b)| linux_smb::on_share(a) || linux_smb::on_share(b)) {
+        return Ok(summary(tr!("Возвращено", "Moved back"), rep.moved.len(), rep.skipped));
+    }
+    Ok(tr!("Перемещение отменено", "Move undone").into())
 }
 
 /// The real queue with the real file operations (moved here from the core tests,
@@ -787,6 +860,101 @@ fn start_remote(spec: &OpSpec, waker: Waker, verify: bool) -> Option<Job> {
 mod queue_tests {
     use super::*;
     use monkey_commander_core::queue::{Finished, Queue};
+
+    #[test]
+    fn desktop_trash_cannot_be_routed_to_permanent_remote_deletion() {
+        for path in ["sftp://example.org/pictures", "ftp://host/file", "mtp://phone/file"] {
+            let spec = OpSpec::Recycle { sources: vec!["local.jpg".into(), path.into()] };
+            assert!(validate_operation(&spec).is_err(), "{path}");
+            assert!(start_remote(&spec, Waker::noop(), true).is_none());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gvfs_share_roots_and_desktop_trash_are_protected() {
+        let gvfs = PathBuf::from("/run/user/1000/gvfs");
+        let share = gvfs.join("smb-share:domain=HOME,server=nas4,user=me,share=Team%20Files");
+        let item = share.join("album.jpg");
+        for root in [&gvfs, &share] {
+            assert!(validate_operation(&OpSpec::Delete { sources: vec![root.clone()] }).is_err());
+            assert!(validate_operation(&OpSpec::MoveBack { pairs: vec![(item.clone(), root.clone())] }).is_err());
+            assert!(validate_operation(&OpSpec::Move { sources: vec![root.clone()], dest: item.clone(), overwrite: true }).is_err());
+            assert!(crate::rename::rename_item(root, &item).is_err());
+        }
+        assert!(validate_operation(&OpSpec::Copy { sources: vec!["local.jpg".into()], dest: share.clone(), overwrite: false }).is_ok());
+        assert!(validate_operation(&OpSpec::Delete { sources: vec![share.join("folder/..")] }).is_err());
+        assert!(validate_operation(&OpSpec::Delete { sources: vec![item.clone()] }).is_ok());
+        assert!(validate_operation(&OpSpec::Recycle { sources: vec!["local.jpg".into(), item.clone()] }).is_err());
+        assert_eq!(linux_trash::trash(&item).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let receipt = TrashedItem { original: item, device: 1, inode: 2 };
+        assert!(validate_operation(&OpSpec::Restore { items: vec![receipt] }).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gvfs_verified_transfers_and_undo() {
+        use monkey_commander_core::job::FileStatus;
+        // Simulate a FUSE tree under a private runtime directory. Change the
+        // environment of this test alone, never that of other test threads.
+        const CHILD: &str = "MONKEY_COMMANDER_TEST_GVFS";
+        let Some(runtime) = std::env::var_os(CHILD) else {
+            let dir = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "fsops::queue_tests::gvfs_verified_transfers_and_undo"])
+                .env(CHILD, dir.path())
+                .env("XDG_RUNTIME_DIR", dir.path())
+                .output().unwrap();
+            assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            assert!(dir.path().join("gvfs").is_dir());
+            return;
+        };
+        let runtime = PathBuf::from(runtime);
+        let root = runtime.join("gvfs/smb-share:share=Music,server=nas");
+        let album = runtime.join("album");
+        fs::create_dir(runtime.join("gvfs")).unwrap();
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(album.join("empty")).unwrap();
+        fs::write(album.join("one"), b"one").unwrap();
+        fs::write(album.join("two"), b"two").unwrap();
+        let mut q = Queue::default();
+        q.push_transfer(OpSpec::Copy { sources: vec![album.join("one")], dest: root.clone(), overwrite: true }, false);
+        let done = wait(&mut q);
+        assert!(done[0].result.is_ok(), "{:?}", done[0].result);
+        assert_eq!(q.tasks[0].results()[0].status, FileStatus::Verified);
+        assert_eq!(fs::read(root.join("one")).unwrap(), b"one");
+        fs::create_dir(root.join("album")).unwrap();
+        fs::write(root.join("album/one"), b"existing").unwrap();
+        q.push(OpSpec::Move { sources: vec![album.clone()], dest: root.clone(), overwrite: true });
+        let done = wait(&mut q);
+        assert!(done[0].result.is_ok(), "{:?}", done[0].result);
+        assert_eq!(done[0].moved.len(), 2);
+        assert_eq!(fs::read(root.join("album/one")).unwrap(), b"existing");
+        assert_eq!(fs::read(album.join("one")).unwrap(), b"one");
+        assert!(root.join("album/empty").is_dir() && !album.join("empty").exists());
+        assert_eq!(fs::read(root.join("album/two")).unwrap(), b"two");
+        assert!(!album.join("two").exists());
+        let back = done[0].moved.iter().map(|(a, b)| (b.clone(), a.clone())).collect();
+        q.push(OpSpec::MoveBack { pairs: back });
+        let done = wait(&mut q);
+        assert!(done[0].result.is_ok(), "{:?}", done[0].result);
+        assert_eq!(fs::read(album.join("two")).unwrap(), b"two");
+        assert!(album.join("empty").is_dir() && !root.join("album/empty").exists());
+        assert!(!root.join("album/two").exists());
+
+        q.push(OpSpec::MoveBack { pairs: vec![(root.join("one"), album.join("empty"))] });
+        let done = wait(&mut q);
+        assert!(done[0].result.is_ok() && done[0].moved.is_empty());
+        assert!(!album.join("empty/one").exists());
+        assert!(crate::rename::rename_item(&root.join("one"), &root.join("album/one")).is_err());
+        assert_eq!(fs::read(root.join("one")).unwrap(), b"one");
+        assert_eq!(fs::read(root.join("album/one")).unwrap(), b"existing");
+        let missing = runtime.join("gvfs/smb-share:server=nas,share=Offline");
+        q.push(OpSpec::Move { sources: vec![album.join("one")], dest: missing.join("folder/file"), overwrite: false });
+        let done = wait(&mut q);
+        assert!(done[0].result.is_err());
+        assert!(!missing.exists() && album.join("one").exists());
+    }
 
     #[cfg(windows)]
     #[test]
@@ -801,6 +969,56 @@ mod queue_tests {
         assert!(validate_operation(&OpSpec::Copy { sources: vec![item.clone()], dest: host, overwrite: false }).is_err());
         assert!(validate_operation(&OpSpec::Copy { sources: vec!["local.jpg".into()], dest: share, overwrite: false }).is_ok());
         assert!(validate_operation(&OpSpec::Delete { sources: vec![item] }).is_ok());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a writable disposable SMB test share and a test password on stdin"]
+    fn smb_live_transfer_and_undo() {
+        use monkey_commander_domain::remote::Site;
+        use monkey_commander_core::job::FileStatus;
+        let path = std::env::var("MONKEY_COMMANDER_SMB_TEST_WRITABLE").unwrap();
+        let account = std::env::var("MONKEY_COMMANDER_SMB_TEST_USER").unwrap();
+        let mut password = zeroize::Zeroizing::new(String::new());
+        std::io::stdin().read_line(&mut password).unwrap();
+        let password = password.trim_end_matches(['\n', '\r']);
+        assert!(!password.is_empty());
+        let site = Site::smb(&path, &account).unwrap();
+        let (folder, lease) = crate::net::connect_smb(&site, Some(password.to_owned())).unwrap();
+        let (same, reused) = crate::net::connect_smb(&site, Some(password.to_owned())).unwrap();
+        assert_eq!(same, folder);
+        assert!(reused.is_none());
+        {
+            let remote = tempfile::Builder::new().prefix("mc-smb-test-").tempdir_in(&folder).unwrap();
+            let local = tempfile::tempdir().unwrap();
+            let from = local.path().join("Résumé #1.bin");
+            let to = remote.path().join(from.file_name().unwrap());
+            let bytes = vec![0x5a; 512 * 1024 + 13];
+            fs::write(&from, &bytes).unwrap();
+            let mut q = Queue::default();
+            q.push_transfer(OpSpec::Copy { sources: vec![from.clone()], dest: remote.path().into(), overwrite: false }, false);
+            let done = wait(&mut q);
+            assert!(done[0].result.is_ok(), "{:?}", done[0].result);
+            assert_eq!(q.tasks[0].results()[0].status, FileStatus::Verified);
+            assert!(fs::read(&to).unwrap() == bytes);
+            fs::write(&from, b"keep this source").unwrap();
+            q.push(OpSpec::Move { sources: vec![from.clone()], dest: remote.path().into(), overwrite: true });
+            let done = wait(&mut q);
+            assert!(done[0].moved.is_empty() && from.exists() && fs::read(&to).unwrap() == bytes);
+            let dest = local.path().join("incoming");
+            fs::create_dir(&dest).unwrap();
+            q.push(OpSpec::Move { sources: vec![to.clone()], dest: dest.clone(), overwrite: false });
+            let done = wait(&mut q);
+            assert!(done[0].result.is_ok(), "{:?}", done[0].result);
+            let moved = dest.join(to.file_name().unwrap());
+            assert!(!to.exists() && fs::read(&moved).unwrap() == bytes);
+            q.push(OpSpec::MoveBack { pairs: vec![(moved.clone(), to.clone())] });
+            let done = wait(&mut q);
+            assert!(done[0].result.is_ok(), "{:?}", done[0].result);
+            assert!(!moved.exists() && fs::read(&to).unwrap() == bytes);
+            remote.close().unwrap();
+        }
+        if let Some(lease) = lease { lease.release().unwrap(); }
     }
 
     fn wait(q: &mut Queue) -> Vec<Finished> {
@@ -897,7 +1115,14 @@ pub(crate) fn validate_smb_item(path: &Path) -> Result<(), String> {
 /// Check the virtual folders involved before starting a background operation.
 pub fn validate_operation(spec: &OpSpec) -> Result<(), String> {
     crate::safety::check_operation(spec)?;
+    #[cfg(target_os = "linux")]
+    linux_smb::validate(spec)?;
     use monkey_commander_domain::remote;
+    if matches!(spec, OpSpec::Recycle { .. } | OpSpec::Restore { .. })
+        && spec.paths().into_iter().any(remote::is_remote)
+    {
+        return Err(tr!("Корзина недоступна для удалённых файлов.", "Remote files cannot be moved to or restored from the desktop Trash.").into());
+    }
     let readonly = || Err(tr!("Эта операция недоступна внутри архива или образа диска. F5 извлекает выбранные файлы или добавляет PRG и SEQ в отдельный D64.", "This operation is unavailable inside an archive or disk image. F5 extracts files or imports PRG and SEQ files into a standalone D64.").into());
     // A virtual FTP image is only a source of members. Its ordinary FTP path
     // remains a file when selected from its containing server folder.

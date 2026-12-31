@@ -50,7 +50,7 @@ impl Reader {
             return Ok(Self { entries, source: Backend::Protected(Box::new(reader)) });
         }
         if is_extended_archive(path) {
-            let (source, entries) = native::Reader::index(path, cancel)?;
+            let (source, entries) = native::with_utf8(|| native::Reader::index(path, cancel))?;
             Ok(Self {
                 source: Backend::Native(source),
                 entries,
@@ -89,7 +89,9 @@ impl Reader {
             }
             Backend::Protected(reader) => reader.extract(index, out, progress),
             Backend::Zip(zip) => zip.extract(index, out, progress),
-            Backend::Native(reader) => reader.extract(index, &self.entries[index], out, progress),
+            Backend::Native(reader) => native::with_utf8(|| {
+                reader.extract(index, &self.entries[index], out, progress)
+            }),
         }
     }
 }

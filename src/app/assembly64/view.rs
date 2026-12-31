@@ -98,6 +98,40 @@ fn icon(ui: &mut Ui, g: Glyph, color: Color32, size: f32) {
     icons::glyph(ui.painter(), r, g, color);
 }
 
+pub(super) fn rights_popup() -> Id {
+    Id::unique("assembly64-sources-and-rights")
+}
+
+fn catalogue_credit(ui: &mut Ui) {
+    icon(ui, Glyph::Cloud, BLUE(), 24.);
+    if ui.available_width() >= 380. {
+        ui.label(RichText::new(tr!("Каталог от", "Catalogue by")).color(TEXT_SOFT()));
+    }
+    ui.hyperlink_to(
+        RichText::new("Assembly64").font(semibold(20.)),
+        "https://hackerswithstyle.se/assembly/",
+    );
+    let info = ui.button(tr!("Источники и права", "Sources & rights"));
+    egui::Popup::from_toggle_button_response(&info)
+        .id(rights_popup())
+        .show(|ui| {
+            ui.set_width((ui.ctx().content_rect().width() - 48.).clamp(240., 360.));
+            ui.label(tr!(
+                "Независимый сервис Assembly64 предоставляет каталог и файлы. MonkeyTactics не размещает их у себя и не управляет ими.",
+                "Assembly64 independently provides the catalogue and files. MonkeyTactics does not host or control them."
+            ));
+            ui.label(tr!(
+                "В каталоге есть коллекции CSDb, GameBase64, HVSC, OneLoad64 и C64.com. В карточке релиза указаны источник и, если известна, группа выпуска. Она может отличаться от издателя.",
+                "Collections include CSDb, GameBase64, HVSC, OneLoad64 and C64.com. Open a release to see its source and any credited group. The group may differ from the original publisher."
+            ));
+            ui.separator();
+            ui.label(tr!(
+                "Права на файлы принадлежат их правообладателям. Перед скачиванием, использованием или распространением файла убедитесь, что у вас есть на это разрешение.",
+                "Rights remain with their owners. Check that you have permission to download, use or share each file."
+            ));
+        });
+}
+
 fn connection_tip() -> &'static str {
     tr!("Сначала подключитесь к Ultimate 64.", "Connect to your Ultimate 64 first.")
 }
@@ -1063,9 +1097,14 @@ impl MonkeyCommanderApp {
             ui.spacing_mut().item_spacing = vec2(6., 5.);
             ui.spacing_mut().interact_size = vec2(24., 26.);
             let top = ui.cursor().top();
+            let split_header = width < 640.;
+            if split_header {
+                ui.horizontal(catalogue_credit);
+            }
             ui.horizontal(|ui| {
-                icon(ui, Glyph::Cloud, BLUE(), 24.);
-                ui.label(RichText::new("Assembly64").font(semibold(20.)));
+                if !split_header {
+                    catalogue_credit(ui);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = tool(
                         ui,
@@ -1277,6 +1316,46 @@ fn preview_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalogue_credit_links_to_assembly64_and_explains_rights_in_place() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &Default::default());
+        let screen = Rect::from_min_size(pos2(0., 0.), vec2(390., 480.));
+        let frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(screen), events, ..Default::default() },
+                |ui| { ui.horizontal(catalogue_credit); },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |name: &str| {
+            let pos = frame(vec![]).shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == name => Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap();
+            let button = |pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE,
+            };
+            let _ = frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![button(false)])
+        };
+        let visit = click("Assembly64");
+        assert!(visit.platform_output.commands.iter().any(|cmd| matches!(cmd,
+            egui::OutputCommand::OpenUrl(link) if link.url == "https://hackerswithstyle.se/assembly/"
+        )));
+        let _ = click(tr!("Источники и права", "Sources & rights"));
+        assert!(egui::Popup::is_id_open(&ctx, rights_popup()));
+        let _ = frame(vec![]);
+        let out = frame(vec![]);
+        for keyword in ["MonkeyTactics", "GameBase64", tr!("разрешение", "permission")] {
+            assert!(out.shapes.iter().any(|s| matches!(&s.shape,
+                egui::Shape::Text(t) if t.galley.job.text.contains(keyword)
+                    && screen.contains_rect(t.visual_bounding_rect())
+            )), "{keyword}");
+        }
+    }
 
     #[test]
     fn saved_query_replays_filters_without_adding_duplicate_terms() {

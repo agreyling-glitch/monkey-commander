@@ -47,7 +47,7 @@ struct Snapshot {
 }
 
 impl UltimateClient {
-    fn freeze_read(&self, address: u16, length: usize) -> Result<Vec<u8>, String> {
+    pub(super) fn freeze_read(&self, address: u16, length: usize) -> Result<Vec<u8>, String> {
         let url = format!(
             "{}/machine:readmem?address={address:04x}&length={length}",
             self.base

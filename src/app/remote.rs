@@ -10,6 +10,10 @@ use monkey_commander_infra::ssh_term;
 use std::sync::mpsc::{self, Receiver};
 
 mod accent;
+mod credentials;
+#[cfg(target_os = "linux")]
+pub(super) mod linux_smb;
+mod discovery;
 mod routes;
 use routes::{check_interfaces, connect_profile};
 
@@ -44,6 +48,8 @@ pub(super) fn connected_site(profile: &Connection, targets: &[UltimateTarget], n
     }
     let site = Site::parse_url(&profile.url)?;
     if site.protocol == Protocol::Smb {
+        #[cfg(target_os = "linux")]
+        if !nas.contains_key(&site) { return linux_smb::matching_site(&site, nas); }
         return nas.contains_key(&site).then_some(site);
     }
     (net::is_connected(&site) && !ftp::is_ultimate(&site)).then_some(site)
@@ -57,7 +63,7 @@ pub(super) struct SidebarLogin {
 
 pub(super) fn connection_shortcuts(
     ui: &mut Ui, devices: identity::Directory<'_>, current: &Path, labels: bool, width: f32,
-    pending: Option<&SidebarLogin>,
+    pending: Option<&SidebarLogin>, nas: &NasSessions,
     connected: impl Fn(&Connection) -> Option<Site>,
     device_menu: impl Fn(&mut Ui, &Site) -> Option<Action>,
 ) -> Option<Action> {
@@ -73,7 +79,7 @@ pub(super) fn connection_shortcuts(
         };
         let session = connected(profile);
         let selected = session.as_ref().is_some_and(|site| {
-            if site.protocol == Protocol::Smb { on_server(current, site) } else { active.as_ref() == Some(site) }
+            if site.protocol == Protocol::Smb { on_nas(current, site, nas) } else { active.as_ref() == Some(site) }
         });
         let look = if ultimate {
             Look { tint: Some(identity::profile_accent(profile)), ..Look::glyph(Glyph::Microchip) }
@@ -219,7 +225,7 @@ impl Connected {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct WakeTarget {
     ethernet: String,
     wifi: String,
@@ -278,8 +284,7 @@ struct Waking {
 pub(super) struct ConnectDialog {
     wake_mac: String,
     waking: Option<Waking>,
-    discovery: Option<Receiver<std::io::Result<Vec<DiscoveredDevice>>>>,
-    devices: Vec<DiscoveredDevice>,
+    discovery: Option<discovery::Scan>,
     /// The saved connection being edited; `None` — a new one.
     selected: Option<usize>,
     name: String,
@@ -299,11 +304,12 @@ pub(super) struct ConnectDialog {
     user: String,
     use_key: bool,
     /// The password, or the key passphrase when `use_key`.
-    secret: String,
+    secret: zeroize::Zeroizing<String>,
     secret_from_store: bool,
     key_file: String,
-    /// Keep `secret` in the Windows Credential Manager.
+    /// Keep `secret` in the system credential store.
     remember: bool,
+    credentials: credentials::State,
     /// Folder to open once connected (instead of the home folder).
     target: Option<PathBuf>,
     after_connect: AfterConnect,
@@ -312,6 +318,8 @@ pub(super) struct ConnectDialog {
     /// Fingerprint of an unknown server key, waiting for the user's yes.
     unknown_key: Option<String>,
     smb_lease: Option<net::SmbLease>,
+    #[cfg(target_os = "linux")]
+    smb_browser: Option<linux_smb::Browser>,
     busy: Option<Receiver<Result<Connected, ConnectError>>>,
     /// Connect as soon as the dialog shows (a saved login with its password).
     auto_start: bool,
@@ -352,7 +360,6 @@ impl ConnectDialog {
             protocol: Protocol::Sftp,
             ultimate: false,
             discovery: None,
-            devices: Vec::new(),
             http_port: "80".into(),
             host: String::new(),
             wifi: String::new(),
@@ -367,16 +374,19 @@ impl ConnectDialog {
             port: Protocol::Sftp.default_port().to_string(),
             user: String::new(),
             use_key: false,
-            secret: String::new(),
+            secret: zeroize::Zeroizing::default(),
             secret_from_store: false,
             key_file: String::new(),
             remember: false,
+            credentials: credentials::State::default(),
             target: None,
             after_connect: AfterConnect::Browse,
             error: None,
             note: None,
             unknown_key: None,
             smb_lease: None,
+            #[cfg(target_os = "linux")]
+            smb_browser: None,
             busy: None,
             auto_start: false,
             first: true,
@@ -463,6 +473,20 @@ impl ConnectDialog {
     /// there is one (and log straight in when its password is saved).
     pub fn for_path(path: &std::path::Path, saved: &[Connection]) -> Self {
         let mut d = ConnectDialog::new();
+        #[cfg(target_os = "linux")]
+        if linux_smb::is_address(path) && remote::smb_server(path).is_none() {
+            d.set_protocol(Protocol::Smb);
+            d.host = path.to_string_lossy().into_owned();
+            if let Ok(typed) = Site::smb(&d.host, "") {
+                let mut profiles = saved.iter().enumerate().filter(|(_, c)| {
+                    Site::parse_url(&c.url).is_some_and(|s| s.protocol == Protocol::Smb && s.host.eq_ignore_ascii_case(&typed.host))
+                });
+                if let (Some((i, profile)), None) = (profiles.next(), profiles.next()) {
+                    d.load(i, profile);
+                }
+            }
+            return d;
+        }
         if let Some(host) = remote::smb_server(path) {
             let address = format!(r"\\{host}");
             let mut profiles = saved.iter().enumerate().filter(|(_, c)| {
@@ -477,7 +501,7 @@ impl ConnectDialog {
         } else if let Some(site) = site_for(path) {
             if let Some((i, c)) = file_profile(saved, &site) {
                 d.load(i, c);
-                d.auto_start = !d.secret.is_empty() || (d.use_key && !c.save_password);
+                d.auto_start = d.credentials.loading() || !d.secret.is_empty() || (d.use_key && !c.save_password);
             } else {
                 d.fill(&site);
             }
@@ -500,11 +524,13 @@ impl ConnectDialog {
     fn shortcut(index: usize, profile: &Connection, wake: bool) -> Self {
         let mut form = Self::new();
         form.load(index, profile);
-        if Site::parse_url(&profile.url).is_none() {
+        if Site::parse_url(&profile.url).is_none() || config::has_password(&profile.url) {
             form.error = Some(tr!("Проверьте адрес подключения.", "Check the saved connection address.").into());
         } else if wake && (!form.ultimate || form.wake_mac.is_empty()) {
             form.note = Some(tr!("Найдите и сохраните C64 для пробуждения.",
                 "Choose Find Ultimate devices, select your C64 and save the connection to enable wake.").into());
+        } else if wake && form.credentials.loading() {
+            form.credentials.wake = true;
         } else if wake {
             form.start_wake(true);
         } else {
@@ -542,8 +568,7 @@ impl ConnectDialog {
         self.use_key = !c.key_file.is_empty() && self.protocol == Protocol::Sftp;
         self.remember = c.save_password;
         if c.save_password {
-            self.secret = creds::load(&c.credential_target()).unwrap_or_default();
-            self.secret_from_store = !self.secret.is_empty();
+            self.credentials.lookup(c);
         }
         self.focus_secret = self.secret.is_empty();
     }
@@ -590,6 +615,9 @@ impl ConnectDialog {
     /// The form as a saved connection.
     pub fn profile(&self) -> Result<Connection, String> {
         let site = self.site()?;
+        if config::has_password(&site.url()) {
+            return Err(credentials::address_error());
+        }
         let ultimate_http_port = if self.ultimate {
             if site.protocol != Protocol::Ftp {
                 return Err(tr!("Для файлов Ultimate требуется FTP", "Ultimate file browsing requires an FTP address").into());
@@ -629,10 +657,6 @@ impl ConnectDialog {
         self.selected
     }
 
-    pub fn secret(&self) -> &str {
-        &self.secret
-    }
-
     fn initial_folder(&self, site: &Site, home: PathBuf) -> PathBuf {
         if self.ultimate && let Some((old, path)) = self.target.as_deref().and_then(remote::split)
             && self.profile().is_ok_and(|p| routes::matches_site(&p, &old) && routes::matches_site(&p, site))
@@ -645,6 +669,10 @@ impl ConnectDialog {
     }
 
     fn start(&mut self, trust: Option<String>, waker: Waker) {
+        if self.credentials.loading() {
+            self.auto_start = true;
+            return;
+        }
         if self.ultimate && monkey_commander_infra::ultimate::access::offline() {
             self.error=Some(monkey_commander_infra::ultimate::access::OFFLINE.into());
             return;
@@ -656,7 +684,16 @@ impl ConnectDialog {
                 return;
             }
         };
-        let secret = (!self.secret.is_empty()).then(|| self.secret.clone());
+        #[cfg(target_os = "linux")]
+        if site.protocol == Protocol::Smb && site.smb_share_root().is_none() {
+            self.browse_shares(site, waker);
+            return;
+        }
+        self.start_login(site, profile, trust, waker);
+    }
+
+    fn start_login(&mut self, site: Site, profile: Connection, trust: Option<String>, waker: Waker) {
+        let secret = (!self.secret.is_empty()).then(|| self.secret.to_string());
         let login = if !profile.key_file.is_empty() {
             Login { password: None, key_file: Some(PathBuf::from(&profile.key_file)), passphrase: secret }
         } else {
@@ -751,7 +788,7 @@ impl ConnectDialog {
         match self.profile().and_then(|p| self.site().map(|s| (s, p))) {
             Ok((site, profile)) => {
                 let (tx, rx) = mpsc::channel();
-                let password = self.secret.clone();
+                let password = self.secret.to_string();
                 self.testing = Some(rx);
                 std::thread::spawn(move || {
                     let _ = tx.send(check_interfaces(&site, &profile, &password));
@@ -770,7 +807,7 @@ impl ConnectDialog {
         let mut find = false;
         let action = |ui: &mut Ui, title: &str, width| {
             paint_btn(ui, title, semibold(12.5), CARD(), TEXT(), Stroke::new(1., BORDER()),
-                rad(6.), vec2(width, 31.), vec2(6., 4.)).clicked()
+                rad(6.), vec2(width, 31.), vec2(6., 4.))
         };
         ui.add_space(6.);
         egui::Frame::NONE.fill(INPUT_BG()).corner_radius(rad(9.))
@@ -808,10 +845,8 @@ impl ConnectDialog {
                 });
             };
             row(ui, tr!("Сеть", "Network"), tr!("Для видео нужен Ethernet", "Live View needs Ethernet"), 0, &mut |ui| {
-                find = ui.add_enabled_ui(self.discovery.is_none(), |ui| {
-                    action(ui, tr!("Найти Ultimate", "Find Ultimate devices"), 190.)
-                }).inner;
-                if action(ui, tr!("Проверить адреса", "Test connections"), 138.) {
+                find = action(ui, tr!("Найти Ultimate", "Find Ultimate devices"), 190.).clicked();
+                if action(ui, tr!("Проверить адреса", "Test connections"), 138.).clicked() {
                     self.test_interfaces();
                 }
             });
@@ -820,10 +855,12 @@ impl ConnectDialog {
                 else { tr!("Сначала найдите C64", "Find your C64 to enable").into() };
             row(ui, tr!("Пробуждение", "Wake over Wi-Fi"), &detail, 1, &mut |ui| {
                 ui.add_enabled_ui(learned, |ui| {
-                    if action(ui, tr!("Разбудить и подключить", "Wake and Connect"), 190.) {
+                    let hint = tr!("Найдите Ultimate и выберите устройство, чтобы узнать MAC-адрес Wi-Fi.",
+                        "Find Ultimate devices and choose Use this device to learn its Wi-Fi MAC address.");
+                    if action(ui, tr!("Разбудить и подключить", "Wake and Connect"), 190.).on_disabled_hover_text(hint).clicked() {
                         self.start_wake(true);
                     }
-                    if action(ui, tr!("Разбудить C64", "Wake C64"), 138.) {
+                    if action(ui, tr!("Разбудить C64", "Wake C64"), 138.).on_disabled_hover_text(hint).clicked() {
                         self.start_wake(false);
                     }
                 });
@@ -832,83 +869,8 @@ impl ConnectDialog {
         if self.waking.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         }
-        self.discover_devices(ui, find);
-    }
-
-    fn discover_devices(&mut self, ui: &mut Ui, find: bool) {
-        if let Some(rx) = &self.discovery {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
-            match rx.try_recv() {
-                Err(mpsc::TryRecvError::Empty) => {
-                    ui.spinner();
-                    ui.label(tr!("Поиск устройств…", "Looking for Ultimate devices…"));
-                    return;
-                }
-                Ok(Ok(devices)) => {
-                    self.devices = devices;
-                    if self.devices.is_empty() {
-                        self.note = Some(tr!("Устройства не найдены. Введите адрес вручную.", "No devices found. Enter the server address manually.").into());
-                    }
-                }
-                Ok(Err(e)) => self.error = Some(e.to_string()),
-                Err(_) => self.error = Some(tr!("Поиск прерван", "Discovery interrupted").into()),
-            }
-            self.discovery = None;
-        }
         if find {
-            self.error = None;
-            self.note = None;
-            let Some(port) = self.http_port.trim().parse::<u16>().ok().filter(|p| *p != 0) else {
-                self.error = Some(tr!("Неверный HTTP-порт", "Invalid HTTP port").into());
-                return;
-            };
-            self.devices.clear();
-            let (tx, rx) = mpsc::channel();
-            self.discovery = Some(rx);
-            std::thread::spawn(move || {
-                let _ = tx.send(monkey_commander_infra::ultimate::discover_on_port(port));
-            });
-            ui.ctx().request_repaint();
-        }
-        if !self.devices.is_empty() {
-            let mut chosen = None;
-            egui::ScrollArea::vertical().id_salt("ultimate-results").max_height(135.0).show(ui, |ui| {
-                for device in &self.devices {
-                    let mut title = device.product.clone();
-                    if !device.firmware.is_empty() && !title.contains(&device.firmware) {
-                        title.push_str(&format!(" · v{}", device.firmware));
-                    }
-                    if !device.id.is_empty() { title.push_str(&format!(" · ID {}", device.id)); }
-                    ui.strong(title);
-                    if device.ethernet.is_some() || device.wifi.is_some() {
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                for (label, ip) in [("Ethernet", device.ethernet), ("Wi-Fi", device.wifi)] {
-                                    if let Some(ip) = ip {
-                                        ui.colored_label(GREEN, format!("{label}   {ip}"));
-                                    } else {
-                                        ui.colored_label(MUTED(), format!("{label}   —"));
-                                    }
-                                }
-                            });
-                            if ui.button(tr!("Выбрать устройство", "Use this device")).clicked() {
-                                chosen = Some((device.ethernet, device.wifi, device.wifi_mac.clone()));
-                            }
-                        });
-                    }
-                    for &ip in &device.unclassified {
-                        ui.horizontal(|ui| {
-                            ui.label(format!("{ip} · {}", tr!("Укажите тип", "Choose interface")));
-                            if ui.button("Ethernet").clicked() { chosen = Some((Some(ip), None, None)); }
-                            if ui.button("Wi-Fi").clicked() { chosen = Some((None, Some(ip), None)); }
-                        });
-                    }
-                    ui.separator();
-                }
-            });
-            if let Some((ethernet, wifi, mac)) = chosen {
-                self.apply_discovery(ethernet, wifi, mac);
-            }
+            self.begin_discovery(ui.ctx());
         }
     }
 
@@ -928,7 +890,8 @@ impl ConnectDialog {
         }
         self.error = None;
         self.note = None;
-        self.devices.clear();
+        self.discovery = None;
+        self.interface_results = [None, None];
     }
 
     fn set_ultimate(&mut self) {
@@ -952,8 +915,10 @@ impl ConnectDialog {
     fn clear_stored_secret(&mut self) {
         self.interface_results = [None, None];
         self.note = None;
+        self.credentials.cancel_lookup();
+        self.auto_start = false;
         if std::mem::take(&mut self.secret_from_store) {
-            self.secret.clear();
+            zeroize::Zeroize::zeroize(&mut self.secret);
         }
     }
 
@@ -970,11 +935,19 @@ impl ConnectDialog {
 
     pub fn saved(&mut self, index: usize) {
         self.selected = Some(index);
+        self.credentials.lookup_failed = false;
+        if self.secret_from_store && !self.remember {
+            zeroize::Zeroize::zeroize(&mut self.secret);
+        }
+        self.secret_from_store = self.remember;
         self.note = Some(tr!("Подключение сохранено", "Connection saved").into());
         self.error = None;
     }
 
     fn poll_login(&mut self, ctx: &egui::Context) -> Option<(Site, PathBuf)> {
+        if !self.poll_credential(ctx) {
+            return None;
+        }
         if let Some(rx) = &self.busy {
             match rx.try_recv() {
                 Ok(Ok(Connected { site, home, live, client, lease })) => {
@@ -1010,6 +983,10 @@ impl ConnectDialog {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, esc: bool, enter: bool, saved: &[Connection], hwnd: isize, connected: impl Fn(&Connection) -> bool, split: &mut f32) -> Outcome {
+        if self.discovery.is_some() {
+            self.show_discovery(ctx, esc);
+            return Outcome::Open;
+        }
         if let Some(index) = self.confirm_delete {
             let Some(profile) = saved.get(index) else {
                 self.confirm_delete = None;
@@ -1034,8 +1011,19 @@ impl ConnectDialog {
             });
             return outcome;
         }
+        #[cfg(target_os = "linux")]
+        if self.smb_browser.is_some() {
+            self.show_shares(ctx, esc, enter);
+            return Outcome::Open;
+        }
+        let was_loading = self.credentials.loading();
         if let Some((site, folder)) = self.poll_login(ctx) {
             return Outcome::Connected { site, folder };
+        }
+        #[cfg(target_os = "linux")]
+        if self.smb_browser.is_some() {
+            ctx.request_repaint();
+            return Outcome::Open;
         }
         let waker = waker(ctx);
         if let Some(rx) = &self.testing {
@@ -1051,11 +1039,11 @@ impl ConnectDialog {
                 Err(_) => self.testing = None,
             }
         }
-        let busy = self.busy.is_some() || self.testing.is_some() || self.waking.is_some();
+        let busy = self.busy.is_some() || self.testing.is_some() || self.waking.is_some() || self.credentials.loading();
         // Keyboard input inside the colour picker must not connect to a device
         // or close the underlying form.
         let popup = self.ultimate && egui::Popup::is_any_open(ctx);
-        let mut submit = enter && !busy && !popup;
+        let mut submit = enter && !busy && !popup && !was_loading;
         let mut cancel = esc && !(popup && ctx.input(|i| i.key_pressed(Key::Escape)));
         let mut trust = false;
         let mut outcome = Outcome::Open;
@@ -1200,7 +1188,7 @@ impl ConnectDialog {
                         let smb = self.protocol == Protocol::Smb;
                         ui.horizontal_top(|ui| {
                             let label = if self.ultimate { "Ethernet" } else if smb { tr!("Сервер или общая папка", "Server or share") } else { tr!("Сервер", "Server") };
-                            let hint = if smb { tr!(r"\\nas4 или \\nas4\photos", r"\\nas4 or \\nas4\photos") }
+                            let hint = if smb && cfg!(target_os = "linux") { r"\\nas4\photos   ·   smb://nas4/photos" } else if smb { tr!(r"\\nas4 или \\nas4\photos", r"\\nas4 or \\nas4\photos") }
                                 else if self.ultimate { "ultimate64" } else { "example.com" };
                             let r = field(ui, label, &mut self.host, hint, false, if smb { width } else { host_width });
                             if r.changed() {
@@ -1276,25 +1264,30 @@ impl ConnectDialog {
                         });
                         if self.use_key {
                             ui.horizontal(|ui| {
-                                field(ui, tr!("Ключ", "Key"), &mut self.key_file, r"C:\Users\…\.ssh\id_ed25519", false, width - gap - 120.);
+                                let hint = if cfg!(target_os = "linux") { "/home/…/.ssh/id_ed25519" } else { r"C:\Users\…\.ssh\id_ed25519" };
+                                if field(ui, tr!("Ключ", "Key"), &mut self.key_file, hint, false, width - gap - 120.).changed() {
+                                    self.clear_stored_secret();
+                                }
                                 if btn(ui, tr!("Обзор…", "Browse…"), INPUT_BG(), TEXT()).clicked() {
                                     let start = (!self.key_file.trim().is_empty()).then(|| PathBuf::from(self.key_file.trim()));
                                     if let Some(p) = monkey_commander_infra::pick::key_file(hwnd, start.as_deref()) {
-                                        self.key_file = p.display().to_string();
+                                        if self.key_file != p.display().to_string() {
+                                            self.clear_stored_secret();
+                                            self.key_file = p.display().to_string();
+                                        }
                                         self.focus_secret = true;
                                     }
                                 }
                             });
                         }
-                        ui.checkbox(&mut self.remember, if self.use_key {
-                            tr!("Запомнить пароль ключа", "Remember the passphrase")
-                        } else {
-                            tr!("Запомнить пароль", "Remember the password")
-                        }).on_hover_text(tr!(
-                            "Сохранить пароль для этого подключения в диспетчере учётных данных Windows.",
-                            "Save the password for this connection in Windows Credential Manager."));
+                        self.remember_checkbox(ui);
                         if self.ultimate {
                             self.ultimate_tools(ui);
+                        } else if self.protocol == Protocol::Smb && cfg!(target_os = "linux") {
+                            ui.label(RichText::new(tr!(
+                                "Введите адрес сервера для выбора общей папки. Для гостевого доступа оставьте имя и пароль пустыми.",
+                                "Enter a server to choose a share, or enter the full share path. Leave the user and password blank for guest access."
+                            )).color(MUTED()).size(13.0));
                         } else if self.protocol == Protocol::Smb {
                             ui.label(RichText::new(tr!(
                                 "Введите адрес сервера, чтобы увидеть список общих папок. Оставьте имя и пароль пустыми, чтобы использовать текущую учётную запись Windows.",
@@ -1326,7 +1319,8 @@ impl ConnectDialog {
                         .desired_width(260.0).text(format!("{label} · {seconds} / {} s", wake::LIMIT)));
                 } else if busy {
                     ui.add(egui::Spinner::new());
-                    let message = if self.testing.is_some() { tr!("Проверка…", "Testing…") } else { tr!("Подключение…", "Connecting…") };
+                    let message = if self.credentials.loading() { tr!("Чтение пароля…", "Looking up saved login…") }
+                        else if self.testing.is_some() { tr!("Проверка…", "Testing…") } else { tr!("Подключение…", "Connecting…") };
                     ui.label(RichText::new(message).color(MUTED()));
                 } else {
                     if btn(ui, tr!("Подключить", "Connect"), BLUE(), Color32::WHITE).clicked() {
@@ -1343,13 +1337,22 @@ impl ConnectDialog {
         });
 
         if cancel {
-            // a login still in flight finishes in the background and is simply kept
+            // A cancelled SMB login can finish mounting after the form closes.
+            // Drain it off-thread and release only a mount this request created.
+            #[cfg(target_os = "linux")]
+            if let Some(rx) = self.busy.take() {
+                std::thread::spawn(move || {
+                    if let Ok(Ok(Connected { lease: Some(lease), .. })) = rx.recv() {
+                        let _ = lease.release();
+                    }
+                });
+            }
             return Outcome::Cancel;
         }
         if trust {
             let fp = self.unknown_key.take();
             self.start(fp, waker);
-        } else if submit && self.waking.is_none() && self.confirm_delete.is_none() {
+        } else if submit && self.waking.is_none() && self.confirm_delete.is_none() && self.discovery.is_none() {
             self.start(None, waker);
         }
         if matches!(outcome, Outcome::Save) {
@@ -1382,12 +1385,18 @@ pub(super) struct SessionWatch {
 
 impl SessionWatch {
     fn start(site: Site, http_port: u16, repaint: Waker, interval: std::time::Duration) -> Self {
+        Self::watch(repaint, interval, move || {
+            device_reachable(&site, http_port, interval.min(std::time::Duration::from_secs(1)))
+        })
+    }
+
+    fn watch(repaint: Waker, interval: std::time::Duration, reachable: impl Fn() -> bool + Send + 'static) -> Self {
         let (cancel, stop) = mpsc::channel();
         let (tx, offline) = mpsc::channel();
         std::thread::spawn(move || {
             let mut misses = 0;
             while matches!(stop.recv_timeout(interval), Err(mpsc::RecvTimeoutError::Timeout)) {
-                if device_reachable(&site, http_port, interval.min(std::time::Duration::from_secs(1))) {
+                if reachable() {
                     misses = 0;
                 } else {
                     misses += 1;
@@ -1430,6 +1439,8 @@ pub(super) struct NasSession {
     watch: SessionWatch,
     lease: Option<Arc<net::SmbLease>>,
     closing: Option<Receiver<std::io::Result<()>>>,
+    #[cfg(target_os = "linux")]
+    mount: Option<PathBuf>,
 }
 
 // UNC paths are local filesystem paths in the rest of the app. Only compare
@@ -1442,8 +1453,16 @@ fn nas_for_folder(path: &Path, saved: &[Connection]) -> Option<Site> {
 }
 
 fn leaving_path(path: &Path, site: &Site, nas: &NasSessions) -> bool {
-    on_server(path, site) && !(site.protocol == Protocol::Smb && site.smb_share_root().is_none()
+    on_nas(path, site, nas) && !(site.protocol == Protocol::Smb && site.smb_share_root().is_none()
         && nas.keys().any(|other| other.smb_share_root().is_some() && on_server(path, other)))
+}
+
+fn on_nas(path: &Path, site: &Site, _nas: &NasSessions) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Some(mount) = _nas.get(site).and_then(|s| s.mount.as_deref()) {
+        return path.starts_with(mount);
+    }
+    on_server(path, site)
 }
 
 fn on_server(path: &Path, site: &Site) -> bool {
@@ -1457,13 +1476,13 @@ fn on_server(path: &Path, site: &Site) -> bool {
 
 impl MonkeyCommanderApp {
     pub(super) fn disconnect_nas(&mut self, site: Site, ctx: &egui::Context) {
-        let Some(session) = self.nas_sessions.get_mut(&site) else { return };
-        if session.closing.is_some() { return; }
         if self.queue.tasks.iter().any(|task| !task.is_finished()
-            && task.spec.paths().into_iter().any(|path| on_server(path, &site))) {
+            && task.spec.paths().into_iter().any(|path| on_nas(path, &site, &self.nas_sessions))) {
             self.toast(tr!("Дождитесь завершения операций с NAS.", "Wait for NAS file operations to finish."), true);
             return;
         }
+        let Some(session) = self.nas_sessions.get_mut(&site) else { return };
+        if session.closing.is_some() { return; }
         let Some(lease) = session.lease.clone() else {
             self.finish_nas_disconnect(&site, false);
             return;
@@ -1490,6 +1509,8 @@ impl MonkeyCommanderApp {
                 self.nas_sessions.insert(site.clone(), NasSession {
                     watch: SessionWatch::start(site.clone(), site.port, waker(ctx), std::time::Duration::from_secs(4)),
                     lease: None, closing: None,
+                    #[cfg(target_os = "linux")]
+                    mount: None,
                 });
             }
         }
@@ -1517,10 +1538,11 @@ impl MonkeyCommanderApp {
     fn finish_nas_disconnect(&mut self, site: &Site, offline: bool) {
         // Profiles pointing at different folders of the same share use one
         // Windows resource. A server-only profile owns IPC$ separately.
+        self.leave_server(site);
         self.nas_sessions.retain(|other, _| {
+            if cfg!(target_os = "linux") && site.user != other.user { return true; }
             !(on_server(Path::new(&other.host), site) && on_server(Path::new(&site.host), other))
         });
-        self.leave_server(site);
         let msg = if offline {
             trf!("Потеряно соединение с NAS: {}", "NAS connection lost: {}", site.host)
         } else {
@@ -1538,14 +1560,6 @@ impl MonkeyCommanderApp {
             self.leave_server(&site);
             self.toast(trf!("Потеряно соединение с C64: {}", "C64 connection lost: {}", site.host), true);
         }
-    }
-
-    /// Credential Manager matches targets without regard to case. Other profiles
-    /// can therefore own the same credential, including profiles imported from disk.
-    fn credential_in_use(&self, key: &str, except: Option<usize>) -> bool {
-        self.settings.connections.iter().enumerate().any(|(i, c)| {
-            Some(i) != except && c.save_password && c.credential_target().eq_ignore_ascii_case(key)
-        })
     }
 
     pub(super) fn open_ultimate_connect(&mut self, file: Option<PathBuf>) {
@@ -1589,6 +1603,13 @@ impl MonkeyCommanderApp {
             return;
         }
         if let Some(profile) = self.settings.connections.get(index) {
+            #[cfg(target_os = "linux")]
+            if self.nas_sessions.values().any(|s| s.closing.is_some())
+                && Site::parse_url(&profile.url).is_some_and(|s| s.protocol == Protocol::Smb)
+            {
+                self.toast(tr!("Дождитесь отключения SMB.", "Wait for the SMB disconnect to finish."), false);
+                return;
+            }
             if profile.ultimate_http_port.is_some() && monkey_commander_infra::ultimate::access::offline(){
                 self.open_connections();
                 return
@@ -1610,7 +1631,7 @@ impl MonkeyCommanderApp {
             if !self.finish_connection(ctx, form, site, folder, Some(login.pane)) {
                 return;
             }
-        } else if form.busy.is_some() || form.waking.is_some() {
+        } else if form.busy.is_some() || form.waking.is_some() || form.credentials.loading() {
             self.sidebar_login = Some(login);
             return;
         }
@@ -1634,88 +1655,107 @@ impl MonkeyCommanderApp {
         }));
     }
 
-    /// Store the dialog's form as a saved connection, and its password if asked to.
-    /// Returns the index it got.
-    fn save_connection(&mut self, d: &ConnectDialog) -> Result<usize, String> {
-        let profile = d.profile()?;
-        let user = Site::parse_url(&profile.url).map(|s| s.user).unwrap_or_default();
-        let key = profile.credential_target();
-        let selected = d.selected().filter(|i| *i < self.settings.connections.len());
-        let existing = self.settings.connections.iter().position(|c| c.same_profile(&profile));
-        if let (Some(edit), Some(other)) = (selected, existing) && edit != other {
-            return Err(tr!("Подключение с такими параметрами уже сохранено", "A connection with these endpoint settings already exists").into());
-        }
-        let index = selected.or(existing);
-        if profile.save_password && !d.secret().is_empty() {
-            creds::save(&key, &user, d.secret()).map_err(|e| trf!("Не удалось сохранить пароль: {e}", "Could not save the password: {e}"))?;
-        } else if !self.credential_in_use(&key, index) {
-            creds::delete(&key).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
-        }
-        if let Some(old) = index.map(|i| self.settings.connections[i].credential_target()) {
-            if !old.eq_ignore_ascii_case(&key) && !self.credential_in_use(&old, index) {
-                creds::delete(&old).map_err(|e| trf!("Не удалось удалить пароль: {e}", "Could not remove the saved password: {e}"))?;
+    /// A failed settings write must leave the form open for retry, without a
+    /// misleading success message. A repeated keyring write/delete is idempotent.
+    fn apply_connection_edit(&mut self, d: &mut ConnectDialog, edit: credentials::Edit) -> Result<(), String> {
+        let mut next = self.settings.clone();
+        let saved = match edit {
+            credentials::Edit::Save(index, profile) => {
+                if let Some(row) = index.and_then(|i| next.connections.get_mut(i)) {
+                    row.clone_from(&profile);
+                } else {
+                    next.connections.push(profile.clone());
+                }
+                Some(profile)
             }
-        }
-        let list = &mut self.settings.connections;
-        let index = match index {
-            Some(i) => {
-                list[i] = profile;
-                i
-            }
-            None => {
-                list.push(profile);
-                list.len() - 1
+            credentials::Edit::Delete(i) => {
+                if i >= next.connections.len() { return Ok(()); }
+                next.connections.remove(i);
+                None
             }
         };
-        for target in &mut self.ultimate_sessions {
-            if matches_ultimate(&list[index], target) {
-                let name = list[index].name.trim();
-                target.name = if name.is_empty() { target.site.host.clone() } else { name.to_owned() };
-                target.accent = list[index].ultimate_accent;
-            }
+        #[cfg(any(windows, target_os = "linux"))]
+        let defer = super::ultimate::process::defer_child_save();
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let defer = false;
+        if !defer {
+            next.save().map_err(|e| trf!("Не удалось сохранить настройки: {e}", "Failed to save settings: {e}"))?;
         }
-        self.save_settings();
-        Ok(index)
+        self.settings = next;
+        if let Some(profile) = saved {
+            let Some(index) = self.settings.connections.iter().position(|c| c.same_profile(&profile)) else {
+                d.reset();
+                return Err(tr!("Подключение удалено в другом окне.", "The connection was removed in another window.").into());
+            };
+            for target in &mut self.ultimate_sessions {
+                if matches_ultimate(&profile, target) {
+                    let name = profile.name.trim();
+                    target.name = if name.is_empty() { target.site.host.clone() } else { name.to_owned() };
+                    target.accent = profile.ultimate_accent;
+                }
+            }
+            d.saved(index);
+        }
+        Ok(())
     }
 
     pub(super) fn connect_ui(&mut self, ctx: &egui::Context, d: &mut ConnectDialog, esc: bool, enter: bool) -> bool {
-        let saved = self.settings.connections.clone();
-        let before = self.settings.server_split;
-        let outcome = d.show(ctx, esc, enter, &saved, self.hwnd,
-            |c| connected_site(c, &self.ultimate_sessions, &self.nas_sessions).is_some(), &mut self.settings.server_split);
-        if before != self.settings.server_split {
-            self.save_settings();
+        #[cfg(target_os = "linux")]
+        if d.protocol == Protocol::Smb && self.nas_sessions.values().any(|s| s.closing.is_some()) {
+            dialog(ctx, "smb-closing", 340., |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr!("Отключение SMB…", "Disconnecting SMB…"));
+                });
+            });
+            return !esc;
         }
-        match outcome {
-            Outcome::Open => true,
-            Outcome::Cancel => false,
-            Outcome::Save => {
-                match self.save_connection(d) {
-                    Ok(i) => d.saved(i),
-                    Err(e) => self.toast(e, true),
-                }
-                true
+        let pending = if d.credentials.writing() {
+            d.credentials.poll_write(ctx)
+        } else {
+            let before = self.settings.server_split;
+            let outcome = d.show(ctx, esc, enter, &self.settings.connections, self.hwnd,
+                |c| connected_site(c, &self.ultimate_sessions, &self.nas_sessions).is_some(), &mut self.settings.server_split);
+            if before != self.settings.server_split {
+                self.save_settings();
             }
+            d.begin_change(&self.settings, outcome)
+        };
+        let Some((outcome, result)) = pending else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            return true;
+        };
+        let error = result.and_then(|edit| {
+            if let Some(edit) = edit {
+                let deleted = match &edit {
+                    credentials::Edit::Delete(i) => self.settings.connections.get(*i).map(identity::profile_name),
+                    _ => None,
+                };
+                self.apply_connection_edit(d, edit)?;
+                if let (Some(name), Outcome::Delete(i)) = (deleted, &outcome) {
+                    d.removed(*i);
+                    self.toast(trf!("Подключение «{name}» удалено", "Connection “{name}” deleted"), false);
+                }
+            }
+            Ok(())
+        }).err();
+        match outcome {
+            Outcome::Cancel => false,
             Outcome::Terminal(i) => {
-                if let Some(site) = saved.get(i).and_then(|c| Site::parse_url(&c.url)) {
+                if let Some(site) = self.settings.connections.get(i).and_then(|c| Site::parse_url(&c.url)) {
                     self.open_ssh_terminal(&site, None);
                 }
                 true
             }
-            Outcome::Delete(i) => {
-                if let Some(c) = self.settings.connections.get(i).cloned() {
-                    let key = c.credential_target();
-                    if !self.credential_in_use(&key, Some(i)) {
-                        let _ = creds::delete(&key);
-                    }
-                    self.settings.connections.remove(i);
-                    self.save_settings();
-                    self.toast(trf!("Подключение «{}» удалено", "Connection “{}” deleted", identity::profile_name(&c)), false);
-                }
-                d.removed(i);
+            Outcome::Connected { site, folder } => {
+                let keep = self.finish_connection(ctx, d, site, folder, None);
+                if let Some(e) = error { self.toast(e, true); }
+                keep
+            }
+            Outcome::Open | Outcome::Save | Outcome::Delete(_) => {
+                if let Some(e) = error { d.error = Some(e); }
                 true
             }
-            Outcome::Connected { site, folder } => self.finish_connection(ctx, d, site, folder, None),
         }
     }
 
@@ -1728,11 +1768,26 @@ impl MonkeyCommanderApp {
         ));
         self.forget_ultimate(&site);
         if site.protocol == Protocol::Smb {
-            let previous = self.nas_sessions.remove(&site);
+            #[cfg(target_os = "linux")]
+            let mount = monkey_commander_domain::paths::linux_smb_root(&folder).map(Path::to_path_buf);
+            #[cfg(target_os = "linux")]
+            let previous_site = linux_smb::session_for(&folder, &self.nas_sessions).cloned().unwrap_or_else(|| site.clone());
+            #[cfg(not(target_os = "linux"))]
+            let previous_site = site.clone();
+            let previous = self.nas_sessions.remove(&previous_site);
             let lease = d.smb_lease.take().map(Arc::new).or_else(|| previous.and_then(|s| s.lease));
+            #[cfg(target_os = "linux")]
+            let watch = {
+                let root = mount.clone().unwrap_or_else(|| folder.clone());
+                SessionWatch::watch(waker(ctx), std::time::Duration::from_secs(4), move || root.is_dir())
+            };
+            #[cfg(not(target_os = "linux"))]
+            let watch = SessionWatch::start(site.clone(), site.port, waker(ctx), std::time::Duration::from_secs(4));
             self.nas_sessions.insert(site.clone(), NasSession {
-                watch: SessionWatch::start(site.clone(), site.port, waker(ctx), std::time::Duration::from_secs(4)),
+                watch,
                 lease, closing: None,
+                #[cfg(target_os = "linux")]
+                mount,
             });
         }
         let mut display_name = None;
@@ -1754,12 +1809,6 @@ impl MonkeyCommanderApp {
                     site: site.clone(), name, accent: profile.ultimate_accent, http_port, client, live: d.live.clone(), wake,
                 });
                 self.restore_disk_sets(ctx);
-            }
-        }
-        // a saved connection (or one whose password should be remembered) keeps its changes
-        if sidebar_pane.is_none() && (d.selected().is_some() || d.profile().is_ok_and(|p| p.save_password)) {
-            if let Err(e) = self.save_connection(d) {
-                self.toast(e, true);
             }
         }
         if let Some(pane) = sidebar_pane {
@@ -1929,6 +1978,16 @@ pub(super) fn crumbs(path: &std::path::Path) -> Option<Vec<(String, PathBuf)>> {
     use monkey_commander_domain::paths;
     let disk = remote::d64_parts(path).or_else(|| paths::tapecart_parts(path));
     let backing = disk.as_ref().map_or(path, |(image, _)| image.as_path());
+    #[cfg(target_os = "linux")]
+    if disk.is_none() && let Some(root) = paths::linux_smb_root(backing) {
+        let mut out = vec![(paths::root_label(root), root.to_owned())];
+        let mut cursor = root.to_owned();
+        for segment in backing.strip_prefix(root).ok()?.iter() {
+            cursor.push(segment);
+            out.push((segment.to_string_lossy().into_owned(), cursor.clone()));
+        }
+        return Some(out);
+    }
     let (site, p) = remote::split(backing)?;
     let mut out = vec![(site.url(), site.path("/"))];
     let mut cur = String::new();
@@ -1944,6 +2003,13 @@ pub(super) fn crumbs(path: &std::path::Path) -> Option<Vec<(String, PathBuf)>> {
         }
     }
     Some(out)
+}
+
+pub(super) fn is_mounted_smb(_path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    { monkey_commander_domain::paths::linux_smb_root(_path).is_some() }
+    #[cfg(not(target_os = "linux"))]
+    { false }
 }
 
 /// Path as the user should see and type it.
@@ -1992,6 +2058,7 @@ mod tests {
         assert_eq!(site.host, form.host);
         assert!(matches!(live, LiveRoute::Current));
     }
+
 
     #[test]
     fn ultimate_tools_align_with_and_without_a_wake_address() {
@@ -2260,7 +2327,7 @@ mod tests {
         d.fallback = false;
         d.host = "192.0.2.2".into();
         d.secret_from_store = true;
-        d.secret = "stored".into();
+        d.secret.push_str("stored");
         let wifi = Some("192.0.2.2".parse().unwrap());
         d.apply_discovery(None, wifi, None);
         assert!(d.host.is_empty() && d.secret.is_empty());
@@ -2318,7 +2385,7 @@ mod tests {
         d.host = "c64.test".into();
         d.port = "2121".into();
         d.http_port = "8080".into();
-        d.secret = "ephemeral".into();
+        d.secret.push_str("ephemeral");
         let profile = d.profile().unwrap();
         assert_eq!(profile.url, "ftp://anonymous@c64.test:2121");
         assert_eq!(profile.ultimate_http_port, Some(8080));
@@ -2364,7 +2431,7 @@ mod tests {
                     ..Default::default()
                 }, |ui| {
                     connection_shortcuts(ui, identity::Directory { saved: std::slice::from_ref(&profile), live: &[] }, Path::new(""), expanded,
-                        if expanded { 198. } else { 48. }, Some(pending), |_| None, |_, _| None);
+                        if expanded { 198. } else { 48. }, Some(pending), &NasSessions::new(), |_| None, |_, _| None);
                 });
                 out.textures_delta.clear();
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape,
@@ -2430,6 +2497,8 @@ mod tests {
         let (_cancel, _stop) = mpsc::channel();
         app.nas_sessions.insert(share.clone(), NasSession {
             watch: SessionWatch { _cancel, offline }, lease: None, closing: None,
+            #[cfg(target_os = "linux")]
+            mount: None,
         });
         assert_eq!(connected_site(&profile, &[], &app.nas_sessions), Some(share.clone()));
         assert!(!leaving_path(Path::new(&share.host), &server, &app.nas_sessions));
@@ -2466,7 +2535,7 @@ mod tests {
                 }, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
                     action = connection_shortcuts(ui, identity::Directory { saved: &saved, live: std::slice::from_ref(&target) }, Path::new(""), expanded,
-                        if expanded { 198. } else { 48. }, None,
+                        if expanded { 198. } else { 48. }, None, &NasSessions::new(),
                         |c| Some(if c.ultimate_http_port.is_some() { wifi.clone() } else { Site::parse_url(&c.url).unwrap() }),
                         |ui, site| {
                             assert_eq!(site, &target.site);
@@ -2552,7 +2621,7 @@ mod tests {
                     events, ..Default::default()
                 }, |ui| {
                     ui.spacing_mut().item_spacing.y = 4.;
-                    action = connection_shortcuts(ui, identity::Directory { saved: &saved, live: &[] }, Path::new(""), labels, width, None, |_| None, |_, _| None);
+                    action = connection_shortcuts(ui, identity::Directory { saved: &saved, live: &[] }, Path::new(""), labels, width, None, &NasSessions::new(), |_| None, |_, _| None);
                 });
                 out.textures_delta.clear();
                 (action, out.shapes)
@@ -2619,10 +2688,10 @@ mod tests {
         d.set_protocol(Protocol::Smb);
         d.host = r"\\nas\Team Files\Reports".into();
         d.user = r"OFFICE\alice".into();
-        d.secret = "temporary test secret".into();
+        d.secret.push_str("temporary test secret");
         d.port = "unused".into();
         let profile = d.profile().unwrap();
-        assert!(!profile.url.contains(&d.secret));
+        assert!(!profile.url.contains(d.secret.as_str()));
         assert!(profile.key_file.is_empty());
         assert!(!profile.save_password);
         let mut restored = ConnectDialog::new();
@@ -2651,7 +2720,7 @@ mod tests {
     #[test]
     fn switching_protocol_drops_a_password_loaded_for_another_endpoint() {
         let mut d = ConnectDialog::new();
-        d.secret = "saved".into();
+        d.secret.push_str("saved");
         d.secret_from_store = true;
         d.set_protocol(Protocol::Smb);
         assert!(d.secret.is_empty());

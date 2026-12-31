@@ -922,7 +922,7 @@ impl Hub {
                 job_meter(ui, job);
             }
             for d in &app.detached_ultimate {
-                if let Some(l) = &d.live_screen {
+                if let Some(target) = d.live_target() {
                     row(
                         ui,
                         Glyph::Desktop,
@@ -932,7 +932,7 @@ impl Hub {
                         } else {
                             "Live View"
                         },
-                        &format!("{} · Stop video and audio", l.control_target.name),
+                        &format!("{} · Stop video and audio", target.name),
                         "Will close",
                         BLUE(),
                         None,

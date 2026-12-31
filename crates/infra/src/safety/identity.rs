@@ -7,7 +7,7 @@ use monkey_commander_domain::tr;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Identity {
     #[default]
     Unchecked,
@@ -63,7 +63,7 @@ fn machine(id: &str) -> String {
     format!("id:{id}")
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Route {
     pub host: String,
     pub port: u16,
@@ -84,7 +84,7 @@ impl Route {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct DeviceDetails {
     pub state: Identity,
     pub id: Option<String>,

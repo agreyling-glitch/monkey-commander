@@ -165,6 +165,14 @@ pub struct Command {
     pub defaults: Vec<Combo>,
 }
 
+pub(super) fn recycle_label() -> &'static str {
+    if cfg!(target_os = "linux") {
+        tr!("Переместить в корзину", "Move to Trash")
+    } else {
+        tr!("Удалить в корзину", "Move to Recycle Bin")
+    }
+}
+
 pub fn commands() -> Vec<Command> {
     use Group::*;
     let c = |id, action, group, name, defaults: &[Combo]| Command { id, action, group, name, defaults: defaults.to_vec() };
@@ -178,7 +186,7 @@ pub fn commands() -> Vec<Command> {
         c("move", Action::Move, Files, tr!("Переместить в другую панель", "Move to other pane"), &[k(Key::F6)]),
         c("mkdir", Action::MkDir, Files, tr!("Новая папка", "New folder"), &[k(Key::F7)]),
         c("new_file", Action::NewFile, Files, tr!("Новый файл", "New file"), &[k(Key::F9)]),
-        c("delete", Action::Delete, Files, tr!("Удалить в корзину", "Move to Recycle Bin"), &[k(Key::F8), k(Key::Delete)]),
+        c("delete", Action::Delete, Files, recycle_label(), &[k(Key::F8), k(Key::Delete)]),
         c("delete_permanent", Action::DeletePermanent, Files, tr!("Удалить навсегда", "Delete permanently"), &[shift(Key::F8), shift(Key::Delete)]),
         c("undo", Action::UndoDelete, Files, tr!("Отменить удаление / переименование", "Undo delete / rename"), &[ctrl(Key::Z)]),
         c("zip", Action::Pack(super::ArchiveFormat::Zip), Files, tr!("Создать ZIP-архив", "Create ZIP archive"), &[alt(Key::F5)]),
@@ -670,6 +678,20 @@ mod tests {
         }
         let ids: std::collections::HashSet<_> = map.commands.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), map.commands.len(), "duplicate command id");
+    }
+
+    #[test]
+    fn delete_shortcuts_keep_permanent_deletion_separate() {
+        let map = Keymap::defaults();
+        for key in [Key::F8, Key::Delete] {
+            assert_eq!(map.action_for(&k(key)), Some(Action::Delete));
+            assert_eq!(map.action_for(&shift(key)), Some(Action::DeletePermanent));
+        }
+        let label = map.commands[map.index("delete").unwrap()].name;
+        #[cfg(target_os = "linux")]
+        assert_eq!(label, tr!("Переместить в корзину", "Move to Trash"));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(label, tr!("Удалить в корзину", "Move to Recycle Bin"));
     }
 
     #[test]
