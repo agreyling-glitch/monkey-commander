@@ -9,6 +9,7 @@ fn disconnected_player_shows_named_tasks_without_roadmap_badges() {
             "Add music",
             "SID queue",
             "Playlists",
+            if cfg!(windows) { "Tray controls" } else { "Quick controls" },
             "No connected Ultimates",
         ],
         |ctx| assert!(player.show(ctx, &[], None, "", false)),

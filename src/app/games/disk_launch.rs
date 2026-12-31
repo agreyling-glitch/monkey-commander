@@ -186,11 +186,17 @@ impl Outcome {
         if !app.accept_library_disk(&self.target, self.drive, self.set) {
             return Err("The connection changed. Check the drive before continuing.".into());
         }
-        let message = if grouped { "Disk set active in Live View and the tray" }
+        let message = if grouped { DISK_SET_ACTIVE }
             else if self.action == Action::Run { "Program started" } else { "Mounted read-only" };
         Ok(format!("{message} · {} · Drive {:?}", self.target.name, self.drive))
     }
 }
+
+const DISK_SET_ACTIVE: &str = if cfg!(windows) {
+    "Disk set active in Live View and the tray"
+} else {
+    "Disk set active in Live View"
+};
 
 impl MonkeyCommanderApp {
     pub(super) fn finish_library_disk(&mut self) {
@@ -228,9 +234,8 @@ impl MonkeyCommanderApp {
             );
         }
         if grouped {
-            self.games
-                .status
-                .push_str(" · Disk set active in Live View and the tray");
+            self.games.status.push_str(" · ");
+            self.games.status.push_str(DISK_SET_ACTIVE);
         }
     }
 }

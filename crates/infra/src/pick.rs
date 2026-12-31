@@ -196,21 +196,32 @@ pub fn palette_open(owner: isize) -> Option<PathBuf> {
 #[derive(Clone, Copy, PartialEq)]
 enum Dialog { ImportMonkey, ExportMonkey, OpenPrg, OpenNative, SaveMcReu, SaveMcGeo, OpenGeoRam, OpenExpansion, OpenReu, SaveReu, SaveGeoRam, OpenDisk, SaveDisk, ActionReplay, SavePrg, Import, Export, ImportFreeze, ExportFreeze, Palette, SaveJson, OpenJson, Cover, Game, Library, Sid, Vice }
 
-pub fn expansion_open(mode: crate::ultimate::reu::Mode, folder: Option<&Path>) -> Option<PathBuf> {
+pub fn expansion_open(mode: crate::ultimate::reu::Mode, folder: Option<&Path>) -> Result<Option<PathBuf>, String> {
     use crate::ultimate::reu::Mode;
-    file_dialog_in(0, match mode {
+    let dialog = match mode {
         Mode::Reu => Dialog::OpenReu,
         Mode::GeoRam => Dialog::OpenGeoRam,
         Mode::Disabled => Dialog::OpenExpansion,
-    }, folder)
+    };
+    #[cfg(target_os = "linux")]
+    return Ok(linux::expansion_dialog(dialog, folder)?.map(|(path, _)| path));
+    #[cfg(not(target_os = "linux"))]
+    Ok(file_dialog_in(0, dialog, folder))
 }
 
-pub fn georam_save() -> Option<PathBuf> {
-    file_dialog(0, Dialog::SaveGeoRam)
-}
-
-pub fn reu_save() -> Option<PathBuf> {
-    file_dialog(0, Dialog::SaveReu)
+pub fn expansion_save(format: crate::ultimate::reu::BackupFormat) -> Result<Option<(PathBuf, bool)>, String> {
+    use crate::ultimate::reu::BackupFormat;
+    let dialog = match format {
+        BackupFormat::Reu => Dialog::SaveReu,
+        BackupFormat::GeoRam => Dialog::SaveGeoRam,
+    };
+    #[cfg(target_os = "linux")]
+    return linux::expansion_dialog(dialog, None);
+    #[cfg(not(target_os = "linux"))]
+    Ok(file_dialog(0, dialog).map(|path| {
+        let replace = path.exists();
+        (path, replace)
+    }))
 }
 
 pub fn native_save(memory: Option<crate::ultimate::CheckpointMemory>) -> Option<PathBuf> {

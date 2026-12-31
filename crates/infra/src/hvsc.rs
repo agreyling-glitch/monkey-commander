@@ -23,12 +23,20 @@ struct Store {
     attempts: Mutex<Option<Instant>>,
 }
 
+fn cache_path(env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let root = env("XDG_CACHE_HOME")
+        .filter(|p| p.is_absolute())
+        .or_else(|| env("HOME").filter(|p| p.is_absolute()).map(|p| p.join(".cache")))?;
+    #[cfg(not(target_os = "linux"))]
+    let root = env("LOCALAPPDATA").or_else(|| env("APPDATA"))?;
+    Some(root.join("Monkey Commander/HVSC/Songlengths.md5"))
+}
+
 /// No network or disk access at startup. Lookups run on preview and launch workers.
 pub fn configure() {
-    if let Some(root) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")) {
-        let _ = STORE.set(Store::new(
-            PathBuf::from(root).join("Monkey Commander/HVSC/Songlengths.md5"),
-        ));
+    if let Some(path) = cache_path(|key| std::env::var_os(key).map(PathBuf::from)) {
+        let _ = STORE.set(Store::new(path));
     }
 }
 
@@ -275,6 +283,33 @@ pub(crate) fn install_fixture(sid: &[u8], times: Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_song_lengths_use_an_absolute_cache_folder_without_appdata() {
+        let path = |cache: &str| cache_path(|key| match key {
+            "XDG_CACHE_HOME" => Some(cache.into()),
+            "HOME" => Some("/home/listener".into()),
+            _ => None,
+        });
+        let suffix = "Monkey Commander/HVSC/Songlengths.md5";
+        assert_eq!(path("/music cache"), Some(PathBuf::from("/music cache").join(suffix)));
+        for cache in ["", "relative"] {
+            assert_eq!(path(cache), Some(PathBuf::from("/home/listener/.cache").join(suffix)));
+        }
+        assert_eq!(cache_path(|_| None), None);
+
+        // Exercise the real first install and offline reload without contacting HVSC.
+        let home = tempfile::tempdir().unwrap();
+        let file = cache_path(|key| (key == "HOME").then(|| home.path().to_owned())).unwrap();
+        let mut data = b"[Database]\n".to_vec();
+        for id in 0..50_000 {
+            writeln!(data, "{id:032x}=1:20").unwrap();
+        }
+        assert_eq!(Store::new(file.clone()).install(&data).unwrap(), 50_000);
+        assert_eq!(Store::new(file).cached().unwrap()[&[0; 16]], [80_000]);
+    }
+
     #[test]
     fn fractions_and_packed_bcd() {
         let values=parse(b"[Database]\r\n; /test.sid\r\n175e91cc42c1dd178de08c65b8754afb=2:22 0:00.1 1:59.001 12:34.56\n").unwrap();

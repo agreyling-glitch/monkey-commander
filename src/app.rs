@@ -262,6 +262,24 @@ pub enum Action {
     ToggleRegex,
 }
 
+impl Action {
+    // The command finder, context menus and shortcut editor all share the same
+    // availability rules. File clipboard support is separate from text editing.
+    fn supported_on_platform(&self) -> bool {
+        cfg!(windows) || !matches!(self,
+            Self::ClipboardCopy | Self::ClipboardCut | Self::ClipboardPaste |
+            Self::Properties | Self::FolderProperties | Self::PropertiesOf(_) |
+            Self::WindowsMenu | Self::FolderWindowsMenu | Self::WindowsMenuOf(_) |
+            Self::CreateWindows | Self::Eject(_))
+    }
+}
+
+fn can_open_folder_externally(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && !is_remote(path)
+        && !monkey_commander_domain::remote::is_d64_view(path)
+        && monkey_commander_infra::archive::location(path).is_none()
+}
+
 fn fkeys() -> [(Key, &'static str, Action); 12] {
     [
         (Key::F1, tr!("Справка", "Help"), Action::Help),
@@ -1421,7 +1439,12 @@ impl MonkeyCommanderApp {
                     }
                 }
                 let mods = i.modifiers;
-                acts.extend(clipboard_actions(&mut i.events, mods));
+                acts.extend(clipboard_actions(&mut i.events, mods).into_iter().filter(Action::supported_on_platform));
+                // A Windows Properties shortcut must never fall through to plain
+                // Enter and launch the selected file. Custom bindings ran above.
+                if !Action::Properties.supported_on_platform() {
+                    i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::Enter);
+                }
                 let keys = [
                     (Modifiers::NONE, Key::Home, Action::CursorFirst),
                     (Modifiers::NONE, Key::End, Action::CursorLast),
@@ -1475,6 +1498,9 @@ impl MonkeyCommanderApp {
 
     fn run(&mut self, a: Action, ctx: &egui::Context) {
         use monkey_commander_infra::safety::{self, Mode};
+        if !a.supported_on_platform() {
+            return;
+        }
         let policy = safety::mode();
         if policy != Mode::Normal && matches!(a, Action::WindowsMenu | Action::FolderWindowsMenu |
             Action::WindowsMenuOf(_) | Action::CreateWindows | Action::OpenTerminal | Action::ClipboardCut) {
@@ -1774,11 +1800,16 @@ impl MonkeyCommanderApp {
             Action::AddCurrentFavorite => self.place_op(PlaceOp::Add, false),
             Action::OpenInExplorer => {
                 let path = self.ap_ref().path.clone();
-                if path.as_os_str().is_empty() {
+                if path.as_os_str().is_empty() || (!cfg!(windows) && !can_open_folder_externally(&path)) {
                     return;
                 }
                 if let Err(e) = fsops::open_external(&path) {
-                    self.toast(trf!("Не удалось открыть Проводник: {e}", "Failed to open Explorer: {e}"), true);
+                    let message = if cfg!(windows) {
+                        trf!("Не удалось открыть Проводник: {e}", "Failed to open Explorer: {e}")
+                    } else {
+                        trf!("Не удалось открыть папку: {e}", "Could not open the folder: {e}")
+                    };
+                    self.toast(message, true);
                 }
             }
             Action::ToggleRegex => {
@@ -2821,8 +2852,11 @@ impl MonkeyCommanderApp {
                                 ("Insert", tr!("Отметить и вниз", "Mark and move down")),
                                 ("Space", tr!("Отметить", "Mark")),
                                 ("Esc", tr!("Снять отметки", "Clear marks")),
+                                #[cfg(windows)]
                                 ("Ctrl+C", tr!("Копировать в буфер", "Copy to clipboard")),
+                                #[cfg(windows)]
                                 ("Ctrl+X", tr!("Вырезать", "Cut")),
+                                #[cfg(windows)]
                                 ("Ctrl+V", tr!("Вставить в текущую папку", "Paste into current folder")),
                             ].map(|(k, d)| (k.to_string(), d)));
                             let half = list.len().div_ceil(2);
@@ -2992,14 +3026,18 @@ impl MonkeyCommanderApp {
                                         jb_group(ui, tr!("Окно", "Window"));
                                         jb_option(ui, &mut st.dual, tr!("Две панели", "Two panes"), tr!("Показывать две файловые панели рядом. Клавиша F12.", "Show two file panes side by side. Key F12."), &q);
                                         jb_option(ui, &mut st.restore_session, tr!("Открывать папки прошлого сеанса", "Reopen folders from the last session"), tr!("При запуске вернуть вкладки обеих панелей и активную панель, как было при выходе.", "On startup, restore the tabs of both panes and the active pane as they were on exit."), &q);
-                                        jb_option(ui, &mut st.multi_instance, tr!("Разрешить несколько окон Monkey Commander", "Allow multiple Monkey Commander windows"), tr!("Если выключено, повторный запуск не открывает второе окно, а показывает уже запущенное (папка из командной строки откроется в нём новой вкладкой).", "When off, launching again does not open a second window but shows the running one (a folder from the command line opens there in a new tab)."), &q);
                                         if cfg!(windows) {
+                                            jb_option(ui, &mut st.multi_instance, tr!("Разрешить несколько окон Monkey Commander", "Allow multiple Monkey Commander windows"), tr!("Если выключено, повторный запуск не открывает второе окно, а показывает уже запущенное (папка из командной строки откроется в нём новой вкладкой).", "When off, launching again does not open a second window but shows the running one (a folder from the command line opens there in a new tab)."), &q);
                                             jb_group(ui, tr!("Область уведомлений (трей)", "Notification area (tray)"));
                                             jb_option(ui, &mut st.tray_icon, tr!("Значок в трее", "Tray icon"), tr!("Щелчок по значку показывает окно, правый щелчок — меню с выходом.", "Clicking the icon shows the window, right-clicking opens a menu with Exit."), &q);
                                             jb_option(ui, &mut st.close_to_tray, tr!("Скрывать в трей при закрытии", "Hide to tray on close"), tr!("Крестик окна прячет Monkey Commander в трей, а не завершает работу; фоновые операции продолжаются. Выход — F10 или «Выход» в меню значка. Значок в трее при этом показывается всегда.", "The window’s close button hides Monkey Commander to the tray instead of quitting; background operations continue. Exit — F10 or “Exit” in the icon menu. The tray icon is always shown in this case."), &q);
                                         }
                                         jb_group(ui, tr!("Обновления", "Updates"));
-                                        jb_comment(ui, 0.0, tr!("Справка → Проверить обновления позволяет скачать обновление и запустить установщик.", "Help → Check for updates can download a newer version and open Windows Setup."));
+                                        jb_comment(ui, 0.0, if cfg!(windows) {
+                                            tr!("Справка → Проверить обновления позволяет скачать обновление и запустить установщик.", "Help → Check for updates can download a newer version and open Windows Setup.")
+                                        } else {
+                                            tr!("Справка → Проверить обновления открывает страницу загрузки в браузере.", "Help → Check for updates opens the download page in your browser.")
+                                        });
                                         ui.add_space(10.0);
                                         jb_group(ui, tr!("Внешний редактор", "External editor"));
                                         ui.horizontal(|ui| {
@@ -4137,7 +4175,7 @@ impl eframe::App for MonkeyCommanderApp {
         };
         if captured {
             self.paste_latch = None;
-        } else {
+        } else if Action::ClipboardPaste.supported_on_platform() {
             // egui-winit swallows Ctrl+V when the native clipboard has files but no
             // text. Recover it from the native key state. Key-up also catches taps
             // that were released before this frame, including on a Cyrillic layout.
@@ -4977,6 +5015,7 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
     let folder_actions = !panel.lists_roots();
     {
         let mut item = |ui: &mut Ui, g: Glyph, text: &str, key: &str, enabled: bool, a: Action| {
+            if !a.supported_on_platform() { return; }
             let key = hotkeys::menu_key(&a, key);
             let r = menubar::context_item(ui, g, text, &key, enabled, false);
             if r.clicked() {
@@ -5029,7 +5068,9 @@ fn empty_menu_items(ui: &mut Ui, panel: &mut Panel, out: &mut PaneOut, is_pc: bo
         item(ui, Glyph::Eye, if panel.show_hidden { tr!("Не показывать скрытые", "Don’t show hidden") } else { tr!("Показывать скрытые", "Show hidden") }, "F11", true, Action::ToggleHidden);
         context_group(ui, tr!("Навигация", "Navigation"));
         item(ui, Glyph::Star, tr!("Добавить эту папку в избранное…", "Add this folder to favorites…"), "", true, Action::AddCurrentFavorite);
-        item(ui, Glyph::Folder, tr!("Открыть в Проводнике", "Open in Explorer"), "", !is_pc, Action::OpenInExplorer);
+        if cfg!(windows) || can_open_folder_externally(&panel.path) {
+            item(ui, Glyph::Folder, hotkeys::file_manager_label(), "", !is_pc, Action::OpenInExplorer);
+        }
         item(ui, Glyph::Pencil, tr!("Ввести путь", "Enter path"), "Ctrl+L", true, Action::EditPath);
         if remote::is_sftp(&panel.path) {
             item(ui, Glyph::Terminal, tr!("SSH-терминал", "SSH terminal"), "Ctrl+Shift+P", true, Action::OpenTerminal);
@@ -5717,6 +5758,7 @@ fn table_content(ui: &mut Ui, panel: &mut Panel, active: bool, idx: usize, rect:
                             if cfg!(windows) {
                                 items.push((tr!("Свойства	Ctrl+Alt+Enter", "Properties	Ctrl+Alt+Enter"), Glyph::Info, Action::Properties));
                             }
+                            items.retain(|(_, _, action)| action.supported_on_platform());
                             if browsing_shares {
                                 items.retain(|(_, _, action)| matches!(action, Action::Open | Action::AddFavorite)
                                     || (*action == Action::Properties && !e.is_parent));

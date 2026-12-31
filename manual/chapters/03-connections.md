@@ -256,7 +256,9 @@ Leave both credentials blank to use your current Windows account. For a differen
 
 Saving the server lets you choose a different share each time. To open the same folder every time, save a direct path such as `\\nas4\photos\Trips` or `smb://nas4/photos`. Try a direct path if the server does not list its shares. **Backspace** at the share root returns to **This PC**.
 
-For **F5** (copy) or **F6** (move), choose a new name at the SMB destination. These transfers cannot replace existing files on the share. Deleting a remote item is permanent once you confirm.
+For **F5** (copy) or **F6** (move), choose a new name at the SMB destination. These transfers skip existing files on the share. Monkey Commander always verifies copies to and from these shares. Deleting a remote item is permanent once you confirm.
+
+On Linux, SMB tabs return to **This PC** after a restart. Reconnect with **Ctrl+K** or use a saved shortcut.
 
 If a share will not open, check that your Linux desktop session has `/usr/bin/python3`, `python3-gi`, `gvfs-backends` and `gvfs-fuse`. Listing shares also requires `libsmbclient.so.0`.
 
@@ -272,7 +274,7 @@ On first connection, compare the displayed server key fingerprint with the one s
 
 Press **Ctrl+Shift+P** in an SFTP folder to start an SSH terminal there. If the directory is unavailable, the shell can start in the account’s home folder. The terminal button on a saved SFTP row always starts at home.
 
-Monkey Commander looks for PuTTY first, then Windows OpenSSH Client (`ssh.exe`). The terminal handles its own sign-in and may ask for credentials again. PuTTY receives a saved `.ppk` key path. OpenSSH receives other key paths. If the command fails to start, check that one of these clients is installed.
+On Linux, install `ssh` and `x-terminal-emulator` if needed. Use an OpenSSH key for the terminal. On Windows, Monkey Commander looks for PuTTY first, then Windows OpenSSH Client (`ssh.exe`). Only PuTTY receives `.ppk` key paths. OpenSSH receives other key paths. The terminal handles its own sign-in and may ask for credentials again.
 
 ## Use FTP and FTPS
 
@@ -295,15 +297,17 @@ You can also copy between two server connections. See [Copy files between C64 Ul
 
 ## Edit a server file
 
-**Enter** on an ordinary FTP, FTPS or SFTP file downloads a temporary copy for its Windows application. Saving that copy leaves the server file unchanged. For a permanent local copy or an external edit, download with **F5**, edit locally, then copy back and confirm replacement.
+**Enter** on an ordinary FTP, FTPS or SFTP file downloads a temporary copy for its associated application. Saving that copy leaves the server file unchanged. For a permanent local copy or an external edit, download with **F5**, edit locally, then copy back and confirm replacement.
 
-For UTF-8 text up to 4 MiB, use **Shift+F4** in the server pane. **Ctrl+S** writes back to the server. For clipboard exchange with Explorer, multi-rename, image conversion or archive creation, copy files to a local folder first.
+For UTF-8 text up to 4 MiB, use **Shift+F4** in the server pane. **Ctrl+S** writes back to the server. For multi-rename, image conversion, archive creation or Windows clipboard exchange with Explorer, copy files to a local folder first.
 
 ## Connect a phone or camera
 
-Connect the device, unlock it and allow file transfer if prompted. Windows devices that use MTP appear under **This PC** and in the sidebar without a drive letter. Open the device and its storage to reach folders.
+On Linux, use your desktop file manager to copy files from an MTP phone or camera into a local folder first. Open that folder in Monkey Commander. For a memory card mounted as a drive, open its mounted folder directly.
 
-Use **F5** to copy in either direction. Depending on the device, you can create folders, rename items and delete files. Deletions here and on FTP, FTPS or SFTP are permanent. Wait for the queue before unplugging.
+On Windows, connect the device, unlock it and allow file transfer if prompted. MTP devices appear under **This PC** and in the sidebar without a drive letter. Open the device and its storage to reach folders.
+
+In the Windows device pane, use **F5** to copy in either direction. Depending on the device, you can create folders, rename items and delete files. Deletions here and on FTP, FTPS or SFTP are permanent. Wait for the queue before unplugging.
 
 If **Find files** is unavailable on the device, copy the folder to your PC first. If storage disappears during a transfer, unlock and reconnect the device, then refresh **This PC** with **Ctrl+R** and compare the two folders before retrying.
 

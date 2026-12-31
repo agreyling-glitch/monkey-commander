@@ -41,7 +41,7 @@ For a NAS or other server, check the protocol, port and credentials in **Connect
 
 Check **Ctrl+J** and the destination folder before retrying a transfer. A partial file may already exist. Press **Ctrl+R** for a fresh listing. If you were moving files, check the originals too. Compare a local copy before deleting anything.
 
-Check the address again after a router or C64 restart. Reconnect to use **Auto fallback**. If the wired address changed, update the profile and repeat Live View firewall setup. Run discovery again to restore Wake.
+Check the address again after a router or C64 restart. Reconnect to use **Auto fallback**. If the wired address changed, update the profile and check the Live View firewall rules for that address. Run discovery again to restore Wake.
 
 ### The machine won’t wake
 
@@ -53,13 +53,15 @@ With the C64 on, use **Find Ultimate devices → Use this device** and look for 
 
 The sunset is a waiting screen. Read the message at the bottom. If a stream stopped, choose **Stream → Start stream**. If the picture is black inside a vintage monitor, check the monitor’s **POWER** switch too.
 
-![Live View offering Configure firewall after a video rule check](../images/live-firewall.png)
+![Windows Live View offering Configure firewall after a video rule check](../images/live-firewall.png)
 
 1. **Check the route**
    Plug in Ethernet on the C64. Confirm the wired address under **Ethernet** in the profile, even if Wi-Fi file browsing works. Reconnect after correcting it.
-2. **Check the rules**
-   If Live View found a matching video rule, click **Restart stream** on the sunset screen. If you see **Configure firewall…**, check the C64’s wired IP and choose **Review rules**. Verify the adapter, profile and program before choosing **Allow streams**. Approve the Windows prompt. The stream restarts automatically when Windows saves the rules for this C64. See [Allow Live View through Windows Firewall](#chapter-01) for the three UDP source ports.
-3. **Compare the feeds**
+2. **Check the Linux firewall**
+   On Linux, check that your firewall allows incoming UDP from the C64’s Ethernet address. To retry, choose **Stream → Stop stream** and then **Start stream**. See [Allow Live View through the firewall](#chapter-01) for the three UDP source ports.
+3. **Use the wizard on Windows**
+   If Live View found a matching video rule, click **Restart stream** on the sunset screen. If you see **Configure firewall…**, check the C64’s wired IP and choose **Review rules**. Verify the adapter, profile and program before choosing **Allow streams**. Approve the Windows prompt. The stream restarts automatically when Windows saves the rules for this C64.
+4. **Compare the feeds**
    Sound with no picture points to video, UDP 53248. Video without audio packets points to UDP 54272. If **LAN multicast** is shown, the local network must pass multicast traffic.
 
 If one of two C64s works, check the second profile’s IP and firewall rules separately. Each Live View window belongs to a specific machine.
@@ -72,17 +74,19 @@ Try **Balanced** or **Quality** if sound breaks up in **Low Latency**. Compare o
 
 ## No sound or no SID voices
 
-Test with a program known to produce sound. Under **Media → Audio**, check Mute, volume, balance and **Restart audio** when offered. Check the Windows output device. If the meters move, check PC playback and monitor power before changing the C64’s mixer.
+Test with a program known to produce sound. Under **Media → Audio**, check Mute, volume, balance and **Restart audio** when offered. Check the PC’s default audio output device. If the meters move, check PC playback and monitor power before changing the C64’s mixer.
 
 If audio packets arrive but the meters stay flat, open **Media → Audio → Audio & SID settings…**. Check volume and mute under **Mixer**. If you chose **Real SID only**, check **Routing & sockets** for a physical chip and verify its address. Hardware mixer changes also affect recordings.
 
 If stereo works but the voices stay blank, turn on [Native SID music](#chapter-05). Check **Data Streams → Debug Stream Mode → 6510 Only** and the firewall rule for UDP source port 6510. **Ultimate Ident Service** affects discovery alone.
 
-Play a tune that writes to the primary SID. Dashes can mean the program hasn’t written that register since tracking began. If Monkey Freeze also waits for data, run firewall setup again to include the debug stream.
+Play a tune that writes to the primary SID. Dashes can mean the program hasn’t written that register since tracking began. If Monkey Freeze also waits for data, check the same inbound UDP rule in your Linux firewall or run **Stream → Configure firewall…** again on Windows.
 
 ## Keys, controllers or mouse go astray
 
 Press **Esc** to release input in ordinary Live View. In Gaming Mode it opens the game menu. In Quick Commands it closes the drawer. Select the correct window, return to live playback and click the picture to recapture.
+
+On Linux, use **Keyboard keys** for joystick input. PC gamepads require Windows XInput.
 
 If typing moves a joystick, check **Input → Joystick** for a keyboard assignment. Check the port indicators while moving the stick. A game that ignores input may expect port 2 or have the hardware ports swapped. See **Live View** before changing both assignments.
 
@@ -90,7 +94,7 @@ For a 1351 mouse, use firmware 1.2.1 or later and the matching mouse driver in t
 
 ### The C64 seems paused
 
-Closing the interactive viewer or a tray popup can leave the device menu open. Choose **Close menu** in the viewer or **Close device menu** in the tray. For an intentional CPU pause, choose **Resume C64**. If a freezer is active, follow its **Resume** instructions first.
+Closing the interactive viewer or a Windows tray popup can leave the device menu open. Choose **Close menu** in the viewer or **Close device menu** in the tray. For an intentional CPU pause, choose **Resume C64**. If a freezer is active, follow its **Resume** instructions first.
 
 ## Check a device ID
 
@@ -219,7 +223,7 @@ For a bug, include the steps, what you expected, the exact error and your versio
 
 Open **Help → User guide** again after restarting Monkey Commander. Keep the app open while reading. Click an image to enlarge it. Use **A−**, **A** and **A+** for text size or the printer button for paper or PDF.
 
-In the app, **Edit chapter** opens an editable Markdown file. Save as UTF-8 to refresh. In installed and portable builds, back up `%APPDATA%\Monkey Commander\manual` before editing. To restore one bundled chapter, close the app, move that chapter outside the folder and reopen the guide after starting the app again.
+In the app, **Edit chapter** opens an editable Markdown file. Save as UTF-8 to refresh. First back up the `manual` folder in your profile. See [Find and back up your files](#chapter-11). To restore one bundled chapter, close the app, move that chapter outside the folder and reopen the guide after starting the app again.
 
 If a chapter still shows older instructions, save a copy of your edits first. An update refreshes recognized stock chapters when you open the guide. It preserves your edited chapters. Compare them with the standalone guide before merging any changes.
 

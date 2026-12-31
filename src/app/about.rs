@@ -4,6 +4,21 @@ use monkey_commander_domain::tr;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+fn platform_label() -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        "macos" => "macOS",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" if cfg!(windows) => "x64",
+        "x86_64" => "x86-64",
+        other => other,
+    };
+    format!("{os} · {arch}")
+}
+
 #[derive(Default)]
 pub(super) struct About {
     tab: usize,
@@ -91,14 +106,7 @@ impl About {
                     }
                 }
             });
-            let platform = format!(
-                "Windows · {}",
-                if cfg!(target_arch = "x86_64") {
-                    "x64"
-                } else {
-                    std::env::consts::ARCH
-                }
-            );
+            let platform = platform_label();
             ui.scope_builder(
                 egui::UiBuilder::new().max_rect(body.shrink2(vec2(18., 4.))),
                 |ui| {
@@ -246,8 +254,8 @@ fn overview(ui: &mut Ui, platform: &str) {
     ui.add(
         egui::Label::new(
             RichText::new(tr!(
-                "Двухпанельный файловый менеджер для Windows с поддержкой C64 Ultimate.",
-                "A dual-pane file manager for Windows with C64 Ultimate support."
+                "Двухпанельный файловый менеджер с поддержкой C64 Ultimate.",
+                "A dual-pane file manager with C64 Ultimate support."
             ))
             .size(13.)
             .color(TEXT_SOFT()),
@@ -355,9 +363,16 @@ fn about_tabs_fit_both_layouts() {
     );
     let mut page = About::default();
     let mut time = 0.;
+    let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("linux", "x86_64") => "Linux · x86-64",
+        ("windows", "x86_64") => "Windows · x64",
+        ("windows", "x86") => "Windows · x86",
+        (_, "x86_64") => "x86-64",
+        (_, arch) => arch,
+    };
     for size in [vec2(800., 520.), vec2(560., 390.)] {
         for (tab, needles) in [
-            vec![env!("CARGO_PKG_VERSION"), "Windows", "Rust + egui"],
+            vec![VERSION, platform, "Rust + egui"],
             vec![env!("CARGO_PKG_VERSION")],
             vec![
                 "Quokka File Manager 0.4.0",
@@ -369,12 +384,13 @@ fn about_tabs_fit_both_layouts() {
         .enumerate()
         {
             page.tab = tab;
-            let mut render = || {
+            let mut render = |events| {
                 time += 0.3;
                 ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
                         time: Some(time),
+                        events,
                         ..Default::default()
                     },
                     |_| {
@@ -382,13 +398,45 @@ fn about_tabs_fit_both_layouts() {
                     },
                 )
             };
-            render().textures_delta.clear();
-            let out = render();
+            render(vec![]).textures_delta.clear();
+            let out = render(vec![]);
             for needle in needles
                 .into_iter()
                 .chain(["Commander", tr!("Закрыть", "Close")])
             {
                 assert!(out.shapes.iter().any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.job.text.contains(needle) && s.clip_rect.contains_rect(t.visual_bounding_rect()))),"Missing or clipped {needle} on {size:?}");
+            }
+            if tab == 0 {
+                #[cfg(target_os = "linux")]
+                assert!(!out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t)
+                    if t.galley.job.text.contains("Windows"))));
+                let label = tr!("Скопировать сборку", "Copy build info");
+                let pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.job.text == label => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("Missing Copy build info button");
+                let button = |pressed| {
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: egui::PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ]
+                };
+                let _ = render(button(true));
+                let click = render(button(false));
+                assert!(click.platform_output.commands.iter().any(
+                    |c| matches!(c, egui::OutputCommand::CopyText(s) if s.contains(platform))
+                ));
             }
         }
     }

@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-31
+
+### Added
+
+- On Linux Mint with X11, each Live View taskbar icon shows the monkey with a chip badge in the connection’s accent colour. The file manager keeps its plain icon.
+- On Linux, **C64 → REU…** in the Ultimate FTP pane and Live View can save and load raw `.reu` and `.georam` images on the PC or a mounted SMB share. **Saved backups…** lets you reopen a full-size recovery image. Loading or restoring backs up the current memory first and verifies every byte after writing.
+
+### Fixed
+
+- **Help → About** and **Copy build info** now identify Linux correctly. Crash reports go to `crash.log` beside the settings file. On Linux, SID song lengths use the desktop cache folder.
+- Linux menus, the command finder and shortcuts now omit unavailable Windows file and controller commands. Use **F5** and **F6** for file transfers, **Open in file manager** for local folders and **Quick controls** in the SID Player.
+- The user guide and website explain how file transfers, recording formats, controllers and desktop features differ on Windows and Linux.
+- Linux expansion transfers now wait for an Ultimate reply after each small DMA write. Cancelling waits for the current command, and a lost reply stops the transfer without resending the write. The recovery image stays available. The editor explains how to stop Live View streaming when transfers slow down.
+- On Linux, if the Ultimate cannot resolve the PC’s address for direct video or audio, Live View sends one ping to the Ultimate’s Ethernet address and retries on the same port before switching to LAN multicast. You can leave the FTP pane open. Live View also retries once if the control connection times out before it sends the start request.
+
 ## [0.18.1] — 2026-12-30
 
 ### Fixed

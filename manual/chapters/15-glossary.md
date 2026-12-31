@@ -1,6 +1,6 @@
 # Glossary
 
-Use this glossary for the Commodore and Windows terms used throughout the guide. The number after each definition takes you to a chapter where you can try the feature or check its requirements.
+Use this glossary for the Commodore, Linux and Windows terms used throughout the guide. The number after each definition takes you to a chapter where you can try the feature or check its requirements.
 
 ## Numbers and symbols
 
@@ -82,7 +82,7 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **DHCP** — The service that gives machines their network addresses automatically. A router reservation helps keep an address stable. [01](#chapter-01)
 
-**Disk ID** — A short identifier stored on a formatted floppy. The disk label and its Windows filename are separate names. [04](#chapter-04)
+**Disk ID** — A short identifier stored on a formatted floppy. The disk label and its filename on the PC are separate names. [04](#chapter-04)
 
 **Disk set** — An ordered list of image paths for one machine and drive. Changing sides keeps the program running. [04](#chapter-04)
 
@@ -270,6 +270,6 @@ Use this glossary for the Commodore and Windows terms used throughout the guide.
 
 **WASD** — The W, A, S and D keys. The Ultimate menu uses them for navigation. Joystick routing can also assign movement to them. [04](#chapter-04)
 
-**XInput** — The Windows controller interface used for supported gamepads. Slot numbers can change when controllers reconnect. [05](#chapter-05)
+**XInput** — The Windows controller interface used for supported gamepads. Slot numbers can change when controllers reconnect. On Linux, choose **Keyboard keys** to use a joystick port. [05](#chapter-05)
 
 **ZIP** — A compressed archive that can store many folders and files. Open it in a pane to select just the items you need. [02](#chapter-02)

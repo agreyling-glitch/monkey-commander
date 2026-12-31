@@ -2,6 +2,33 @@ use super::*;
 use crate::app::games::FreezeTool;
 use std::io::BufReader;
 
+#[cfg(target_os = "linux")]
+fn taskbar_icon(target: &UltimateTarget) -> Arc<egui::IconData> {
+    let accent = target.accent.map(identity::rgb)
+        .unwrap_or_else(|| identity::automatic(target.live_host()));
+    Arc::new(crate::logo::live_icon(accent))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn viewer_badge_uses_the_paired_primary_address_until_a_colour_is_chosen() {
+    let client = Arc::new(UltimateClient::new("127.0.0.1", 80, "").unwrap());
+    let mut target = UltimateTarget {
+        site: Site::parse_url("ftp://anonymous@studio-wifi").unwrap(),
+        live: remote::LiveRoute::Ethernet("studio-lan".into(), client.clone()),
+        client,
+        name: "Studio".into(),
+        accent: None,
+        http_port: 80,
+        wake: None,
+    };
+    let auto = identity::automatic("studio-lan");
+    assert_ne!(auto, identity::automatic(&target.site.host));
+    assert!(taskbar_icon(&target).rgba == crate::logo::live_icon(auto).rgba);
+    target.accent = Some([12, 34, 56]);
+    assert!(taskbar_icon(&target).rgba == crate::logo::live_icon(identity::rgb([12, 34, 56])).rgba);
+}
+
 fn boot(input: &mut impl BufRead) -> io::Result<(Boot, UltimateTarget)> {
     let boot: Boot = receive(input)?;
     let site = Site::parse_url(&boot.site)
@@ -58,9 +85,13 @@ pub(crate) fn run_live_child() -> eframe::Result<()> {
         tr!("Экран C64", "Live screen"),
         target_label(&target)
     );
+    #[cfg(target_os = "linux")]
+    let icon = taskbar_icon(&target);
+    #[cfg(windows)]
+    let icon = Arc::new(crate::logo::icon_data(256));
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(&title)
-        .with_icon(Arc::new(crate::logo::icon_data(256)))
+        .with_icon(icon)
         .with_inner_size(UltimateDialog::live_size(boot.window))
         .with_min_inner_size([360., 280.]);
     if let Some(w) = boot.window
@@ -69,10 +100,12 @@ pub(crate) fn run_live_child() -> eframe::Result<()> {
         viewport = viewport.with_position(pos);
     }
     #[cfg(target_os = "linux")]
-    let viewport = viewport.with_app_id(crate::linux_display::APP_ID);
+    let app_id = crate::linux_display::live_app_id(&key);
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_app_id(&app_id);
     eframe::run_native(
         #[cfg(target_os = "linux")]
-        crate::linux_display::APP_ID,
+        &app_id,
         #[cfg(windows)]
         &title,
         eframe::NativeOptions {
@@ -171,6 +204,11 @@ impl Window {
             .ok_or("The Live View window is closing.")?;
         match msg {
             Command::Close => self.exit = true,
+            #[cfg(target_os = "linux")]
+            Command::Accent(accent) => {
+                self.target.accent = accent;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(taskbar_icon(&self.target))));
+            }
             Command::Visible(show) => {
                 if !show {
                     screen.release_keyboard();

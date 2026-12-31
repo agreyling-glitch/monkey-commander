@@ -2,24 +2,24 @@
 
 ![Settings on the View and files page](../images/settings.jpg "1402 237 126 928 668 | 427 166 Filter the list of settings. | 420 213 Pick a group on the left. | 903 552 Set columns for each pane. | 803 761 Import or export your preferences.")
 
-Open **Tools → Settings…** in the main window or press **Ctrl+P** and type `settings`. These preferences belong to your Windows account. For the C64 itself, use **C64 → Configuration…**. For game launch and save preferences, use **Game Library → Manage → Library settings…**.
+Open **Tools → Settings…** in the main window or press **Ctrl+P** and type `settings`. These preferences belong to your local user account. For the C64 itself, use **C64 → Configuration…**. For game launch and save preferences, use **Game Library → Manage → Library settings…**.
 
-Type a keyword such as `tray` or `columns` in **Search settings** to narrow the groups on the left. Clear the search with **×** to see them all. In **Keyboard shortcuts**, you can also search by key combination.
+Type a keyword such as `editor` or `columns` in **Search settings** to narrow the groups on the left. Clear the search with **×** to see them all. In **Keyboard shortcuts**, you can also search by key combination.
 
 Most changes take effect immediately. Choose **Apply** in the column editor, **Save** in a favorite and **Done** to close Settings. **Esc** leaves changes already applied in place. To try a different setup and keep a way back, **Export** first.
 
 ## View and files
 
-This group holds both display options and startup behavior. Scroll past the pane controls for the window, tray and editor choices. Search for `editor` if you want to set up **F4** first.
+This group holds both display options and startup behavior. Scroll past the pane controls for the window and editor choices, plus tray settings on Windows. Search for `editor` if you want to set up **F4** first.
 
 ### Language and file icons
 
-**Interface language** starts in Russian on a Russian Windows interface and English otherwise. Switching languages updates menus and the standard favorite names. Custom names stay as you entered them.
+**Interface language** starts in Russian if the Windows display language or Linux locale is Russian and English otherwise. Switching languages updates menus and the standard favorite names. Custom names stay as you entered them.
 
 | Setting | Default and effect |
 |---|---|
 | Show hidden files | Off. **F11** reveals hidden and dot-prefixed names across tabs. |
-| Associated application icons | Off. Turn on for Windows icons in panes and search results. Built-in icons fill any gaps. |
+| Associated application icons | Windows only, off by default. Linux uses built-in icons in panes and search results. |
 | Two panes | On. **F12** switches layouts. Drag the divider to resize or double-click it to restore equal widths. |
 
 ### File pane columns
@@ -42,36 +42,42 @@ Use **Reset** in the column editor to restore the default fields and order, then
 **Reopen folders from the last session** is on. Monkey Commander remembers the folder tabs on each side, the selected tabs and the active pane. Finish queued work before exiting. Marks, filters and pending jobs are outside the saved session.
 
 - A missing local folder opens at its nearest available parent. With no accessible parent, the tab shows **This PC**.
-- Windows share paths can reopen. Connect to the network first if a share is slow or unavailable.
+- On Windows, share paths can reopen. On Linux, SMB tabs return to **This PC**. Use a saved connection to reopen the share.
 - FTP, FTPS, SFTP and portable device tabs return to **This PC**. Reconnect from the sidebar or open the device again.
 
 With session restore off, the left pane starts at **Home folder** and the right at the first available drive, falling back to Home.
 
 ### One window or several
 
-**Allow multiple Monkey Commander windows** is off. Launching again brings the running window forward. Pass an existing folder as the first command-line argument to open it. For example, append `"D:\C64 Games"` after the program path in a Windows shortcut.
+On Linux, launching again opens another file manager window. To open a folder in a new tab of the same window, press **Ctrl+T** and enter the path with **Ctrl+L**.
+
+On Windows, **Allow multiple Monkey Commander windows** is off by default. Launching again brings the running window forward. Pass an existing folder as the first command-line argument to open it. For example, append `"D:\C64 Games"` after the program path in a Windows shortcut.
 
 On a fresh launch, that folder opens in a new tab on the left. In a running window, it opens on the active side, reusing a matching tab if one is already there.
 
-Enable this option for independent file manager windows. They share one settings file, so make preference changes in one window at a time. You can open Live View for two C64s with this option off.
+On Windows, enable this option for independent file manager windows. On either platform the windows share one settings file, so change preferences in one window at a time. Each C64 can have its own Live View even with just one file manager window.
 
 ### Notification area and updates
 
-**Tray icon** is on. Click the icon to show the window. Right-click for connected C64 controls or **Exit**. **Hide to tray on close** is off. Turning it on keeps the icon visible and lets background jobs continue when you click the window’s **×**.
+On Linux, minimise the main window to let jobs continue. There is no tray icon.
+
+On Windows, **Tray icon** is on by default. Click the icon to show the window. Right-click for connected C64 controls or **Exit**. **Hide to tray on close** is off. Turning it on keeps the icon visible and lets background jobs continue when you click the window’s **×**.
 
 Use **F10** in the main window or **Exit** to quit. If jobs remain, choose **Stay** to let them finish. **Abort and exit** interrupts the current operation and cancels waiting jobs. Check both folders before trying again.
 
-The **Updates** section points to **Help → Check for updates…** for the Windows app. Check C64 firmware separately under **Configuration → Firmware**.
+**Help → Check for updates…** opens the download page on Linux. Follow `README-Linux.txt` in the new archive to install it and refresh the launcher. On Windows you can download the update and launch Setup from the app. Check C64 firmware separately under **Configuration → Firmware**.
 
 ### External editor
 
-Leave **Command (F4)** empty to use Windows Notepad. To launch another editor, enter its program path and any arguments. Replace the sample program below with your editor’s executable.
+Leave **Command (F4)** empty to use the default editor. On Windows this is Notepad. On Linux, Monkey Commander checks `VISUAL`, then `EDITOR`, then the system file association.
+
+For a custom editor, enter its program path and arguments. A Linux example is `xed "%f"` if Xed is installed. A Windows example follows.
 
 `"C:\Program Files\Editor\editor.exe" "%f"`
 
 Quote paths that contain spaces. Monkey Commander substitutes the full filename for `%f` or appends it if you leave out the placeholder. It launches the program directly in the file’s folder. Shell operators such as pipes are unavailable.
 
-Try **F4** on a local text file with spaces in its name. If the editor opens a blank document, check the quotes and the position of `%f`. **Shift+F4** still opens the built-in editor. **Edit chapter** in this guide uses Notepad.
+Try **F4** on a local text file with spaces in its name. If the editor opens a blank document, check the quotes and the position of `%f`. **Shift+F4** still opens the built-in editor. **Edit chapter** in this guide uses the default editor.
 
 ## Appearance
 
@@ -97,26 +103,26 @@ The **Aa** and `.*` buttons in the filter change these settings across tabs. Che
 
 ### Duplicate media
 
-**Duplicate folder name** starts at `Duplicates`. Scanning `D:\Photos` and moving extra copies puts them under `D:\Photos\Duplicates`. Change the name for future moves. Existing folders stay where they are.
+**Duplicate folder name** starts at `Duplicates`. Moving extra copies puts them in a subfolder of the scanned folder, such as `Pictures/Duplicates`. Change the name for future moves. Existing folders stay where they are.
 
-Enter one Windows folder name. Avoid paths, trailing spaces or dots, reserved names such as `CON` and the journal name `.dupeharbor-journal`. If **Done** or **Export** is disabled, correct the highlighted name. Choose **Done** to keep it.
+Enter a single folder name. Avoid paths, trailing spaces or dots, reserved names such as `CON` and the journal name `.dupeharbor-journal`. If **Done** or **Export** is disabled, correct the highlighted name. Choose **Done** to keep it.
 
 ## Favorites and menu
 
-**Show labels** is off for a compact sidebar. Turn it on to see profile names beside their icons, especially with two C64s connected. **Show drives** is on. Hiding drives here leaves them accessible under **This PC**.
+**Show labels** is off for a compact sidebar. Turn it on to see profile names beside their icons, especially with two C64s connected. **Show drives** is on. On Windows, drives remain accessible under **This PC** if you hide them here. On Linux, **This PC** lists `/`. Add mounted folders to your favourites to reach them quickly.
 
 The initial favorites include **This PC** and **Home folder**, plus Desktop, Documents, Downloads, Pictures, Music and Videos where available. Windows may keep some of these folders in OneDrive.
 
 Use **+** to add the current folder. Double-click a row or choose the pencil to edit it. Use the arrows to reorder the list and **−** to remove a shortcut. Your files stay in place.
 
-Choose a colored standard symbol, a Windows icon, the folder’s icon or a custom file. Custom sources include ICO, PNG, JPEG, SVG, BMP, GIF, WebP and icons in EXE or DLL files. Keep custom files at the selected paths.
+Choose a coloured symbol or a custom ICO, PNG, JPEG, SVG, BMP, GIF or WebP image. Windows also offers system and folder icons, including those in EXE or DLL files. Keep custom files at the selected paths.
 
 > [!WARNING]
 > **Restore default favorites** immediately replaces your list, including custom entries. Export your settings first if you want to recover the old list.
 
 ## Keyboard shortcuts
 
-Press **F1** in the main window to see your current keys. Use this group to change a binding, assign an extra key or give a command its first shortcut. **Settings**, **Open in Explorer** and **Find duplicate photos and videos** start without one.
+Press **F1** in the main window to see your current keys. Use this group to change a binding, assign an extra key or give a command its first shortcut. **Settings** and **Find duplicate photos and videos** start without one.
 
 Use the reset arrow for a single command. **Reset all to defaults** replaces all custom assignments. See **Shortcuts** for conflict handling, reserved keys and the controls in other windows.
 
@@ -143,7 +149,11 @@ If transfer reports a password in an address, check saved servers, favorites and
 
 ## Find and back up your files
 
-Paste `%APPDATA%\Monkey Commander` into File Explorer’s address bar. Installed and portable copies both use this Windows user folder. Before copying the folder for a backup, finish transfers and exit every Monkey Commander window, including any hidden in the tray.
+On Windows, paste `%APPDATA%\Monkey Commander` into File Explorer’s address bar. Installed and portable copies both use this folder.
+
+On Linux, open `~/.config/Monkey Commander` in your file manager. If you set `XDG_CONFIG_HOME`, look for the `Monkey Commander` folder there instead.
+
+Before copying the folder for a backup, finish transfers and exit every Monkey Commander window, including any hidden in the Windows tray.
 
 | File or folder | Contents |
 |---|---|
@@ -161,13 +171,15 @@ Paste `%APPDATA%\Monkey Commander` into File Explorer’s address bar. Installed
 | `Ultimate profiles` | Saved hardware configurations |
 | `Firmware history` | Firmware records |
 | `manual` | Installed guide and personal edits |
-| `vice-path.json` | Path shared by local VICE launches for this Windows account |
+| `vice-path.json` | Path shared by local VICE launches for this user account |
 | `guide-font-size.txt` | Reader text size |
-| `crash.log` | Diagnostic information after a crash |
+| `crash.log` | Diagnostic report if the app encountered a Rust panic |
 
 If you move to a new PC, check [Play a local game in VICE](#chapter-06) before launching. Keep your games and dated Ultimate backups separately. See [Take your library to another PC](#chapter-06). The settings file alone cannot restore them.
 
-A settings export leaves these separate files behind. Back up your games, media, recordings and freeze captures wherever you store them. See **Game Library** and **Freeze a game** for save locations. The HVSC timing cache normally lives under `%LOCALAPPDATA%\Monkey Commander\HVSC` and can be downloaded again.
+A settings export leaves these separate files behind. Back up your games, media, recordings and freeze captures wherever you store them. See **Game Library** and **Freeze a game** for save locations.
+
+You can download the HVSC timing cache again. On Windows, look in `%LOCALAPPDATA%\Monkey Commander\HVSC`. On Linux, look in `~/.cache/Monkey Commander/HVSC` or, if you set `XDG_CACHE_HOME`, in its `Monkey Commander/HVSC` subfolder.
 
 ### Recover preferences
 
@@ -176,8 +188,8 @@ On startup, Monkey Commander tries `settings.bak` if `settings.txt` is missing, 
 1. **Preserve both files**
    Exit all instances. Copy the whole settings folder to a safe location before making changes.
 2. **Check access**
-   Make sure the Windows account can read and write the folder. If the settings file is damaged, move it outside the folder. Copy a known good backup or settings export into place as `settings.txt`.
+   Make sure your user account can read and write the folder. If the settings file is damaged, move it outside the folder. Copy a known good backup or settings export into place as `settings.txt`.
 3. **Restart and verify**
    Check favorites and **Ctrl+K**. Change a harmless preference, close the app and reopen it to confirm the change persists.
 
-For users moving from Quokka, if there is no Monkey Commander settings file or usable backup, the app checks `%APPDATA%\Quokka\settings.txt`. It clears the old remember-password flags. Enter passwords again when connecting.
+For users moving from Quokka, if there is no Monkey Commander settings file or usable backup, the app checks `Quokka/settings.txt` in the same configuration root, alongside the `Monkey Commander` folder. It clears the old remember-password flags. Enter passwords again when connecting.

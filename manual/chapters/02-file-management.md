@@ -33,7 +33,7 @@ Choose **Protect disk images** when you also need to work on other files. For ex
 
 For dated backups, open **C64 → Back up to PC…**. Select the folders to keep and reuse the same PC location for the next backup. See [Back up selected folders](#chapter-04).
 
-For an ordinary folder of files you can open directly in Explorer, use **F5**.
+For an ordinary folder of files you can open directly in your desktop file manager, use **F5**.
 
 1. **Protect the source**
    Choose **Protect Ultimate**. This blocks writes to storage and saves to flash on every connected Ultimate. Your PC is still writable.
@@ -79,9 +79,9 @@ If an ID is missing or changes, see [Check a device ID](#chapter-09). These chec
 
 ### Return to everyday file management
 
-Choose **Normal** when you have checked the destination and intend to replace an existing file or reorganize the originals. This is the default mode. Cut, Windows shell menus and terminal shortcuts also require Normal. Check any device locks before writing, then restore your preferred protection when finished.
+Choose **Normal** when you have checked the destination and intend to replace an existing file or reorganize the originals. This is the default mode. Terminal shortcuts also require Normal, as do Cut and shell menus on Windows. Check any device locks before writing, then restore your preferred protection when finished.
 
-Safe Mode guards file operations in Monkey Commander. It leaves Windows permissions unchanged. External tools, programs running on the C64, app preferences, game saves and recordings have their own controls. If an operation is blocked, see [Safe Mode blocked a write](#chapter-09).
+Safe Mode guards file operations in Monkey Commander. It leaves file permissions unchanged. External tools, programs running on the C64, app preferences, game saves and recordings have their own controls. If an operation is blocked, see [Safe Mode blocked a write](#chapter-09).
 
 ## Try a copy
 
@@ -102,7 +102,9 @@ In a C64 Ultimate pane, click the machine name to return to its root. Click **�
 
 **Backspace** or the `..` row goes up one level. **Alt+←** and **Alt+→** retrace your visits. The mouse side buttons use the history of the pane under the pointer.
 
-**This PC** lists drives and portable devices. When you connect a USB drive, click **Open** in the notification. Hover over a drive in the sidebar to check space. Right-click a removable drive there for **Eject** after transfers finish. **Ctrl+R** refreshes listings and drive information.
+**On Windows**, **This PC** lists drives and portable devices. When you connect a USB drive, click **Open** in the notification. Hover over a drive in the sidebar to check space. Right-click a removable drive there for **Eject** after transfers finish. **Ctrl+R** refreshes listings and drive information.
+
+**On Linux**, **This PC** lists the filesystem root `/`. Mount removable drives in your desktop file manager, then use **Ctrl+L** to enter the mounted folder in Monkey Commander. Add frequent locations to favourites with **Ctrl+D**. Once the queue finishes, eject the drive from your desktop.
 
 ## Keep folders open
 
@@ -116,7 +118,7 @@ Middle-click a tab or press **Ctrl+W** to close it. Each pane keeps at least one
 
 Highlight a folder and press **Ctrl+D**. With a file highlighted, this adds its containing folder. Check the path, give the shortcut a name and choose **Save**. An empty folder field points to **This PC**.
 
-Choose a standard icon and color, a Windows icon, the folder's Explorer icon or a custom file. Drag favorites in the sidebar to reorder them. Right-click one to edit it or remove the shortcut. The folder stays in place.
+Choose a standard icon and colour or a custom image. On Windows you can also use a Windows icon or the folder’s Explorer icon. Drag favorites in the sidebar to reorder them. Right-click one to edit it or remove the shortcut. The folder stays in place.
 
 Use **Tools → Settings → Favorites and menu** to show sidebar labels or drives, edit the list or restore the defaults.
 
@@ -227,13 +229,13 @@ Press **Ctrl+Q** to use the other pane for **Quick view**. Step through the list
 
 Press **Ctrl+Q** again to restore the other pane. **Tab** cannot switch to that pane while it displays a preview.
 
-**Enter** opens an ordinary file in its associated application. On Windows, **F3** also uses the associated app for images, video and audio. For supported text, **F3** opens the built-in viewer. Press **Esc** to close it.
+**Enter** opens an ordinary local file in its associated application. On Windows, **F3** also uses the associated app for images, video and audio. On Linux, **F3** uses the built-in viewer. To open a file from an archive in another app on Linux, extract it with **F5** and press **Enter** on the local copy. For supported text, **F3** opens the built-in viewer on either platform. Press **Esc** to close it.
 
 ### When a preview is incomplete
 
 **Quick view** reads the first 64 KiB of text and scales large pictures to fit within 2,048 pixels on the long side. **F3** shows up to 512 KiB of supported UTF-8 text. For older encodings, try a suitable external editor on a local copy.
 
-An image over 64 MiB can be too large for the built-in preview. Even a small compressed file may exceed the decoder’s limits of 16,384 pixels per side or 256 MiB of memory. Open the original in a Windows photo viewer to inspect it at full resolution.
+An image over 64 MiB can be too large for the built-in preview. Even a small compressed file may exceed the decoder’s limits of 16,384 pixels per side or 256 MiB of memory. Open the original in your photo viewer to inspect it at full resolution.
 
 ## Browse a Commodore Lynx archive
 
@@ -346,7 +348,7 @@ To check a transfer, use **Copy hash** on the source file and paste it into the 
 
 ## Create and edit files
 
-**F7** creates a folder. Enter `Games\Demos` to create two levels at once in a local folder. **F9** creates an empty file. Include an extension such as `.txt`. On Windows, right-click empty space and choose **New** to use an installed application's template.
+**F7** creates a folder. Enter `Games\Demos` on Windows or `Games/Demos` on Linux to create two levels at once in a local folder. **F9** creates an empty file. Include an extension such as `.txt`. On Windows, right-click empty space and choose **New** to use an installed application's template.
 
 **F4** opens your external editor. Set it under **Tools → Settings → View and files → External editor**. Use `%f` where the filename belongs in the command. Otherwise the path is appended. Leave the field empty for the default editor.
 
@@ -411,13 +413,15 @@ An Ultimate can accept a file but later report its name as `?` over FTP. Monkey 
 
 ### Use the clipboard or drag files
 
+On Linux, use **F5** to copy files and **F6** to move them. Clipboard shortcuts work for text, including paths and checksums. File cut, copy and paste are available on Windows.
+
 For ordinary Windows files, **Ctrl+C** copies and **Ctrl+X** cuts. Go to the destination and press **Ctrl+V**. A cut takes effect on paste. These keys also work with File Explorer. Copying into the same folder adds a “- Copy” suffix.
 
 Drag a filename, icon or marked row onto a folder or into the other pane. Check the highlighted destination. A normal drop in Monkey Commander copies, even on the same drive. Hold **Shift** to move ordinary files. **Ctrl** forces a copy. **Esc** cancels a drag before you drop.
 
-A folder cannot be dropped into itself or one of its subfolders. For a second copy in the same folder, use **Ctrl+C** and **Ctrl+V**.
+A folder cannot be dropped into itself or one of its subfolders. On Linux, drag between the panes. To drag a file into another app, start the drag in your desktop file manager.
 
-Drag local files into Explorer or another Windows application, or drop files from Explorer into a pane. For server or archive files, first press **F5** to make local copies.
+On Windows, drag local files into Explorer or another Windows application, or drop files from Explorer into a pane. For server or archive files, first press **F5** to make local copies.
 
 ## Follow the queue
 
@@ -535,7 +539,7 @@ Choose **Tools → Find duplicate photos and videos**. Select a local folder or 
 - **Photos** include JPG, JPEG, PNG, GIF, WebP, BMP, TIF, TIFF, HEIC, HEIF, HIF, AVIF, DNG, CR2, CR3, NEF and ARW.
 - **Videos** include MP4, MOV, MKV, AVI, WMV, WebM, M4V, MTS, M2TS, MPG, MPEG, 3GP, FLV and TS.
 
-The scan skips links, the configured duplicate archive and, on Linux, desktop Trash folders. Empty media files appear among skipped items. A file can qualify for comparison even if Windows cannot display a thumbnail.
+The scan skips links, the configured duplicate archive and, on Linux, desktop Trash folders. Empty media files appear among skipped items. Some RAW previews require an installed Windows image codec. A missing thumbnail doesn’t prevent a file from being compared.
 
 ### Choose which copies to keep
 
@@ -552,11 +556,13 @@ Drag a window edge to make room for long paths. Click a photo thumbnail to enlar
 
 On Linux, you can select **Move to Trash**, choose **Review copies…** and confirm with **Move to Trash**. Restore those copies through **Trash** in your desktop file manager. On Windows, select **Send to Recycle Bin**, choose **Review recycling…** and restore through the Recycle Bin. Scan again to refresh the list.
 
-## Windows tools
+## Desktop tools
 
-**Shift+F10** opens the Windows context menu for the selection, including installed shell commands such as **Open with** where available. **Ctrl+Alt+Enter** opens Properties for the selected items. Right-click empty space for commands on the folder itself.
+On Windows, **Shift+F10** opens the Windows context menu for the selection, including installed shell commands such as **Open with** where available. **Ctrl+Alt+Enter** opens Properties for the selected items. Right-click empty space for commands on the folder itself.
 
-**File → Open in Explorer** shows the active folder. **Ctrl+Shift+P** opens Windows PowerShell there. Inside a local archive, the terminal starts in the folder containing the archive. In an SFTP folder, this shortcut starts an SSH terminal instead.
+On Linux, use **File → Open in file manager** and check properties there. On Windows, **File → Open in Explorer** shows the active folder.
+
+**Ctrl+Shift+P** opens a terminal in the current folder, using `x-terminal-emulator` on Linux or PowerShell on Windows. Inside a local archive, the terminal starts in the folder containing the archive. In an SFTP folder, this shortcut starts an SSH terminal instead.
 
 ## Preferences and updates
 
@@ -564,4 +570,6 @@ Use **Tools → Settings** to change startup folders, window behavior, fonts and
 
 **Help → Changelog** lets you browse releases or search and filter changes. **About Monkey Commander** shows the version, recent changes and credits.
 
-Finish file operations before choosing **Help → Check for updates**. If you accept an update, Monkey Commander closes when Windows Setup opens. Setup installs a separate copy if you're using the portable version.
+Finish file operations before upgrading. On Linux, **Help → Check for updates** opens the download page in your browser. Download and verify the new archive, close the old app and extract the new copy. If you installed a launcher, follow `README-Linux.txt` to update it.
+
+On Windows, accepting an update closes Monkey Commander when Windows Setup opens. Setup installs a separate copy if you’re using the portable version.

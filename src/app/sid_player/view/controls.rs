@@ -561,9 +561,9 @@ impl Player {
         layout::heading(
             ui,
             Glyph::Columns,
-            "Tray controls",
+            PLAYBACK_CONTROLS,
             &format!(
-                "Windows notification area · {}",
+                "{CONTROLS_LOCATION} · {}",
                 t.map_or("Choose a device", |t| t.name.as_str())
             ),
         );
@@ -586,7 +586,11 @@ impl Player {
             });
         sub(
             ui,
-            "Changing the target only switches the controls. Right-click the tray icon and choose SID controls.",
+            if cfg!(windows) {
+                "Changing the target only switches the controls. Right-click the tray icon and choose SID controls."
+            } else {
+                "Changing the target only switches the controls. Playback continues on the original C64."
+            },
         );
     }
     pub(super) fn tray_popup(

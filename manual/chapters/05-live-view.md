@@ -10,11 +10,13 @@ Use **Live View reference** for exact settings, performance readings and recordi
 
 ## Start and stop the stream
 
-**Stream** shows the incoming PAL or NTSC picture size and identifies LAN multicast when in use. **Stop stream** ends video and audio and clears the replay buffer. The C64 keeps running. Choose **Start stream** to reconnect or close the window to end the session.
+**Stream** shows the PAL or NTSC picture size. If frames are missing or transfers are slow, look for **LAN multicast** in this menu. To try a direct connection again, choose **Stop stream**, wait for it to stop, then choose **Start stream**. Stopping ends video and audio and clears the replay buffer. The C64 keeps running.
 
 ![Pixel sunset over a mountain lake](../images/sunset.png)
 
-The sunset appears before the first frame, after the stream stops or after four seconds without a new frame. Read the status bar for the stream’s current state.
+The sunset appears before video starts, after it stops or after four seconds without a frame. Check the status bar.
+
+On Linux, if the Ultimate rejects direct video or audio because it can’t resolve the PC’s address, Live View sends one ping to the Ultimate’s Ethernet address and retries the direct connection once. If the same error returns, Live View tries **LAN multicast**. You can leave FTP connected. If no video packets arrive, check the wired address and [Allow Live View through the firewall](#chapter-01).
 
 On Windows, if the Ultimate accepts the stream request but no video packets arrive within four seconds, Live View checks for a matching firewall rule. If one already exists, check Ethernet and click **Restart stream**. If you see **Configure firewall…**, review the C64’s wired address and the rules in the viewer.
 
@@ -30,15 +32,19 @@ Native SID resumes if it was running. Live View skips the restart during recordi
 
 Connect each Ultimate over Ethernet. In each connected pane, choose **C64 → Live View**. Each window shows the machine name and address in its title. Choosing Live View again for the same machine brings its window forward.
 
+On Linux Mint with X11, look for the small chip badge on each Live View taskbar icon. Its colour matches the C64’s connection. The file manager keeps the plain monkey icon. Other desktops may show the launcher icon for all windows.
+
+To give each C64 a distinct colour, press **Ctrl+K**, select the saved connection, choose an **Accent colour** and click **Save**. On Mint with X11, the matching open viewer’s badge changes immediately.
+
 Click the window you want to control. Keyboard and joystick input follow focus. Both streams keep playing, so use **Media → Audio → Mute** to silence either machine. Recording, screenshots and stream controls apply to that window. Closing one leaves the other running.
 
 ### Settings for each C64
 
-Live View automatically remembers each C64’s monitor and picture effects, palette, border, audio playback, PC joystick assignments and normal window size and position. It uses the Ultimate hardware ID when available and falls back to the Ethernet address and HTTP port. Your existing settings become the defaults for new machines.
+Live View automatically remembers each C64’s monitor and picture effects, palette, border, audio playback, PC joystick assignments and normal window size. On Windows and X11 it also saves the window position. On native Wayland the desktop controls placement. It uses the Ultimate hardware ID when available and falls back to the Ethernet address and HTTP port. Your existing settings become the defaults for new machines.
 
 Choose **Stream → Live View settings…** in the window you want to change.
 
-- Click another C64’s name to copy its picture, sound and joystick assignments once. Both windows keep their own positions and sizes.
+- Click another C64’s name to copy its picture, sound and joystick assignments once. Each window keeps its own size and placement.
 - **Reset to defaults** restores the shared picture, sound and joystick defaults for this C64.
 - **Set as defaults** uses this C64’s settings for new machines and future resets. Other saved machines keep their settings.
 
@@ -75,14 +81,16 @@ For repeated symbols, release held keys and Shift Lock, then open **Input → Ke
 
 ## Set up a joystick
 
-Open **Input → Joystick** or click the port summary on the bottom bar. Both ports start off. For a first game, click **Port 2** on the **XInput 1** row. A checkmark shows the assignment. Test the directions and fire buttons under **Live input**.
+Open **Input → Joystick** or click the port summary on the bottom bar. Both ports start off. For a first game, click **Port 2** on the **Keyboard keys** row. A checkmark shows the assignment. Test the directions and fire buttons under **Live input**.
+
+On Windows you can choose **XInput 1** for a connected gamepad. Linux supports keyboard joystick controls and the 1351 mouse. Physical PC gamepads require Windows.
 
 | Input source | Movement and fire 1, 2, 3 |
 | --- | --- |
 | Windows XInput controller | D-pad or left stick and A, B, X |
 | Keyboard keys | Arrows and Space, Z, X |
 
-Each source controls one port at a time. For two players, assign a second pad or the keyboard to the other port. The PC remembers controllers by XInput slot. Select the port in the **Off** row to disconnect it or return those keys to typing.
+Each source controls one port at a time. On Windows, assign a second pad or the keyboard to the other port for two players. Windows remembers controllers by XInput slot. Select the port in the **Off** row to disconnect it or return those keys to typing.
 
 **Esc** releases input. Choose **Resume input** or refocus Live View. Changing assignments, leaving the window or disconnecting a pad releases held controls.
 
@@ -94,7 +102,7 @@ For special hardware modes, open **Machine → C64 → Swap joystick ports**. Ch
 
 ### Use a 1351 mouse
 
-With compatible firmware such as C64 Ultimate 1.2.1, choose **Input → Joystick → 1351 mouse → Port 1**. Use normal port routing. In GEOS, select the **COMM 1351** driver. Port 2 stays available for a pad.
+With compatible firmware such as C64 Ultimate 1.2.1, choose **Input → Joystick → 1351 mouse → Port 1**. Use normal port routing. In GEOS, select the **COMM 1351** driver. You can still assign **Keyboard keys** to port 2.
 
 Click the picture once to capture the pointer. That first click stays on the PC. Move, click or drag, then press **Esc** to release. Adjust **Mouse sensitivity** in the same menu.
 
@@ -159,11 +167,11 @@ In **Stream → Performance diagnostics**, **Audio buffer** shows the sound wait
 
 ## Gaming Mode
 
-Choose **Stream → Gaming Mode** or press **Ctrl+F11** while streaming. Live View fills the screen, selects Low Latency and hides the timeline. **Esc** or controller **Start** opens the game menu. The C64 continues running.
+Choose **Stream → Gaming Mode** or press **Ctrl+F11** while streaming. Live View fills the screen, selects Low Latency and hides the timeline. Press **Esc** to open the game menu. On Windows you can also press **Start** on a connected controller. The C64 continues running.
 
 With the cabinet hidden, regular **F11** fills the display edge to edge. Choose Gaming Mode if circles look stretched. It keeps the picture’s proportions. **Esc** first closes an open replay timeline, so press it again for the game menu.
 
-Use Up and Down or the D-pad, **Enter** or **A** to select, **Esc** or **B** to go back. Choose **Resume** to play. **Exit Gaming Mode** or **Ctrl+F11** restores the previous window and latency settings.
+Use Up and Down to move, **Enter** to select and **Esc** to go back. On a Windows controller, use the D-pad, **A** and **B**. Choose **Resume** to play. **Exit Gaming Mode** or **Ctrl+F11** restores the previous window and latency settings.
 
 Use **Joysticks** to reassign sources. Here **Swap ports** exchanges the two PC assignments. **Display** changes the preset, surround and CRT effect. **Audio** controls volume, mute, visualiser and lights. **Performance → Gaming HUD** shows frame rate, audio buffering, ports, recording and replay status.
 
@@ -279,7 +287,7 @@ Click the camera, choose **Capture → Screen shot** or press **Alt+F2**. Paste 
 
 Screenshots use the displayed picture, including its colours. To capture a particular replay frame, pause the timeline and step to that frame first. Read the status bar for the clipboard result and file location.
 
-To include the entire app window, menus or cabinet, use the Windows Snipping Tool.
+To include the entire app window, menus or cabinet, use your desktop’s screenshot tool, such as Snipping Tool on Windows.
 
 ## Record a movie
 
@@ -289,7 +297,7 @@ Wait for both video and audio. Open **Capture → Recording settings** before re
 - **Original stereo** keeps the incoming mix. **As heard** follows playback controls including mute. **Save lossless stereo WAV** adds a separate original 16-bit stereo file.
 - **Native** records at source size, or 320 × 200 for As displayed with the border hidden at the start. Choose 720p, 1080p, 1440p or 4K to show more CRT detail. Black bars preserve the picture’s proportions.
 
-Choose **Capture → Start recording…** and pick a folder if prompted. Look for the red recording indicator. Choose **Stop recording** when finished. Windows saves an MP4. PAL/NTSC switching stays locked during capture.
+Choose **Capture → Start recording…** and pick a folder if prompted. Look for the red recording indicator. Choose **Stop recording** when finished. Linux saves an MKV and Windows saves an MP4. See [Capture formats and space](#chapter-12) before making a long recording. PAL/NTSC switching stays locked during capture.
 
 Native video encodes as it arrives. Scaled output needs about 180 MB per minute of temporary space in addition to the movie and optional WAV. Encoding starts after Stop. Keep watching while it finishes and wait for the saved path before starting another recording.
 
@@ -297,7 +305,7 @@ Native video encodes as it arrives. Scaled output needs about 180 MB per minute 
 
 Wait for live video and audio. Before the action starts, enable **Capture → Instant replay** and choose a folder if prompted. The rolling buffer starts at **30 s**. Choose **1 min** or **3 min** for longer history. Allow up to 100 MiB per 30 seconds plus any clip under review.
 
-Press **Alt+F3** to save the latest 30 seconds of live footage with a last-frame PNG. **Hide** keeps buffering. **Capture → Replay timeline** brings back the controls. Turning off Instant replay discards the buffer.
+Press **Alt+F3** to save the latest 30 seconds of live footage with a last-frame PNG. Video replays use MKV on Linux and MP4 on Windows. **Hide** keeps buffering. **Capture → Replay timeline** brings back the controls. Turning off Instant replay discards the buffer.
 
 ### Trim a clip
 
@@ -306,6 +314,6 @@ Press **Alt+F3** to save the latest 30 seconds of live footage with a last-frame
 2. **Choose the frames**
    Step with **−1** or **+1**. **Play** uses sound at 1×. Half and quarter speed are silent. Set **Mark in** at the start and **Mark out** at the end.
 3. **Export**
-   Choose **Save clip** for an MP4 and first-frame PNG or **GIF** for a silent loop at 12.5 frames per second. Exports play at original speed.
+   **Save clip** writes a video and a first-frame PNG. Choose **GIF** on either platform for a silent loop at 12.5 frames per second. Exports play at original speed.
 
 Replay keeps the original video and stereo. Recording settings and current effects are fixed when export starts. Change them and export again from the same timeline. **Cancel** discards an unfinished export. **Go live** returns to the current picture and sound. Click the picture to resume input.

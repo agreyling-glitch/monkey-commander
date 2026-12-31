@@ -1,5 +1,6 @@
 //! Receive the Ultimate's video and stereo audio until the user leaves the preview.
 use super::audio::{AudioReceiver, AudioStatus, Playback};
+use super::stream_socket::Endpoint;
 use super::video::{IndexedFrame, VideoFrame, VideoReceiver};
 use super::{ReplyError, ReplyKind, UltimateClient, parse_response};
 use monkey_commander_core::Waker;
@@ -465,7 +466,7 @@ fn run(
         } else {
             VideoReceiver::bind(host, waker.clone())
         }?;
-        Ok((receiver.destination(), receiver))
+        Ok((receiver.endpoint, receiver))
     })?
     else {
         return Ok(());
@@ -719,8 +720,13 @@ fn replace_audio(
         let receiver = bind_audio(host, multicast, waker.clone())?;
         // Packets can arrive before the firmware acknowledges the start.
         receiver.set_muted(true);
-        Ok((receiver.destination(), receiver))
+        Ok((receiver.endpoint, receiver))
     })
+}
+
+fn receiver_unresolved(error: &ReplyError) -> bool {
+    matches!(&error.kind, ReplyKind::Firmware { status: 404, errors }
+        if matches!(errors.as_slice(), [e] if e == "Network Host Resolve Error"))
 }
 
 fn start_stream<R>(
@@ -728,26 +734,47 @@ fn start_stream<R>(
     stream: &str,
     state: &Mutex<State>,
     mut multicast: bool,
-    bind: impl Fn(bool) -> Result<(SocketAddrV4, R), String>,
+    bind: impl Fn(bool) -> Result<(Endpoint, R), String>,
 ) -> Result<Option<R>, String> {
-    while state.lock().unwrap().status != VideoStatus::Stopping {
-        let (destination, receiver) = bind(multicast)?;
-        if state.lock().unwrap().status == VideoStatus::Stopping {
+    let stopping = || state.lock().unwrap().status == VideoStatus::Stopping;
+    while !stopping() {
+        let (endpoint, receiver) = bind(multicast)?;
+        if stopping() {
             break;
         }
-        match client.set_stream(stream, Some(destination)) {
+        let start = || client.set_stream(stream, Some(endpoint.destination));
+        let result = start();
+        #[cfg(target_os = "linux")]
+        let result = if !multicast && matches!(stream, "video" | "audio") {
+            let mut reply = result;
+            // Connect timed out before sending HTTP. Never replay a write or response timeout.
+            if reply.as_ref().is_err_and(|e| e.kind == ReplyKind::ConnectTimeout) {
+                if stopping() {
+                    break;
+                }
+                reply = start();
+            }
+            if reply.as_ref().is_err_and(receiver_unresolved) {
+                // Firmware 1.2.1 can still serve FTP and HTTP after losing the
+                // wired return path. Send one echo from the receiver IP. If
+                // Linux disallows ping, keep the same bounded direct retry.
+                if stopping() {
+                    break;
+                }
+                let _ = endpoint.ping_peer();
+                thread::sleep(Duration::from_millis(250));
+                if stopping() {
+                    break;
+                }
+                reply = start();
+            }
+            reply
+        } else {
+            result
+        };
+        match result {
             Ok(()) => return Ok(Some(receiver)),
-            // Firmware 1.2.1 can reject the wired ARP lookup for a reachable PC.
-            Err(ReplyError {
-                kind:
-                    ReplyKind::Firmware {
-                        status: 404,
-                        errors,
-                    },
-                ..
-            }) if !multicast
-                && matches!(errors.as_slice(), [e] if e == "Network Host Resolve Error") =>
-            {
+            Err(error) if !multicast && receiver_unresolved(&error) => {
                 multicast = true;
             }
             Err(error) if error.kind == ReplyKind::Incomplete => {
@@ -811,6 +838,14 @@ impl UltimateClient {
             .timeout_recv_response(Some(Duration::from_secs(4)))
             .timeout_recv_body(Some(Duration::from_secs(4)))
             .build();
-        parse_response::<serde::de::IgnoredAny>(request.send_empty()).map(|_| ())
+        let reply = request.send_empty();
+        #[cfg(target_os = "linux")]
+        if let Err(e @ ureq::Error::Timeout(ureq::Timeout::Connect)) = &reply {
+            return Err(ReplyError {
+                message: format!("Ultimate HTTP request failed: {e}"),
+                kind: ReplyKind::ConnectTimeout,
+            });
+        }
+        parse_response::<serde::de::IgnoredAny>(reply).map(|_| ())
     }
 }

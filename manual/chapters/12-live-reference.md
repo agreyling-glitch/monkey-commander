@@ -65,7 +65,7 @@ If the audio buffer repeatedly drains, move up one step towards Quality. The rec
 
 After about two seconds without packets the feed can show **No audio packets**. Automatic retries continue while the stream runs. **Media → Audio → Restart audio** requests another audio feed without restarting video. Wait for a pending connection attempt to finish first.
 
-**Meters move but the speakers are quiet.** Check the vintage monitor’s power switch, PC playback controls and Windows output device. During replay review, **Pause**, **¼×** and **½×** are silent. The meters still follow the live C64.
+**Meters move but the speakers are quiet.** Check the vintage monitor’s power switch, PC playback controls and default audio output device. During replay review, **Pause**, **¼×** and **½×** are silent. The meters still follow the live C64.
 
 **Meters stay flat during a known sound.** Open **Media → Audio → Audio & SID settings…**. Check mute, volume and pan on the **Mixer** tab. Under **Routing & sockets**, verify the selected chip and address. If starting a tune changes your routing, check **Automatic SID configuration** there. Hardware mixer adjustments affect the incoming signal for every capture.
 
@@ -147,7 +147,9 @@ A missing debug packet makes all previously observed register values uncertain. 
 
 ## Controller and command limits
 
-**Input → Joystick** recognises up to four Windows XInput slots. Each C64 has two ports. Check **Live input** after reconnecting a controller, since Windows can assign it a different slot. Selecting the same source on the other port moves the assignment.
+On Linux, choose **Input → Joystick → Keyboard keys**, then select a port. Use arrows for movement and Space, Z and X for fire. For mouse input, select **1351 mouse** on port 1. Each C64 has two ports. Selecting the same source on the other port moves the assignment.
+
+On Windows, **Input → Joystick** also recognises up to four XInput slots. Check **Live input** after reconnecting a controller, since Windows can assign it a different slot.
 
 The D-pad takes priority over the left stick. Opposite directions cancel. The stick has separate thresholds for starting and stopping movement to reduce jitter near centre. Try the D-pad for a precise diagonal. **Start** is reserved for the Gaming Mode menu.
 
@@ -172,7 +174,9 @@ Names can be up to 80 characters. Each shortcut belongs to one saved command. Th
 
 ## Capture formats and space
 
-Windows MP4 recordings use H.264 video and 48 kHz stereo AAC. The nominal video rate follows the source, 50 fps for PAL and 60 fps for NTSC. The targets below are for video alone. Actual file size depends on the encoder and content.
+**Linux.** Recordings and replay clips use Matroska (`.mkv`) with Motion JPEG video and uncompressed 16-bit stereo PCM. File size depends on the picture, resolution and duration. Record a short sample at your chosen settings to estimate the space you need.
+
+**Windows.** MP4 recordings and clips use H.264 video and 48 kHz stereo AAC. The nominal video rate follows the source, 50 fps for PAL and 60 fps for NTSC. These video targets apply to Windows MP4 files.
 
 | Output size | Video target |
 | --- | --- |
@@ -184,13 +188,13 @@ Windows MP4 recordings use H.264 video and 48 kHz stereo AAC. The nominal video 
 
 **Native** keeps the source pixel grid. Scaled modes fit the picture into a 16:9 frame with PAL or NTSC proportions. Choose the border before pressing **Start recording…**. Native output dimensions are fixed at the start, even if you change the displayed crop later.
 
-For a ten-minute 1080p live recording, budget about 1.2 GB for video at the target rate, 1.8 GB of temporary space and extra room for sound and file overhead. A separate lossless WAV adds roughly 115 MB. Leave space for the temporary file and movie to coexist during encoding.
+For a ten-minute 1080p MP4 recording on Windows, budget about 1.2 GB for video at the target rate, 1.8 GB of temporary space and extra room for sound and file overhead. A separate lossless WAV adds roughly 115 MB. Leave space for the temporary file and movie to coexist during encoding.
 
 **Save lossless stereo WAV** stores 16-bit PCM at the original sample rate, 47,983 Hz for PAL or 47,940 Hz for NTSC. Very long recordings use RF64 once the ordinary WAV size limit is reached. Use an RF64-capable editor if a large file will not open.
 
 ### Which settings reach the file?
 
-**Original C64 output** uses the default palette and full border. **As displayed** follows picture settings while recording. **Original stereo** keeps the incoming mix. **As heard** follows the PC controls in Live View, including mute. Neither source includes sounds from other Windows apps.
+**Original C64 output** uses the default palette and full border. **As displayed** follows picture settings while recording. **Original stereo** keeps the incoming mix. **As heard** follows the PC controls in Live View, including mute. Neither source includes sounds from other apps.
 
 **Alt+F2** renders the C64 picture using your monitor resolution. Window size and the movie resolution setting do not set the PNG dimensions. For a still at the same resolution as a replay movie, use the PNG saved alongside the clip.
 

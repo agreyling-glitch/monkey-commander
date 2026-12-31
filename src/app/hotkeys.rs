@@ -173,10 +173,18 @@ pub(super) fn recycle_label() -> &'static str {
     }
 }
 
+pub(super) fn file_manager_label() -> &'static str {
+    if cfg!(windows) {
+        tr!("Открыть в Проводнике", "Open in Explorer")
+    } else {
+        tr!("Открыть в файловом менеджере", "Open in file manager")
+    }
+}
+
 pub fn commands() -> Vec<Command> {
     use Group::*;
     let c = |id, action, group, name, defaults: &[Combo]| Command { id, action, group, name, defaults: defaults.to_vec() };
-    vec![
+    let mut commands = vec![
         c("view", Action::View, Files, tr!("Просмотр", "View"), &[k(Key::F3)]),
         c("edit", Action::Edit, Files, tr!("Правка во внешнем редакторе", "Edit in external editor"), &[k(Key::F4)]),
         c("edit_builtin", Action::EditBuiltin, Files, tr!("Правка во встроенном редакторе", "Edit in built-in editor"), &[shift(Key::F4)]),
@@ -218,12 +226,14 @@ pub fn commands() -> Vec<Command> {
         c("find_duplicates", Action::FindDuplicates, Tools, tr!("Найти дубликаты фото и видео", "Find duplicate photos and videos"), &[]),
         c("terminal", Action::OpenTerminal, Tools, tr!("Терминал в текущей папке", "Terminal in current folder"), &[ctrl_shift(Key::P)]),
         c("connect", Action::Connect, Tools, tr!("Подключение к серверу", "Connect to a server"), &[ctrl(Key::K)]),
-        c("explorer", Action::OpenInExplorer, Tools, tr!("Открыть в Проводнике", "Open in Explorer"), &[]),
+        c("explorer", Action::OpenInExplorer, Tools, file_manager_label(), &[]),
         c("settings", Action::Settings, Tools, tr!("Настройки", "Settings"), &[]),
         c("command_finder", Action::CommandFinder, Tools, tr!("Поиск команд", "Command finder"), &[ctrl(Key::P)]),
         c("help", Action::Help, Tools, tr!("Справка", "Help"), &[k(Key::F1)]),
         c("quit", Action::Quit, Tools, tr!("Выход", "Exit"), &[k(Key::F10)]),
-    ]
+    ];
+    commands.retain(|cmd| cmd.action.supported_on_platform());
+    commands
 }
 
 /// Keys that always do the same thing and cannot be given to a command.
@@ -648,7 +658,9 @@ pub fn page(ui: &mut egui::Ui, overrides: &mut BTreeMap<String, String>, st: &mu
     if group.is_none() {
         ui.label(RichText::new(tr!("Ничего не найдено", "Nothing found")).size(13.0).color(MUTED()));
     }
-    *overrides = map.overrides();
+    // Keep bindings from other platforms intact when editing a shared profile.
+    overrides.retain(|id, _| !map.commands.iter().any(|cmd| cmd.id == id));
+    overrides.extend(map.overrides());
 }
 
 #[cfg(test)]
@@ -771,7 +783,8 @@ mod tests {
         let mut events = vec![ev(Modifiers::ALT)];
         assert_eq!(take_actions(&mut events, true), vec![Action::CalculateSizes], "works from the path box too");
         let mut events = vec![ev(Modifiers::COMMAND | Modifiers::ALT)];
-        assert_eq!(take_actions(&mut events, false), vec![Action::Properties]);
+        let expected = if cfg!(windows) { vec![Action::Properties] } else { vec![] };
+        assert_eq!(take_actions(&mut events, false), expected);
         let mut events = vec![ev(Modifiers::NONE)];
         assert!(take_actions(&mut events, false).is_empty(), "plain Enter stays «open»");
         assert_eq!(events.len(), 1);

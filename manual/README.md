@@ -6,11 +6,13 @@ Open **Help → User guide** with Monkey Commander running. The guide runs offli
 
 Use **A−** and **A+** in the toolbar to adjust chapter text from 14 to 24 px. **A** restores 17 px. The guide saves your preference and repaginates the binder and print view. The cover and contents keep their original lettering.
 
-1. Use Contents or a colored tab to open a chapter. Click the arrow beside a chapter in Contents to jump to any heading or subheading. Choose **Edit chapter** to open its Markdown file in Notepad on Windows.
+1. Use Contents or a colored tab to open a chapter. Click the arrow beside a chapter in Contents to jump to any heading or subheading. Choose **Edit chapter** to open its Markdown file. Windows uses Notepad. Linux checks `VISUAL`, then `EDITOR`, then the desktop file association.
 2. Save the file as UTF-8. The visible guide checks for changes every two seconds and keeps your place in the chapter.
 3. Use **Ctrl+F** to search, the arrow keys to turn pages, and Print to produce a paper copy or PDF.
 
-A debug build in this checkout reads [chapters](chapters/) directly. Installed and portable builds seed `%APPDATA%\Monkey Commander\manual\` with the bundled chapters and images on first use. After normalizing Windows line endings, the reader checks the filename and original SHA-256 digest against the lists for [0.14.0](0.14.0.sha256), [0.15.0](0.15.0.sha256), [0.16.0](0.16.0.sha256), [0.17.0](0.17.0.sha256) and [0.18.0](0.18.0.sha256). Only unchanged copies update automatically. Personal edits and additional chapters stay in place. Back up that directory before changing machines. To get a new bundled copy of a chapter you edited, move the edited file outside the chapters directory and reopen the guide after restarting the app.
+A debug build in this checkout reads [chapters](chapters/) directly. Installed and portable builds copy the bundled chapters and images into your profile on first use. The default guide folder is `%APPDATA%\Monkey Commander\manual` on Windows and `~/.config/Monkey Commander/manual` on Linux.
+
+After normalizing Windows line endings, the reader checks the filename and original SHA-256 digest against the lists for [0.14.0](0.14.0.sha256), [0.15.0](0.15.0.sha256), [0.16.0](0.16.0.sha256), [0.17.0](0.17.0.sha256), [0.18.0](0.18.0.sha256) and [0.18.1](0.18.1.sha256). Only unchanged copies update automatically. Personal edits and additional chapters stay in place. Back up that directory before changing machines. To get a new bundled copy of a chapter you edited, move the edited file outside the chapters directory and reopen the guide after restarting the app.
 
 ## Writing pages
 

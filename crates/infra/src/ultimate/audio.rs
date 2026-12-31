@@ -195,7 +195,7 @@ impl Shared {
 
 pub struct AudioReceiver {
     buffer: BufferControl,
-    destination: SocketAddrV4,
+    pub(super) endpoint: super::stream_socket::Endpoint,
     shared: Arc<Shared>,
     worker: Option<JoinHandle<()>>,
 }
@@ -217,7 +217,7 @@ impl AudioReceiver {
         waker: Waker,
         open: impl FnOnce() -> Result<S, String> + Send + 'static,
     ) -> Result<Self, String> {
-        let (socket, peer, destination) = super::stream_socket::bind(host, "audio", multicast)?;
+        let (socket, endpoint) = super::stream_socket::bind(host, "audio", multicast)?;
         let shared = Arc::new(Shared {
             monitor: Mutex::default(),
             status: Mutex::new(AudioStatus::Waiting),
@@ -242,7 +242,7 @@ impl AudioReceiver {
                     }
                 };
                 if started.send(Ok(output.buffer_control())).is_ok()
-                    && let Err(error) = receive(socket, peer, &state, &mut output)
+                    && let Err(error) = receive(socket, endpoint.peer, &state, &mut output)
                 {
                     state.report(AudioStatus::Failed(error));
                 }
@@ -252,7 +252,7 @@ impl AudioReceiver {
             .map_err(|_| "The audio output worker stopped during setup.")??;
         Ok(Self {
             buffer,
-            destination,
+            endpoint,
             shared,
             worker: Some(worker),
         })
@@ -265,7 +265,7 @@ impl AudioReceiver {
     }
 
     pub fn destination(&self) -> SocketAddrV4 {
-        self.destination
+        self.endpoint.destination
     }
 
     pub fn status(&self) -> AudioStatus {

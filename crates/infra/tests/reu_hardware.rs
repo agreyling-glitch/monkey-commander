@@ -326,7 +326,7 @@ fn roundtrip(exercise: Exercise) -> Result<(), String> {
     };
     let pinned = OnceCell::new();
     let exercise = || -> Result<String, String> {
-        const FRAME: usize = 32 * 1024;
+        const FRAME: usize = if cfg!(target_os = "linux") { 8192 } else { 32768 };
         if bytes.len() <= FRAME
             || bytes.len() as u64 != reu::capacity(&before)?
             || client.info()?.unique_id.as_deref() != Some(&id)

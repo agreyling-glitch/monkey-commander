@@ -5,11 +5,7 @@ pub(super) fn live_viewport_id(target: &UltimateTarget) -> egui::ViewportId {
     #[cfg(any(windows, target_os = "linux"))]
     if process::is_child() { return egui::ViewportId::ROOT; }
     // A Wi-Fi control connection can use a separate Ethernet endpoint for video.
-    let host = match &target.live {
-        remote::LiveRoute::Ethernet(host, _) => host,
-        _ => &target.site.host,
-    };
-    egui::ViewportId::from_hash_of(("ultimate-live-screen", host.to_ascii_lowercase(), target.http_port))
+    egui::ViewportId::from_hash_of(("ultimate-live-screen", target.live_host().to_ascii_lowercase(), target.http_port))
 }
 
 impl UltimateDialog {

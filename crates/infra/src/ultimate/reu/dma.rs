@@ -3,6 +3,10 @@
 use super::*;
 use std::fs::{self, File};
 
+// Keep the in-flight command short even on a congested Live View connection.
+#[cfg(target_os = "linux")]
+const CHUNK: usize = 8 * 1024;
+#[cfg(not(target_os = "linux"))]
 const CHUNK: usize = 32 * 1024;
 const LIMIT: usize = 1 << 24;
 
@@ -139,7 +143,11 @@ fn connect(site: &Site, firmware: &str) -> Result<TcpStream> {
     Ok(stream)
 }
 
-fn write_image(out: &mut impl Write, bytes: &[u8], monitor: &Monitor<'_>) -> Result<usize> {
+fn write_frames(
+    bytes: &[u8],
+    monitor: &Monitor<'_>,
+    mut send: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<usize> {
     if bytes.is_empty() || bytes.len() > LIMIT {
         return Err("Invalid DMA length.".into());
     }
@@ -156,11 +164,91 @@ fn write_image(out: &mut impl Write, bytes: &[u8], monitor: &Monitor<'_>) -> Res
         packet.extend_from_slice(&((chunk.len() + 3) as u16).to_le_bytes());
         packet.extend_from_slice(&(offset as u32).to_le_bytes()[..3]);
         packet.extend_from_slice(chunk);
-        out.write_all(&packet)
-            .map_err(|e| format!("DMA failed at expansion offset {offset}: {e}"))?;
+        send(&packet).map_err(|e| format!("DMA failed at expansion offset {offset}: {e}"))?;
         monitor.bytes((offset + chunk.len()) as u64, bytes.len() as u64);
     }
     Ok(bytes.len())
+}
+
+#[cfg(any(test, not(target_os = "linux")))]
+fn write_image(out: &mut impl Write, bytes: &[u8], monitor: &Monitor<'_>) -> Result<usize> {
+    write_frames(bytes, monitor, |packet| {
+        out.write_all(packet).map_err(|e| e.to_string())
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_dma(
+    mut stream: TcpStream,
+    firmware: &str,
+    bytes: &[u8],
+    monitor: &Monitor<'_>,
+) -> Result<usize> {
+    let sent = write_image(&mut stream, bytes, monitor)?;
+    monitor.stage(format!(
+        "Waiting for the Ultimate after sending {sent} of {} bytes…",
+        bytes.len()
+    ));
+    identify(&mut stream, firmware)?;
+    Ok(sent)
+}
+
+#[cfg(target_os = "linux")]
+fn send_dma(
+    stream: TcpStream,
+    firmware: &str,
+    bytes: &[u8],
+    monitor: &Monitor<'_>,
+) -> Result<usize> {
+    // The initial identification keeps its short timeout. A reply behind a slow
+    // write needs more time, even if the user cancelled during that command.
+    send_ordered(stream, firmware, bytes, monitor, Duration::from_secs(30))
+}
+
+#[cfg(target_os = "linux")]
+fn send_ordered(
+    mut stream: TcpStream,
+    firmware: &str,
+    bytes: &[u8],
+    monitor: &Monitor<'_>,
+    timeout: Duration,
+) -> Result<usize> {
+    use socket2::SockRef;
+
+    // A successful write_all only enqueues bytes. Without a reply between
+    // commands, the final query can time out behind a large Linux send queue.
+    // If a command fails, discard unsent data on close instead of leaving TCP
+    // to transmit in the background after the transfer lock is released.
+    stream
+        .set_nodelay(true)
+        .and_then(|()| stream.set_read_timeout(Some(timeout)))
+        .and_then(|()| SockRef::from(&stream).set_linger(Some(Duration::ZERO)))
+        .map_err(|e| format!("Cannot prepare the DMA connection: {e}"))?;
+    let start = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let mut acknowledged = 0;
+    let result = write_frames(bytes, monitor, |packet| {
+        let frame = Instant::now();
+        stream.write_all(packet).map_err(|e| e.to_string())?;
+        // IDENTIFY is ordered on this connection. It bounds the outstanding
+        // writes but cannot replace the independent full FTP comparison.
+        identify(&mut stream, firmware)?;
+        slowest = slowest.max(frame.elapsed());
+        acknowledged += packet.len() - 7;
+        Ok(())
+    });
+    monitor.diagnostic(format!(
+        "DMA · Ordered replies for {acknowledged} of {} bytes in {} ms. Longest completed command {} ms.",
+        bytes.len(), start.elapsed().as_millis(), slowest.as_millis()
+    ));
+    let sent = result.map_err(|error| {
+        format!("{error} The last DMA command is unconfirmed. Keep the C64 idle and check that memory is stable before restoring.")
+    })?;
+    // All submitted commands received replies, including on normal cancellation.
+    SockRef::from(&stream)
+        .set_linger(None)
+        .map_err(|e| format!("Cannot finish the DMA connection: {e}"))?;
+    Ok(sent)
 }
 
 pub(super) fn compare(expected: &[u8], actual: &[u8]) -> Result<()> {
@@ -395,7 +483,7 @@ fn write_locked(
     let original = wanted.clone();
     let count = plan.prepare(&mut wanted)?;
     let _activity = client.activity().map_err(|e| e.to_string())?;
-    let mut stream = connect(site, &expected.firmware)?;
+    let stream = connect(site, &expected.firmware)?;
     let root = Remote::open(site.clone(), "/".into()).map_err(|e| e.to_string())?;
     active(&root, client)?;
     monitor.check()?;
@@ -408,13 +496,7 @@ fn write_locked(
     monitor.stage(format!("DMA {operation} · Sending bytes to {label}…"));
     monitor.check()?;
     let transfer = || -> Result<String> {
-        let sent = write_image(&mut stream, &wanted[..count], monitor)?;
-        monitor.stage(format!(
-            "Waiting for the Ultimate after sending {sent} of {count} bytes…"
-        ));
-        // A second reply on the same ordered connection follows all DMA commands.
-        identify(&mut stream, &expected.firmware)?;
-        drop(stream);
+        let sent = send_dma(stream, &expected.firmware, &wanted[..count], monitor)?;
         monitor
             .check()
             .map_err(|e| format!("{e} Sent {sent} of {count} bytes. Verification incomplete."))?;
@@ -443,9 +525,67 @@ fn write_locked(
     ))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn linux_image_round_trip(dir: &Path) {
+        let monitor = Monitor::default();
+        let size = 128 * 1024;
+        for (setting, mode, extension) in [
+            ("Enabled", Mode::Reu, "REU"),
+            ("GeoRAM Mode", Mode::GeoRam, "georam"),
+        ] {
+            let config: Snapshot = serde_json::from_value(serde_json::json!({
+                "version":1,"product":"C64 Ultimate","firmware":"1.2.1","created":"","name":"","description":"",
+                "settings":{"REU Settings":{"RAM Expansion Unit":setting,"REU Size":"128 KB"}}
+            })).unwrap();
+            let path = dir.join(format!("Mémoire 1.{extension}"));
+            let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            let save = |bytes: &[u8], replace| {
+                download(bytes, &path, bytes.len() as u64, replace, &monitor, || {
+                    Ok(())
+                })
+            };
+            save(&data, false).unwrap();
+            assert!(save(b"keep", false).is_err());
+            let backup = Image::local(&path, &config, &monitor).unwrap();
+            assert_eq!(backup.bytes, data);
+            assert!(backup.can_restore(mode, size));
+            assert!(backup.can_restore(Mode::Disabled, size));
+            assert!(!backup.can_restore(mode, size * 2));
+            save(b"short", true).unwrap();
+            let short = Image::local(&path, &config, &monitor).unwrap();
+            assert!(!short.can_restore(mode, size));
+            let mut restored = vec![0; size as usize];
+            WritePlan::Load(&backup).prepare(&mut restored).unwrap();
+            assert_eq!(restored, data);
+            fs::remove_file(path).unwrap();
+            assert_eq!(dir.read_dir().unwrap().count(), 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_local_expansion_images_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        linux_image_round_trip(dir.path());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable mounted GVfs SMB share in MC_REU_SMB_TEST_DIR"]
+    fn linux_smb_expansion_images_round_trip() {
+        let root = std::env::var_os("MC_REU_SMB_TEST_DIR").unwrap();
+        assert!(crate::fsops::linux_smb::on_share(Path::new(&root)));
+        let dir = tempfile::tempdir_in(root).unwrap();
+        linux_image_round_trip(dir.path());
+        dir.close().unwrap();
+    }
 
     #[test]
     #[ignore = "requires MC_REU_HOST, MC_REU_DEVICE_ID and MC_GEORAM_REFERENCE. Remote readback only"]

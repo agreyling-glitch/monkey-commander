@@ -214,7 +214,7 @@ struct Output {
 }
 
 pub struct VideoReceiver {
-    destination: SocketAddrV4,
+    pub(super) endpoint: super::stream_socket::Endpoint,
     output: Arc<Mutex<Output>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
@@ -233,9 +233,9 @@ impl VideoReceiver {
     }
 
     fn listen(host: &str, waker: Waker, multicast: bool) -> Result<Self, String> {
-        let (socket, peer, destination) = super::stream_socket::bind(host, "video", multicast)?;
+        let (socket, endpoint) = super::stream_socket::bind(host, "video", multicast)?;
         let output = Arc::new(Mutex::new(Output {
-            silent_peer: Some(peer),
+            silent_peer: Some(endpoint.peer),
             ..Output::default()
         }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -244,7 +244,7 @@ impl VideoReceiver {
         let worker = thread::Builder::new()
             .name("ultimate-video-udp".into())
             .spawn(move || {
-                if let Err(e) = receive(socket, peer, &worker_output, &worker_stop, &waker) {
+                if let Err(e) = receive(socket, endpoint.peer, &worker_output, &worker_stop, &waker) {
                     worker_output.lock().unwrap().error =
                         Some(format!("Ultimate video receive failed: {e}"));
                     waker.wake();
@@ -252,7 +252,7 @@ impl VideoReceiver {
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            destination,
+            endpoint,
             output,
             stop,
             worker: Some(worker),
@@ -266,7 +266,7 @@ impl VideoReceiver {
     }
 
     pub fn destination(&self) -> SocketAddrV4 {
-        self.destination
+        self.endpoint.destination
     }
 
     pub(super) fn silent_peer(&self) -> Option<Ipv4Addr> {

@@ -8,7 +8,7 @@ Use copies in a folder called `C64 Lab`. Projects 1–3 need no C64. Check the t
 
 The pictures use example folders. Some screenshots show the earlier name “Live screen” for Live View. In the interactive guide, click a picture to enlarge it. Match the numbers on the picture to the notes underneath.
 
-**Windows keys** appear in bold. **RETURN** means the key on the Commodore. In a captured Live View, the PC’s **Enter** sends RETURN. **Esc** releases capture. An arrow between menu names means choose them in order.
+**PC keys** appear in bold. **RETURN** means the key on the Commodore. In a captured Live View, the PC’s **Enter** sends RETURN. **Esc** releases capture. An arrow between menu names means choose them in order.
 
 ## 1 · Practice a batch rename
 
@@ -170,7 +170,7 @@ If the snapshot requires a live load, follow **Freeze a game → Live restore wi
 
 ## 9 · Keep ten seconds of a longer replay
 
-**Result** — A short MP4 with an original soundtrack and a matching preview. This exercise needs a moving picture and incoming sound. Use your own material.
+**Result** — A short video with its original soundtrack and a matching preview. Look for an MKV on Linux or an MP4 on Windows. This exercise needs a moving picture and incoming sound. Use your own material.
 
 1. **Prepare**
    Select **Original C64 output** and **Original stereo** in Recording settings. Turn on **Capture → Instant replay**, choose the folder and allow more than ten seconds to accumulate.

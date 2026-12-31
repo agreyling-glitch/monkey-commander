@@ -1858,6 +1858,11 @@ fn gaming_mode_restores_the_window_and_keeps_menu_keys_local() {
     v.frame(game_key(Key::ArrowDown,false));
     v.frame(game_key(Key::Enter,false));
     v.wait(|v|v.labels.contains_key(tr!("Поменять порты","Swap ports")));
+    v.frame(game_key(Key::Enter,false));
+    v.wait(|v|v.labels.contains_key(tr!("Клавиши","Keyboard")));
+    assert_eq!(v.labels.contains_key("XInput 1"), cfg!(windows));
+    v.frame(game_key(Key::Escape,false));
+    v.wait(|v|v.labels.contains_key(tr!("Поменять порты","Swap ports")));
     v.frame(game_key(Key::Escape,false));
     v.wait(|v|v.labels.contains_key(tr!("Продолжить","Resume")));
     v.frame(game_key(Key::Escape,false));
@@ -2171,6 +2176,7 @@ fn joystick_compact_panel_keeps_both_port_buttons_visible() {
     v.open_page(tr!("Джойстик", "Joystick"));
     v.wait(|v|v.labels.contains_key(tr!("Клавиши","Keyboard keys")));
     v.frame(vec![]);
+    assert_eq!(v.labels.contains_key("XInput 1"), cfg!(windows));
     for label in [tr!("Порт 1","Port 1"),tr!("Порт 2","Port 2"),tr!("Клавиши","Keyboard keys")] {
         let point = v.labels[label];
         assert!(point.x > 0. && point.x < v.size.x-18. && point.y < v.size.y, "{label} at {point:?}");

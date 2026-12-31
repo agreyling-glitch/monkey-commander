@@ -3,7 +3,7 @@
 param([switch]$KeepFixture)
 
 $ErrorActionPreference = 'Stop'
-$testVersion = '0.18.1'
+$testVersion = '0.19.0'
 function cargo { @{ packages = @(@{ name = 'monkey-commander'; version = $testVersion }) } | ConvertTo-Json -Compress -Depth 3 }
 $LASTEXITCODE = 0
 function wrangler { throw 'Staging must never call Wrangler.' }

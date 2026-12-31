@@ -316,6 +316,122 @@ fn a_rejected_video_start_preserves_the_firmware_error() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn live_view_retries_direct_streams_before_switching_to_multicast() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::Arc;
+
+    let (client, listener) = listener();
+    let (audio_started, wait_for_audio) = std::sync::mpsc::channel();
+    let server = thread::spawn(move || {
+        let ok = || respond(&listener, "200 OK", r#"{"errors":[]}"#);
+        for kind in ["video", "audio"] {
+            let first = respond(
+                &listener,
+                "404 Not Found",
+                r#"{"errors":["Network Host Resolve Error"]}"#,
+            );
+            let second = ok();
+            assert_eq!(first.line, second.line, "must reuse the same {kind} listener");
+            for start in [first, second] {
+                assert!(start.line.starts_with(&format!("PUT /v1/streams/{kind}:start?ip=127.0.0.1:")));
+            }
+        }
+        audio_started.send(()).unwrap();
+        assert_eq!(ok().line, "PUT /v1/streams/audio:stop HTTP/1.1");
+        assert_eq!(ok().line, "PUT /v1/streams/video:stop HTTP/1.1");
+    });
+    let mut preview = LiveVideo::start_with_audio(
+        Arc::new(client),
+        "127.0.0.1".into(),
+        Waker::noop(),
+        audio::AudioReceiver::bind_for_test,
+    )
+    .unwrap();
+    wait_for_audio.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(preview.status(), VideoStatus::Waiting);
+    assert!(!preview.is_multicast());
+    preview.shutdown();
+    assert_eq!(preview.status(), VideoStatus::Stopped);
+    server.join().unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_view_does_not_retry_a_rejected_start_after_stop() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::Arc;
+
+    let (client, listener) = listener();
+    let mut preview =
+        LiveVideo::start(Arc::new(client), "127.0.0.1".into(), Waker::noop()).unwrap();
+    let (mut stream, _) = listener.accept().unwrap();
+    let start = read_request(&stream);
+    assert!(start.line.starts_with("PUT /v1/streams/video:start?ip=127.0.0.1:"));
+    preview.stop();
+    let reply = r#"{"errors":["Network Host Resolve Error"]}"#;
+    write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+    drop(stream);
+    preview.shutdown();
+    assert_eq!(preview.status(), VideoStatus::Stopped);
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_view_stops_instead_of_retrying_a_truncated_start_reply() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::Arc;
+
+    let (client, listener) = listener();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let start = read_request(&socket);
+        assert!(start.line.starts_with("PUT /v1/streams/video:start?ip=127.0.0.1:"));
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{").unwrap();
+        drop(socket);
+        respond(&listener, "200 OK", r#"{"errors":[]}"#)
+    });
+    let mut preview =
+        LiveVideo::start(Arc::new(client), "127.0.0.1".into(), Waker::noop()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while preview.status() == VideoStatus::Starting {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    preview.shutdown();
+    assert!(matches!(preview.status(), VideoStatus::Failed(_)));
+    assert_eq!(server.join().unwrap().line, "PUT /v1/streams/video:stop HTTP/1.1");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_view_never_retries_a_mixed_resolution_error() {
+    use live::{LiveVideo, VideoStatus};
+    use monkey_commander_core::Waker;
+    use std::sync::Arc;
+
+    let (client, server) = mock(
+        "404 Not Found",
+        r#"{"errors":["Network Host Resolve Error","Stream busy"]}"#,
+    );
+    let mut preview =
+        LiveVideo::start(Arc::new(client), "127.0.0.1".into(), Waker::noop()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while preview.status() == VideoStatus::Starting {
+        assert!(std::time::Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    preview.shutdown();
+    assert!(matches!(preview.status(), VideoStatus::Failed(e) if e.contains("Stream busy")));
+    server.join().unwrap();
+}
+
 #[test]
 fn video_uses_local_multicast_when_the_firmware_cannot_resolve_the_receiver() {
     use live::{LiveVideo, VideoStatus};
@@ -331,6 +447,15 @@ fn video_uses_local_multicast_when_the_firmware_cannot_resolve_the_receiver() {
             "404 Not Found",
             r#"{"errors":["Network Host Resolve Error"]}"#,
         );
+        #[cfg(target_os = "linux")]
+        {
+            let retry = respond(
+                &listener,
+                "404 Not Found",
+                r#"{"errors":["Network Host Resolve Error"]}"#,
+            );
+            assert!(retry.line.starts_with("PUT /v1/streams/video:start?ip=127.0.0.1:"));
+        }
         let ok = || respond(&listener, "200 OK", r#"{"errors":[]}"#);
         let video = ok();
         let audio = ok();

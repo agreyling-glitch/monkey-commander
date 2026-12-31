@@ -82,6 +82,12 @@ pub enum JoystickSource {
 }
 
 impl JoystickSource {
+    // Imported profiles keep their original bindings, even on a PC where the
+    // input backend isn't available. Only offer sources that can be assigned.
+    pub(crate) fn assignable(self) -> bool {
+        cfg!(windows) || !matches!(self, Self::Pad(_))
+    }
+
     fn parse(value: &str) -> Self {
         match value {
             "keys" => Self::Keys,

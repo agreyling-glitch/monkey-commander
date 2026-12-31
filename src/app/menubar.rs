@@ -266,12 +266,18 @@ impl MonkeyCommanderApp {
                 out.item(Glyph::Trash, delete_label(&self.ap_ref().path), "F8 / Del", has_targets, Action::Delete);
                 out.item(Glyph::Trash, tr!("Удалить навсегда", "Delete permanently"), "Shift+Del", has_targets, Action::DeletePermanent);
                 out.group(tr!("Дополнительно", "More"));
-                if cfg!(windows) { out.item(Glyph::Folder, tr!("Открыть в Проводнике", "Open in Explorer"), "", !is_pc, Action::OpenInExplorer); }
+                if cfg!(windows) || can_open_folder_externally(&self.ap_ref().path) {
+                    out.item(Glyph::Folder, hotkeys::file_manager_label(), "", !is_pc, Action::OpenInExplorer);
+                }
                 out.item(Glyph::Info, tr!("Свойства", "Properties"), "Ctrl+Alt+Enter", has_cur || !is_pc, Action::Properties);
                 out.item(Glyph::Close, tr!("Выход", "Exit"), "F10", true, Action::Quit);
             }
             Menu::Edit => {
-                out.group(tr!("Буфер обмена", "Clipboard"));
+                out.group(if Action::ClipboardCopy.supported_on_platform() {
+                    tr!("Буфер обмена", "Clipboard")
+                } else {
+                    tr!("История", "History")
+                });
                 out.item(Glyph::ArrowLeft, tr!("Отменить", "Undo"), "Ctrl+Z", has_undo, Action::UndoDelete);
                 out.item(Glyph::Copy, tr!("Копировать", "Copy"), "Ctrl+C", has_targets, Action::ClipboardCopy);
                 out.item(Glyph::Scissors, tr!("Вырезать", "Cut"), "Ctrl+X", has_targets, Action::ClipboardCut);
@@ -366,7 +372,7 @@ impl MonkeyCommanderApp {
                 out.item(Glyph::AboutMonkey, tr!("О программе Monkey Commander", "About Monkey Commander"), "", true, Action::About);
             }
         }
-        out
+        out.for_platform()
     }
 
     pub(super) fn request_update_check(&mut self, _ctx: &egui::Context) {

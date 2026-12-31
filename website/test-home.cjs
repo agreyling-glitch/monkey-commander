@@ -1,11 +1,12 @@
-// Run against a local Wrangler preview of the staged site.
+// Run against a local Wrangler preview, or pass --public after deployment.
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { readFile } = require('node:fs/promises');
 const { join } = require('node:path');
 const { chromium } = require('playwright');
 
-const base = 'http://127.0.0.1:8787/';
+const published = process.argv.includes('--public');
+const base = published ? 'https://commander.monkeytactics.com/' : 'http://127.0.0.1:8787/';
 
 async function check(page) {
     const errors = [];
@@ -29,10 +30,16 @@ async function check(page) {
         if (!url.startsWith(base)) return route.abort();
         const file = files.find(name => url === base + 'downloads/' + name);
         if (!file) return route.continue();
-        // Check the actual Worker redirect, then substitute the local package without contacting R2.
+        // Only follow a verified release redirect when testing the public deployment.
         const redirect = await route.fetch({ maxRedirects: 0 });
         assert.equal(redirect.status(), 302, file);
-        assert.equal(redirect.headers().location, 'https://downloads.monkeytactics.com/monkey-commander/v' + version + '/' + file);
+        const destination = redirect.headers().location;
+        assert.equal(destination, 'https://downloads.monkeytactics.com/monkey-commander/v' + version + '/' + file);
+        if (published) {
+            const response = await page.request.get(destination, { maxRedirects: 0 });
+            assert.equal(response.status(), 200, file);
+            return route.fulfill({ response });
+        }
         return route.fulfill({
             path: join(__dirname, 'downloads', file),
             headers: { 'Content-Disposition': 'attachment; filename="' + file + '"' }
@@ -88,19 +95,20 @@ async function check(page) {
             assert.equal(await find(section + ' a[href="#whats-new"]').textContent(), releaseTitle);
         }
         assert.equal((await find('.mc-foot-first').textContent()).trim(), 'New in ' + version);
-        if (version === '0.18.1') {
-            await find('.mc-brand').click();
-            await find('.mc-landscape a[href="#whats-new"]').click();
-            await find('#whats-new').waitFor();
-            assert.match(await find('#whats-new > .mc-sub').first().innerText(), /uninstall.*Windows.*firewall rules/);
-            assert.match(await find('#whats-new > h3').first().innerText(), /0\.18\.0/);
+        await find('.mc-brand').click();
+        await find('.mc-landscape a[href="#whats-new"]').click();
+        await find('#whats-new').waitFor();
+        if (version === '0.19.0') {
+            const news = await find('#whats-new').innerText();
+            assert.match(news, /Linux x86-64.*REU and GeoRAM.*mounted SMB share/);
+            assert.match(news, /Saved backups…/);
+            assert.match(news, /retries the direct connection.*X11.*taskbar icon/);
         }
-        assert.match(await find('#whats-new').innerText(), /Linux x86-64/);
         for (const [id, detail] of [
+            ['expansion-memory', 'Saved backups…'],
             ['install', 'Linux x86-64'],
             ['connect', 'Scan again'],
-            ['live-profiles', 'Performance diagnostics'],
-            ['quick-commands', 'Wait for READY']
+            ['live-profiles', 'Performance diagnostics']
         ]) {
             await find('#whats-new a[href="#' + id + '"]').click();
             await find('#' + id).filter({ hasText: detail }).waitFor();
@@ -117,7 +125,7 @@ async function check(page) {
         const button = find('[aria-controls="package-' + panel + '"]');
         await details.waitFor();
         assert.equal(await button.getAttribute('aria-pressed'), 'true');
-        if (version === '0.18.1') {
+        if (version === '0.19.0') {
             const fix = find('#download p').filter({ hasText: 'uninstall Monkey Commander 0.18.0' });
             assert.equal(await fix.isVisible(), panel === 'msi');
         }
@@ -125,9 +133,17 @@ async function check(page) {
             const note = find('#download p').filter({ hasText: 'REU and GeoRAM' });
             assert.equal(await note.isVisible(), panel === 'linux');
             if (panel === 'linux') {
-                assert.match(await note.innerText(), /Ultimate storage.*Windows.*SMB share.*saved backups/);
+                assert.match(await note.innerText(), /SMB share.*Ctrl\+K → SMB.*mounted folder/);
                 await note.locator('a[href="#expansion-memory"]').click();
-                await find('#expansion-memory').filter({ hasText: 'Ultimate storage…' }).waitFor();
+                const expansion = find('#expansion-memory');
+                await expansion.waitFor();
+                const instructions = await expansion.innerText();
+                for (const phrase of ['Ultimate FTP pane', 'Live View', 'Save image…', 'Save GeoRAM image…',
+                    'PC or SMB share…', 'Ultimate storage…', 'Saved backups…', 'Back up, restore and verify',
+                    'Stream → Stop stream', 'Cancel transfer', 'current DMA command']) {
+                    assert(instructions.includes(phrase), phrase);
+                }
+                assert.doesNotMatch(instructions, /On Windows,|Windows also lets you|Use Windows to/);
                 await page.goBack();
                 await details.waitFor();
             }
@@ -156,7 +172,7 @@ async function check(page) {
         assert(await find('#package-' + next.panel).isVisible());
     }
 
-    const installed = version === '0.18.1' ? '0.18.0' : hasLinux ? '0.17.0' : version;
+    const installed = version === '0.19.0' ? '0.18.1' : hasLinux ? '0.17.0' : version;
     await page.goto(base + '?installed=' + installed + '#download');
     await find('#package-msi').waitFor();
     const message = hasLinux ? 'Monkey Commander ' + version + ' is available' : "You're up to date";
@@ -175,9 +191,32 @@ async function check(page) {
     assert.equal(await find('.mc-menu svg:visible').count(), 1);
     assert(await find('#navigation').isHidden());
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (hasLinux) await checkPlatformHelp(page);
     await checkPrivacy(page);
     await checkAssembly64(page);
     assert.deepEqual(errors, []);
+}
+
+async function checkPlatformHelp(page) {
+    for (const [topic, ...details] of [
+        ['install', /Linux x86-64.*Check for updates.*browser.*Windows x64.*Windows Setup/s],
+        ['file-tools', /Linux.*Enter.*File → Open in file manager/],
+        ['vice', /x64sc or x64 on Linux/, /x64sc\.exe or x64\.exe on Windows/],
+        ['live-profiles', /Windows.*Configure firewall/, /Linux.*firewall settings/, /one ping.*retries.*multicast/, /X11.*taskbar.*Wayland/],
+        ['quick-commands', /Wait for READY/],
+        ['joystick', /Keyboard keys.*Space/, /Windows.*XInput.*Linux.*keyboard/, /1351 mouse/],
+        ['recording', /MP4 on Windows.*MKV on Linux/, /animated GIF/],
+        ['file-panes', /F5.*F6/, /SMB.*Linux.*new name/],
+        ['archives', /PDF.*Windows.*Linux.*F5.*Enter/],
+        ['c64-ultimate', /Windows.*MP4.*Linux.*MKV/]
+    ]) {
+        await page.goto(base + '#' + topic);
+        const section = page.locator('#' + topic);
+        await section.waitFor();
+        const text = await section.innerText();
+        for (const detail of details) assert.match(text, detail, topic);
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), topic);
+    }
 }
 
 async function checkAssembly64(page) {
@@ -240,6 +279,8 @@ async function checkPrivacy(page) {
         }
     }
     assert.equal(await page.locator('link[rel=canonical]').getAttribute('href'), 'https://commander.monkeytactics.com/privacy');
+    assert.match(await page.locator('#local-data').innerText(), /Windows and Linux.*crash\.log.*settings folder/);
+    assert.match(await page.locator('#remove').innerText(), /~\/\.cache\/Monkey Commander\/HVSC.*XDG_CACHE_HOME/);
     const sections = page.locator('main article section');
     const anchors = await page.locator('main nav a').evaluateAll(nodes => nodes.map(a => a.hash));
     assert(anchors.includes('#contact'));

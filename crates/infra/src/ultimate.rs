@@ -919,6 +919,8 @@ struct ReplyError {
 #[derive(PartialEq, Eq)]
 enum ReplyKind {
     TransientRead,
+    #[cfg(target_os = "linux")]
+    ConnectTimeout,
     Other,
     Incomplete,
     Firmware { status: u16, errors: Vec<String> },

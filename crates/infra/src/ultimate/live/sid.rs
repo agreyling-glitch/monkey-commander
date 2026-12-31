@@ -123,15 +123,15 @@ impl Listener {
         self.decoder.probe.as_ref().map(|p| &p.report)
     }
 
-    pub(super) fn bind(host: &str, multicast: bool) -> Result<(SocketAddrV4, Self), String> {
-        let (socket, peer, address) =
+    pub(super) fn bind(host: &str, multicast: bool) -> Result<(Endpoint, Self), String> {
+        let (socket, endpoint) =
             crate::ultimate::stream_socket::bind(host, "debug", multicast)?;
         let now = Instant::now();
         Ok((
-            address,
+            endpoint,
             Self {
                 socket,
-                peer,
+                peer: endpoint.peer,
                 decoder: Decoder::default(),
                 received: now,
                 published: now,

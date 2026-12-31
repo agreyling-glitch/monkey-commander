@@ -55,7 +55,7 @@
         "description": "Manage files on your computer and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": ["Windows", "Linux"],
-        "softwareVersion": "0.18.1",
+        "softwareVersion": "0.19.0",
         "publisher": {
           "@type": "Organization",
           "name": "Monkey Tactics"
@@ -147,8 +147,8 @@
                 <a class="mc-cta mc-outline" href="#portable"><svg aria-hidden="true"><use href="#icon-package"/></svg>Portable ZIP</a>
                 <a class="mc-cta mc-outline" href="#linux"><svg aria-hidden="true"><use href="#icon-archive"/></svg>Linux</a>
               </div>
-              <div class="mc-meta"><span>v0.18.1</span><b>·</b><span data-platforms>Windows x64 · Linux x86-64</span><b>·</b><span>Free<span class="mc-code-end"> · MIT</span></span></div>
-              <a class="mc-link" href="#whats-new">What’s new in 0.18.1<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
+              <div class="mc-meta"><span>v0.19.0</span><b>·</b><span data-platforms>Windows x64 · Linux x86-64</span><b>·</b><span>Free<span class="mc-code-end"> · MIT</span></span></div>
+              <a class="mc-link" href="#whats-new">What’s new in 0.19.0<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             </div>
           </div>
           <div class="mc-tour-intro" hidden>
@@ -191,7 +191,7 @@
             <div>
               <div class="mc-label">Live View</div>
               <h2>Play on the real thing.</h2>
-              <p class="mc-sub">Your Ultimate runs the game. Monkey Commander shows the live picture, plays stereo sound and sends your keyboard and gamepad input over the network.</p>
+              <p class="mc-sub">Your Ultimate runs the game. Watch the live picture, hear stereo sound and play with your PC keyboard or mouse. On Windows you can also use a gamepad.</p>
               <a class="mc-link" href="#live-profiles">Set up Live View<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             </div>
             <a class="mc-photo" href="assets/live-screen.png" data-title="Live View" aria-label="Enlarge Live View screenshot">
@@ -231,16 +231,16 @@
         </section>
         <section class="mc-view" id="whats-new">
           <a class="mc-back" href="#main"><svg aria-hidden="true"><use href="#icon-back"/></svg>Home</a>
-          <div class="mc-line"><h2 id="release-heading">What’s new in 0.18.1</h2><a class="mc-link" href="changelog.html">Full changelog<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
-          <p class="mc-sub">You can now uninstall Monkey Commander on Windows even if you never added the optional Live screen firewall rules or already removed them.</p>
-          <h3>Linux and C64 highlights from 0.18.0</h3>
-          <p class="mc-sub">On Linux x86-64, browse SMB shares, save connection passwords in your desktop keyring and restore local files from the Trash with Ctrl+Z.</p>
-          <p class="mc-sub">On Windows and Linux, see each Ultimate’s Ethernet and Wi-Fi addresses together. Open a separate Live View window for each C64 and let Quick Commands wait for the BASIC prompt before sending RUN.</p>
+          <div class="mc-line"><h2 id="release-heading">What’s new in 0.19.0</h2><a class="mc-link" href="changelog.html">Full changelog<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
+          <p class="mc-sub">On Linux x86-64, save and load REU and GeoRAM images on your PC or a mounted SMB share. Open the REU window from the Ultimate FTP pane or Live View.</p>
+          <p class="mc-sub">Before writing, Monkey Commander backs up the entire expansion. It verifies every byte afterwards. To recover an earlier image, choose <strong>Saved backups…</strong> in the load menu.</p>
+          <h3>Live View on Linux</h3>
+          <p class="mc-sub">If the Ultimate can’t find your PC’s address, Live View retries the direct connection automatically. You can leave FTP connected. On Linux Mint with X11, each viewer’s taskbar icon now shows a chip in the connection’s colour.</p>
           <div class="mc-chips">
+            <a class="mc-link" href="#expansion-memory">Back up REU or GeoRAM<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#install">Install on Linux<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#connect">Find your C64<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#live-profiles">Set up Live View<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
-            <a class="mc-link" href="#quick-commands">Wait for READY<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
           </div>
           <h3>Five tools from 0.17.0, now on Linux too</h3>
           <div class="mc-tabstrip" role="group" aria-label="Explore tools from 0.17.0" hidden>
@@ -314,14 +314,14 @@
             <a class="mc-link" href="#protection">Safe Mode and verified transfers<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#disk-sets">Disk sets<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#vice">Play in VICE<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
-            <a class="mc-link" href="#download">Get 0.18.1<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
+            <a class="mc-link" href="#download">Get 0.19.0<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
           </div>
         </section>
         <section class="mc-view" id="download">
           <a class="mc-back" href="#main"><svg aria-hidden="true"><use href="#icon-back"/></svg>Home</a>
           <div class="mc-label"><i class="mc-stripes"></i><span data-platforms>Windows x64 · Linux x86-64</span><span class="mc-code-end">· Free · MIT</span></div>
           <h2>Download Monkey Commander</h2>
-          <p class="mc-sub">Version 0.18.1 <b>·</b> Choose a package to see its file details.</p>
+          <p class="mc-sub">Version 0.19.0 <b>·</b> Choose a package to see its file details.</p>
           <div class="mc-options" role="group" aria-label="Choose your package" hidden>
             <button type="button" class="mc-option" aria-pressed="true" aria-controls="package-msi" data-hash="download">
               <svg aria-hidden="true"><use href="#icon-windows"/></svg>
@@ -346,7 +346,7 @@
             <p class="mc-sub">If Windows couldn’t uninstall Monkey Commander 0.18.0, run this installer to update your existing copy. You can then uninstall it from Windows Settings.</p>
             <div class="mc-digest">
               <strong><svg aria-hidden="true"><use href="#icon-check"/></svg>monkey-commander-windows-x64.msi</strong>
-              <code>SHA-256  <span data-digest="msi">30d8a9f8933d77cc3258af75cb99721b21bb2dc73af17fcc1a4782d3e577ccbd</span></code>
+              <code>SHA-256  <span data-digest="msi">f703ce6e6618a63369ed42aeb7bf5358c98945cf7bec93130d07cf3b171b6ad5</span></code>
             </div>
             <div class="mc-chips">
               <a class="mc-cta mc-primary" href="downloads/monkey-commander-windows-x64.msi" download><svg aria-hidden="true"><use href="#icon-download"/></svg>Download Windows installer</a>
@@ -356,7 +356,7 @@
           <div id="package-zip">
             <div class="mc-digest" id="portable">
               <strong><svg aria-hidden="true"><use href="#icon-check"/></svg>monkey-commander-windows-x64.zip</strong>
-              <code>SHA-256  <span data-digest="zip">9d372a6a43dce621e06a4ec92e75627600ff4d8e34f35d17b88f662609b749fd</span></code>
+              <code>SHA-256  <span data-digest="zip">a4b1acf95fc2db85e9e5389f8bd9e46659f7281652ba35121e5a15a684297756</span></code>
             </div>
             <div class="mc-chips">
               <a class="mc-cta mc-primary" href="downloads/monkey-commander-windows-x64.zip" download><svg aria-hidden="true"><use href="#icon-download"/></svg>Download portable ZIP</a>
@@ -364,10 +364,10 @@
             </div>
           </div>
           <div id="package-linux">
-            <p class="mc-sub">On Linux, you can configure <a href="#expansion-memory">REU and GeoRAM</a> and load images from Ultimate storage. Use Windows to save raw images, load them from your PC or an SMB share, or browse saved backups.</p>
+            <p class="mc-sub">To save or load <a href="#expansion-memory">REU and GeoRAM</a> images on an SMB share, connect with <strong>Ctrl+K → SMB</strong> and choose the mounted folder in the file dialog.</p>
             <div class="mc-digest" id="linux">
               <strong><svg aria-hidden="true"><use href="#icon-check"/></svg>monkey-commander-linux-x86_64.tar.gz</strong>
-              <code>SHA-256  <span data-digest="tar.gz">f8e51b247c0a0d93d0cb7f98266c5a8998f804dd8b1d818d1f929068711010a9</span></code>
+              <code>SHA-256  <span data-digest="tar.gz">cb8f7fff37576d1570e00e570a704fa1f3eec6121ca63e00d0dee10bec609b99</span></code>
             </div>
             <div class="mc-chips">
               <a class="mc-cta mc-primary" href="downloads/monkey-commander-linux-x86_64.tar.gz" download><svg aria-hidden="true"><use href="#icon-download"/></svg>Download Linux archive</a>
@@ -400,7 +400,7 @@
             <a href="#lighting">Set up lighting for a game<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a href="#tray">Control an Ultimate from the Windows tray<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a href="#ultimate-setup">Set up Wi-Fi wake<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
-            <a href="#joystick">Assign a gamepad or mouse<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
+            <a href="#joystick">Assign a keyboard, gamepad or mouse<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a href="#library-start">Build your Cover shelf<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a href="#library-sources">Update a collection in the Game Library<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a href="#missing-games">Locate a moved game or remove missing files<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
@@ -437,7 +437,7 @@
         </section>
         <section class="mc-view" id="user-guide">
           <a class="mc-back" href="#main"><svg aria-hidden="true"><use href="#icon-back"/></svg>Home</a>
-          <div class="mc-label"><i class="mc-stripes"></i>15 chapters · Version 0.18.1</div>
+          <div class="mc-label"><i class="mc-stripes"></i>15 chapters · Version 0.19.0</div>
           <h2>Monkey Commander User Guide</h2>
           <p class="mc-sub">Read the illustrated guide in your browser or save a copy for offline use. In Monkey Commander, choose <strong>Help → User guide</strong> for the edition included with your app.</p>
           <div class="mc-options">
@@ -447,7 +447,7 @@
             </a>
             <a class="mc-option" href="downloads/Monkey-Commander-User-Guide.pdf">
               <svg aria-hidden="true"><use href="#icon-notes"/></svg><strong>PDF edition</strong>
-              <span><span id="pdf-pages">614</span> pages with a linked contents page and numbered screenshots.</span>Open PDF →
+              <span><span id="pdf-pages">626</span> pages with a linked contents page and numbered screenshots.</span>Open PDF →
             </a>
           </div>
           <div class="mc-chips mc-more">
@@ -458,9 +458,9 @@
           <h3>Jump to a tutorial in the PDF</h3>
           <div class="mc-list">
           <a data-section="Open Network Services &amp; Timezone" href="downloads/Monkey-Commander-User-Guide.pdf#page=9">C64 network services ↗</a>
-          <a data-section="Copy files between C64 Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=130">Copy between two Ultimates ↗</a>
-          <a data-section="Replace OneLoad64 v5 with v6" href="downloads/Monkey-Commander-User-Guide.pdf#page=294">Upgrade OneLoad64 v5 to v6 ↗</a>
-          <a data-section="Native SID music" href="downloads/Monkey-Commander-User-Guide.pdf#page=272">Native SID music ↗</a>
+          <a data-section="Copy files between C64 Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=132">Copy between two Ultimates ↗</a>
+          <a data-section="Replace OneLoad64 v5 with v6" href="downloads/Monkey-Commander-User-Guide.pdf#page=301">Upgrade OneLoad64 v5 to v6 ↗</a>
+          <a data-section="Native SID music" href="downloads/Monkey-Commander-User-Guide.pdf#page=278">Native SID music ↗</a>
           </div>
         </section>
         <article class="mc-view mc-article" id="install">
@@ -469,15 +469,20 @@
           <h3>Linux x86-64</h3>
           <p>Use a 64-bit Linux desktop with glibc 2.35 or later. Save the <a href="downloads/monkey-commander-linux-x86_64.tar.gz" download>Linux archive</a> and its <a href="downloads/monkey-commander-linux-x86_64.tar.gz.sha256" download>checksum</a> in the same folder. Open a terminal there and run <code>sha256sum -c monkey-commander-linux-x86_64.tar.gz.sha256</code>.</p>
           <p>Once the check reports <strong>OK</strong>, extract the archive. Open a terminal in the extracted folder and run <code>./monkey-commander</code> as your normal user. See <code>README-Linux.txt</code> for desktop dependencies.</p>
-          <p>To open a network share, press <kbd>Ctrl+K</kbd>, choose <strong>SMB</strong> and enter a server or a path such as <code>smb://nas4/photos</code>. Select <strong>Remember the password</strong> and save the connection to reuse it through your desktop keyring.</p>
+          <p>To open a network share, press <kbd>Ctrl+K</kbd>, choose <strong>SMB</strong> and enter a server or a path such as <code>smb://nas4/photos</code>. Leave both credentials blank for guest access. To reuse a password through your desktop keyring, select <strong>Remember the password</strong> and save the connection. Reconnect from the saved profile after restarting Monkey Commander.</p>
+          <p><strong>Help → Check for updates…</strong> opens the download page in your browser. To update, select <strong>Linux x86-64</strong>, download and verify the new archive, then extract it into a new folder.</p>
           <h3>Windows x64</h3>
-          <p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. To check the file in PowerShell, use <code>Get-FileHash</code> followed by its path and compare the result with the <a href="downloads/monkey-commander-windows-x64.msi.sha256">MSI checksum</a> or <a href="downloads/monkey-commander-windows-x64.zip.sha256">ZIP checksum</a>.</p><p>Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p>
+          <p>Run the <a href="downloads/monkey-commander-windows-x64.msi" download>x64 installer</a>, or extract the <a href="downloads/monkey-commander-windows-x64.zip" download>portable ZIP</a> and open <code>monkey-commander.exe</code>. To check the file in PowerShell, use <code>Get-FileHash</code> followed by its path and compare the result with the <a href="downloads/monkey-commander-windows-x64.msi.sha256">MSI checksum</a> or <a href="downloads/monkey-commander-windows-x64.zip.sha256">ZIP checksum</a>.</p>
+          <p><strong>Help → Check for updates…</strong> can download the latest installer and start Windows Setup with your approval.</p>
+          <h3>First steps on either platform</h3>
+          <p>Press <kbd>Tab</kbd> to switch panes. Press <kbd>F1</kbd> to see your current shortcuts. Choose <strong>Change shortcuts…</strong> to customize them.</p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="file-tools">
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
           <h2>Find files, preview changes and clean up duplicates</h2>
           <p>Use <kbd>Ctrl+F</kbd> to filter a folder or <kbd>Alt+F7</kbd> to search inside files. Press <kbd>Ctrl+Q</kbd> to preview pictures, text and Commodore disk directories in the opposite pane. Step through files with the arrow keys.</p>
+          <p>On Linux, press <kbd>Enter</kbd> on a local photo, video or audio file to open it in your desktop’s default app. In a local folder, choose <strong>File → Open in file manager</strong> to inspect properties or drag files into another app.</p>
           <p>Press <kbd>Ctrl+M</kbd> to preview a batch rename. Under <strong>Tools → Find duplicate photos and videos</strong>, review exact matches and move extra copies into an archive folder. Undo last move restores the batch where the original paths are free.</p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
@@ -500,7 +505,7 @@
           <p>Open Studio on the left. Press <kbd>Tab</kbd> and connect to Den on the right. Open a writable folder on Den, then return to Studio and select a small PRG.</p>
           <p>Press <kbd>F5</kbd>. Check Den’s address and folder. Leave <strong>Overwrite existing files</strong> off.</p>
           <p>Keep <strong>Verify after copy</strong> on. Choose <strong>Copy</strong> and wait for verification. Press <kbd>Ctrl+J</kbd> and expand <strong>File results</strong> to check the transfer.</p>
-          <p><a href="#two-ultimates">See the finished copy</a> · <a data-section="Copy files between C64 Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=130">Step-by-step tutorial (PDF)</a></p>
+          <p><a href="#two-ultimates">See the finished copy</a> · <a data-section="Copy files between C64 Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=132">Step-by-step tutorial (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="protection">
@@ -508,7 +513,7 @@
           <h2>Protect files and verify transfers</h2>
           <p>Open the shield menu. Choose <strong>Read only</strong> for inspection, <strong>Protect Ultimate</strong> for a backup to this PC or <strong>Protect originals</strong> to add files without replacing them. A device lock can protect one Ultimate while you work on another.</p>
           <p>Check the direction before <kbd>F5</kbd>. Review proposed names if the Ultimate cannot store a character. Keep verification enabled. The queue shows each file’s result, including any failures. A move can remove the original after verification.</p>
-          <p><a data-section="Safe Mode" href="downloads/Monkey-Commander-User-Guide.pdf#page=28">Choose a protection level (PDF)</a> · <a data-section="Follow the queue" href="downloads/Monkey-Commander-User-Guide.pdf#page=91">Follow the queue (PDF)</a></p>
+          <p><a data-section="Safe Mode" href="downloads/Monkey-Commander-User-Guide.pdf#page=28">Choose a protection level (PDF)</a> · <a data-section="Follow the queue" href="downloads/Monkey-Commander-User-Guide.pdf#page=92">Follow the queue (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="folder-backups">
@@ -524,7 +529,7 @@
             <img src="assets/restore-check.jpg" width="704" height="421" loading="lazy" alt="Restore comparison with just the missing disk selected">
             <span>Enlarge restore comparison ↗</span>
           </a>
-          <p><a data-section="Back up selected folders" href="downloads/Monkey-Commander-User-Guide.pdf#page=210">Back up folders (PDF)</a> · <a data-section="Restore selected files" href="downloads/Monkey-Commander-User-Guide.pdf#page=216">Restore selected files (PDF)</a></p>
+          <p><a data-section="Back up selected folders" href="downloads/Monkey-Commander-User-Guide.pdf#page=212">Back up folders (PDF)</a> · <a data-section="Restore selected files" href="downloads/Monkey-Commander-User-Guide.pdf#page=218">Restore selected files (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="disk-tools">
@@ -544,22 +549,22 @@
           <h2>Browse and extract a Lynx archive (.lnx)</h2>
           <p>Open an empty folder in the opposite pane. On this PC, select a Commodore Lynx archive and press <kbd>Enter</kbd>. Use <kbd>F3</kbd> to inspect PRG bytes or read SEQ notes. <kbd>Insert</kbd> toggles a mark without moving the highlight.</p>
           <p>Press <kbd>F5</kbd> to review marked files or the current entry. Use <strong>Keep both</strong> or <strong>Skip existing</strong> for conflicts, then choose <strong>Copy &amp; verify</strong>. Extraction is local, with a SHA-256 check for each file. The source stays intact.</p>
-          <p><a data-section="11 · Extract a program and its notes" href="downloads/Monkey-Commander-User-Guide.pdf#page=585">Try the hands-on project (PDF)</a></p>
+          <p><a data-section="11 · Extract a program and its notes" href="downloads/Monkey-Commander-User-Guide.pdf#page=595">Try the hands-on project (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="sid-queue">
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
           <h2>Prepare a SID queue and playlists</h2>
           <p>Connect an Ultimate, then choose <strong>Tools → SID player</strong>. Select a device and add music. Reorder the queue, choose subtunes and save a playlist on this PC. Adding music leaves the current program alone. Starting playback interrupts it.</p>
-          <p>Advance manually or enable the timer for known song lengths. A dash means no duration is available. Switch off automatic changes before starting another program. <a data-section="Play a SID collection" href="downloads/Monkey-Commander-User-Guide.pdf#page=168">SID playback and safeguards (PDF)</a></p>
+          <p>Advance manually or enable the timer for known song lengths. A dash means no duration is available. Switch off automatic changes before starting another program. <a data-section="Play a SID collection" href="downloads/Monkey-Commander-User-Guide.pdf#page=170">SID playback and safeguards (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="vice">
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
           <h2>Play a local game in VICE or work offline</h2>
-          <p>In <strong>Game Library → Play on…</strong>, select a local D64 or PRG and choose VICE. Browse to a trusted <code>x64sc.exe</code> or <code>x64.exe</code> once per PC. Check the game and application each time. For a disk, choose whether to attach it or also start it.</p>
+          <p>In <strong>Game Library → Play on…</strong>, select a local D64 or PRG and choose VICE. Browse to <code>x64sc</code> or <code>x64</code> on Linux, or <code>x64sc.exe</code> or <code>x64.exe</code> on Windows. Choose a trusted VICE installation and check the game and application each time. For a disk, choose whether to attach it or also start it.</p>
           <p>VICE runs a disposable copy. Save any changes you want to keep separately. To suspend communication with every Ultimate, review <strong>Tools → Ultimate connections… → Work offline…</strong>. Local files and VICE remain available.</p>
-          <p><a data-section="Play a local game in VICE" href="downloads/Monkey-Commander-User-Guide.pdf#page=284">Review a VICE launch (PDF)</a> · <a data-section="Work offline with all Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=112">Work offline (PDF)</a></p>
+          <p><a data-section="Play a local game in VICE" href="downloads/Monkey-Commander-User-Guide.pdf#page=290">Review a VICE launch (PDF)</a> · <a data-section="Work offline with all Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=114">Work offline (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="koala">
@@ -577,10 +582,13 @@
           <h2>Set up Live View for each C64</h2>
           <p>Connect each Ultimate by Ethernet and choose <strong>C64 → Live View</strong> in its pane. Each C64 opens in its own window. Reopening the same C64 brings its window back. Close one viewer and the others keep playing.</p>
           <p>On Windows, use the installer’s firewall option or choose <strong>Stream → Configure firewall…</strong> in Live View. Confirm the C64’s wired address, network adapter and Windows profile. Repeat for each C64, then restart the stream.</p>
-          <p>The three inbound UDP rules use the C64’s <strong>source</strong> ports for video (53248), stereo audio (54272) and Native SID (6510) on firmware 1.2.1. The PC chooses its local ports each session. Keep the firewall on.</p>
+          <p>On Linux, use your system’s firewall settings if the stream is blocked. Limit incoming UDP traffic to the Ultimate’s wired address and the stream ports on your trusted network.</p>
+          <p>If the Ultimate can’t resolve your PC’s address for direct video or audio, Linux sends one ping to the Ultimate’s Ethernet address and retries before switching to LAN multicast. You can leave FTP connected.</p>
+          <p>On firmware 1.2.1, the C64’s UDP <strong>source</strong> ports are 53248 for video, 54272 for stereo audio and 6510 for Native SID. The PC chooses its local ports each session. Keep the firewall on.</p>
           <p>Click the window you want to control. Both streams keep playing. Use <strong>Media → Audio → Mute</strong> in one window to listen to the other.</p>
           <p>If sound cuts out, open <strong>Stream → Performance diagnostics</strong> in that viewer. Check the estimated audio delay and watch whether the underrun count rises during playback.</p>
-          <p>Each C64 remembers its picture, sound, joystick assignments and window position. Choose <strong>Stream → Live View settings…</strong> to copy another C64’s settings or set defaults. Recording quality and capture folders are shared.</p>
+          <p>Each C64 remembers its picture, sound, joystick assignments and window size. Choose <strong>Stream → Live View settings…</strong> to copy another C64’s settings or set defaults. Recording quality and capture folders are shared.</p>
+          <p>On Linux Mint with X11, the chip badge on each Live View taskbar icon matches the connection’s accent colour. On Wayland, the desktop chooses the window position and may show the same icon for all windows.</p>
           <p><a href="#ultimate-preview">Explore Live View controls</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
@@ -604,6 +612,7 @@
           <h2>Control an Ultimate from the Windows tray</h2>
           <p>Right-click the Monkey Commander icon in the notification area and choose the machine by name. Use <strong>Connect</strong> or <strong>Wake &amp; Connect</strong> for a saved machine. Wake requires a saved Wi-Fi MAC address.</p>
           <p>For a connected C64, open Live View or check its drives. Look under <strong>Tray shortcuts</strong> for recent games and lighting and audio presets.</p>
+          <p>On Linux, use the sidebar to connect and the <strong>C64</strong> menu in the connected pane to open Live View or manage drives. Linux has no tray menu.</p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="ultimate-setup">
@@ -614,8 +623,9 @@
         </article>
         <article class="mc-view mc-article" id="joystick">
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
-          <h2>Assign a gamepad or mouse</h2>
-          <p>In <strong>Live View → Input → Joystick</strong>, click <strong>Port 2</strong> beside your XInput controller. Click the port summary in the status bar to return to these settings.</p>
+          <h2>Assign a keyboard, gamepad or mouse</h2>
+          <p>Open <strong>Live View → Input → Joystick</strong> and select <strong>Port 2</strong> beside <strong>Keyboard keys</strong>. Use the arrow keys to move and <kbd>Space</kbd>, <kbd>Z</kbd> or <kbd>X</kbd> to fire. Choose <strong>Off</strong> for that port to type again.</p>
+          <p>On Windows, you can also assign an XInput gamepad to either port. On Linux, use the keyboard for joystick input. Click the port summary in the status bar to check your assignments.</p>
           <p>For GEOS, choose <strong>1351 mouse → Port 1</strong> and keep the ports in normal order. On the GEOS desktop, press <kbd>Alt+I</kbd>, use the cursor keys to select <strong>COMM 1351</strong> and press <kbd>Return</kbd>. Click the C64 picture to capture your mouse. Press <kbd>Esc</kbd> to release it. This requires firmware with native mouse input, such as C64 Ultimate 1.2.1.</p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
@@ -631,14 +641,14 @@
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
           <h2>Update a collection in the Game Library</h2>
           <p>Open <strong>Game Library → Manage → Library Sources…</strong>. To upgrade OneLoad64, keep both folders available. Choose <strong>Replace collection…</strong> beside v5, select the v6 folder and click <strong>Preview changes</strong>. Check the matches and any copies needed for saves before confirming.</p>
-          <p><a data-section="Replace OneLoad64 v5 with v6" href="downloads/Monkey-Commander-User-Guide.pdf#page=294">Replace OneLoad64 v5 with v6 (PDF)</a></p>
+          <p><a data-section="Replace OneLoad64 v5 with v6" href="downloads/Monkey-Commander-User-Guide.pdf#page=301">Replace OneLoad64 v5 with v6 (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="missing-games">
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
           <h2>Locate a moved game or remove missing files</h2>
           <p>For a single moved game, right-click its cover and choose <strong>Locate replacement…</strong>. If you deleted several games from your PC, choose <strong>Manage → Library Sources… → Find missing files…</strong> in the Game Library. Review the selection before removing entries. The scan skips Ultimate SD cards and network shares.</p>
-          <p><a data-section="Find missing files" href="downloads/Monkey-Commander-User-Guide.pdf#page=303">Review missing files (PDF)</a></p>
+          <p><a data-section="Find missing files" href="downloads/Monkey-Commander-User-Guide.pdf#page=310">Review missing files (PDF)</a></p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="inspector">
@@ -689,11 +699,12 @@
         <article class="mc-view mc-article" id="expansion-memory">
           <a class="mc-back" href="#quick-start"><svg aria-hidden="true"><use href="#icon-back"/></svg>Quick start</a>
           <h2>Back up REU or GeoRAM on a C64 Ultimate <small>0.13.0</small></h2>
-          <p>Open <strong>C64 → REU…</strong> from a connected Ultimate FTP pane or Live View. Choose the mode and capacity offered by your firmware. <strong>Apply</strong> changes the current settings. Saving to flash is separate.</p>
-          <p>Wait for the game or GEOS to finish writing. Enable the Telnet remote menu and FTP on a trusted network. Loading and clearing also need the Ultimate DMA service.</p>
-          <p>On Windows and Linux, choose <strong>Load image…</strong> or <strong>Load GeoRAM image…</strong>, then <strong>Ultimate storage…</strong>. Windows also lets you load from <strong>PC or SMB share…</strong> or browse <strong>Saved backups…</strong>.</p>
-          <p>On Windows, use <strong>Save image…</strong> or <strong>Save GeoRAM image…</strong> to copy raw memory to a PC or SMB share.</p>
-          <p>The C64 keeps running. Only load or clear memory when the running software can give it up. Both modes share storage. Monkey Commander backs up the entire expansion and verifies the result. If a write stops partway through, use <strong>Restore backup…</strong> to recover the original bytes.</p>
+          <p>On Windows or Linux, open <strong>C64 → REU…</strong> in the Ultimate FTP pane or <strong>Machine → C64 → REU…</strong> in Live View. Check the selected Ultimate, mode and capacity. Apply or discard any pending edits.</p>
+          <p>Enable FTP and the Telnet remote menu on a trusted network. Loading, clearing and restoring also need the Ultimate DMA service. The C64 keeps running and both modes share memory. Wait until your game or GEOS has stopped using it.</p>
+          <p>Choose <strong>Save image…</strong> for a raw <code>.reu</code> file or <strong>Save GeoRAM image…</strong> for <code>.georam</code>. Choose a folder on your PC or an SMB share. On Linux, connect with <strong>Ctrl+K → SMB</strong> first and select the mounted folder.</p>
+          <p>To load an image, choose <strong>Load image…</strong> or <strong>Load GeoRAM image…</strong>, then <strong>PC or SMB share…</strong> or <strong>Ultimate storage…</strong>. Check the filename and byte count before confirming.</p>
+          <p>Monkey Commander backs up the entire expansion before writing and verifies every byte afterwards. Choose <strong>Restore backup…</strong> for the recovery image shown in the window. For earlier copies, open the load menu and choose <strong>Saved backups…</strong>. Select a full-size image for the correct Ultimate and mode, then choose <strong>Back up, restore and verify</strong>.</p>
+          <p>If transfers slow down during Live View, choose <strong>Stream → Stop stream</strong> before transferring. Choose <strong>Stream → Start stream</strong> afterwards. On Linux, <strong>Cancel transfer</strong> waits for the current DMA command. A cancelled load can leave part of the new image in memory. Use the recovery backup to restore the original bytes.</p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="monkey-freeze">
@@ -811,7 +822,8 @@
           <h2>Choose what goes into a recording</h2>
           <p>Open <strong>Capture → Recording settings</strong> before recording. Start with <strong>Original C64 output</strong>, <strong>Original stereo</strong> and <strong>Native</strong>, or choose a resolution up to 4K. Set video and audio independently.</p>
           <p><strong>As displayed</strong> includes palette changes, scanlines, CRT effects and border settings. The monitor artwork, keyboard and menus stay out of the movie. <strong>As heard</strong> follows PC playback controls, so muting the sound also records silence.</p>
-          <p><strong>Save lossless stereo WAV</strong> keeps a separate copy of the original stereo audio. Instant Replay buffers native video and original stereo for 30 seconds, one minute or three minutes. With replay enabled, press <kbd>Alt+F3</kbd> to save the last 30 seconds. Set <strong>Mark in</strong> and <strong>Mark out</strong> to export a clip as an MP4 or silent animated GIF.</p>
+          <p>Recordings and replay clips use MP4 on Windows and MKV on Linux. <strong>Save lossless stereo WAV</strong> keeps a separate copy of the original stereo audio.</p>
+          <p>Instant Replay buffers native video and original stereo for 30 seconds, one minute or three minutes. With replay enabled, press <kbd>Alt+F3</kbd> to save the last 30 seconds. Set <strong>Mark in</strong> and <strong>Mark out</strong> to export a video clip or a silent animated GIF.</p>
           <div class="mc-chips"><a class="mc-link" href="#quick-start">Browse topics<svg aria-hidden="true"><use href="#icon-right"/></svg></a><a class="mc-link" href="#user-guide">User guide<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
         </article>
         <article class="mc-view mc-article" id="petscii">
@@ -836,7 +848,7 @@
       <div class="wrap">
         <a class="mc-back" href="#features"><svg aria-hidden="true"><use href="#icon-back"/></svg>Features</a>
         <h2>Explore the workspace<span>.</span></h2>
-        <p class="tour-note"><a href="#whats-new">What’s new in 0.18.1</a> · <a href="changelog.html">Full release notes</a></p>
+        <p class="tour-note"><a href="#whats-new">What’s new in 0.19.0</a> · <a href="changelog.html">Full release notes</a></p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#two-ultimates" class="tour-choice"><svg width="21" height="20" viewBox="0 0 22 20" aria-hidden="true"><path d="M2 6h18l-5-5M20 14H2l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>Two C64 Ultimates</a>
@@ -858,8 +870,8 @@
             </a>
             <h3>One C64 in each pane</h3>
             <p>Keep your collection on Studio and send a game to Den. Open one Ultimate in each pane, select the game on the left and press <kbd>F5</kbd>. Monkey Commander copies it through your PC. The original stays on Studio.</p>
-            <p>In this Dark Sunset example, Studio is blue and Den is orange. Both use test addresses. <a data-section="Give each C64 a name and colour" href="downloads/Monkey-Commander-User-Guide.pdf#page=121">Give each C64 a name and colour</a> in its connection profile. Hover over a tab to check the address, or press <kbd>Ctrl+L</kbd> to copy or edit the FTP path.</p>
-            <p><a href="#transfer">Try the transfer</a> · <a data-section="Copy files between C64 Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=130">Illustrated tutorial (PDF)</a></p>
+            <p>In this Dark Sunset example, Studio is blue and Den is orange. Both use test addresses. <a data-section="Give each C64 a name and colour" href="downloads/Monkey-Commander-User-Guide.pdf#page=123">Give each C64 a name and colour</a> in its connection profile. Hover over a tab to check the address, or press <kbd>Ctrl+L</kbd> to copy or edit the FTP path.</p>
+            <p><a href="#transfer">Try the transfer</a> · <a data-section="Copy files between C64 Ultimates" href="downloads/Monkey-Commander-User-Guide.pdf#page=132">Illustrated tutorial (PDF)</a></p>
           </article>
           <article class="preview" id="file-panes">
             <a class="tour-shot" data-title="Dual-pane workspace" href="assets/dual-pane-workspace.jpg">
@@ -868,6 +880,8 @@
             </a>
             <h3>Work across two locations</h3>
             <p>Open a PC folder, SMB share or FTP, FTPS or SFTP server in either pane. Keep destinations in tabs, then press <kbd>F5</kbd> to copy or <kbd>F6</kbd> to move files in the background.</p>
+            <p>On Linux, use these keys or drag between panes. Windows also supports cutting, copying and pasting files through the desktop clipboard.</p>
+            <p>For a share opened with <strong>Ctrl+K → SMB</strong> on Linux, choose a new name when copying or moving files to the share. Monkey Commander skips existing files and verifies each copy.</p>
             <p>Connect your Ultimate from the sidebar. The C64 menu puts drives, Live View, joystick ports and machine controls beside the files on your SD card.</p>
             <p><a href="#file-tools">Search, preview and rename files</a> · <a href="#connect">Connect your Ultimate</a></p>
           </article>
@@ -921,7 +935,8 @@
             </figure>
             <h3>Work inside archives</h3>
             <p>Open a local Commodore <a href="#lynx">Lynx archive</a> to read notes and preview programs. Extract selected entries to a PC folder with SHA-256 verification. The archive stays unchanged.</p>
-            <p>Open ZIP, 7z, and tar.gz archives like folders. Drag files in, double-click a PDF to read it, or press <kbd>F4</kbd> to edit a file in your preferred editor. When you save, Monkey Commander asks whether to update the archive. You can also browse and extract RAR files.</p>
+            <p>Open ZIP, 7z and tar.gz archives like folders. Drag files in or press <kbd>F4</kbd> to edit a file in your preferred editor. When you save, Monkey Commander asks whether to update the archive. You can also browse and extract RAR files.</p>
+            <p>To read a PDF inside an archive, double-click it on Windows. On Linux, press <kbd>F5</kbd> to extract it first, then press <kbd>Enter</kbd> on the extracted copy.</p>
             <div class="table-scroll">
               <table class="format-support">
                 <caption>Supported archive operations</caption>
@@ -929,7 +944,7 @@
                   <tr><th scope="col">Operation</th><th scope="col">ZIP</th><th scope="col">7z</th><th scope="col">tar.gz / tgz</th><th scope="col">RAR</th></tr>
                 </thead>
                 <tbody>
-                  <tr><th scope="row">Browse, open files, and extract</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+                  <tr><th scope="row">Browse and extract files</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
                   <tr><th scope="row">Create an archive</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
                   <tr><th scope="row">Add files or folders with F5 or drag-and-drop</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
                   <tr><th scope="row">Rename, move, delete, or create items inside</th><td>Yes</td><td>Yes</td><td>Yes</td><td>No</td></tr>
@@ -983,8 +998,8 @@
             </a>
             <h3>Watch and record your C64</h3>
             <p>Stream picture and stereo sound from your Ultimate over Ethernet. <a href="#live-profiles">Open a window for each C64</a> and click to switch control. Use the keyboard, PETSCII keys or <a href="#quick-commands">Quick Commands</a>.</p>
-            <p><a href="#ultimate-preview">Explore Live View controls</a> for gamepads, a 1351 mouse, disk drives and CPU speed.</p>
-            <p>Choose <strong>Capture → Start recording…</strong> to record an MP4 with stereo sound. Choose <strong>Stop recording</strong> to finish. For a separate copy of the original 16-bit audio, enable <strong>Save lossless stereo WAV</strong> before recording.</p>
+            <p><a href="#ultimate-preview">Explore Live View controls</a> for joystick ports, a 1351 mouse, disk drives and CPU speed.</p>
+            <p>Choose <strong>Capture → Start recording…</strong> to record video with stereo sound. Windows saves an MP4 and Linux saves an MKV. Choose <strong>Stop recording</strong> to finish. For a separate copy of the original 16-bit audio, enable <strong>Save lossless stereo WAV</strong> before recording.</p>
             <p><strong>Recording settings</strong> let you choose native resolution through 4K and mix original video or sound with your playback settings. <a href="#recording">Compare capture options</a>.</p>
             <p>To catch a moment after it happens, turn on <strong>Capture → Instant replay</strong>. Press <kbd>Alt+F3</kbd> to save the latest 30 seconds and a matching PNG screenshot in your capture folder.</p>
             <p>Press <kbd>Alt+F2</kbd> to copy the C64 picture to the clipboard with your current border, filter, and CRT shader settings. Turn on <strong>Capture → Capture to folder</strong> to also save each screenshot as a PNG.</p>
@@ -1031,7 +1046,7 @@
         <p class="eyebrow"><span class="bars" aria-hidden="true"></span> C64 Ultimate · Live View</p>
         <a class="mc-back" href="#features"><svg aria-hidden="true"><use href="#icon-back"/></svg>Features</a>
         <h2 id="ultimate-heading">From games to GEOS<span>.</span></h2>
-        <p class="preview-intro">Your C64 Ultimate can sit in a network closet while you play at your desk. Live View streams the picture and stereo sound over Ethernet. Type on your regular PC keyboard, listen through your PC headset and use your mouse or gamepad just as if you were sitting in front of the C64.</p>
+        <p class="preview-intro">Your C64 Ultimate can sit in a network closet while you play at your desk. Live View streams the picture and stereo sound over Ethernet. Type on your PC keyboard, listen through your headset and use your mouse in GEOS.</p>
         <div class="ultimate-grid">
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 11Q16-1 30 11M7 16q9-8 18 0M12 21q4-4 8 0"/><circle cx="16" cy="26" r="1.5"/></svg>
@@ -1040,13 +1055,13 @@
           </article>
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M10 8h12q5 0 6 6l2 9q0 6-5 3l-5-5h-8l-5 5q-5 3-5-3l2-9q1-6 6-6ZM7 15h6m-3-3v6m11-2h.4m3-3h.4"/></svg>
-            <h3>Play with a gamepad</h3>
-            <p>Assign an Xbox or other XInput controller to either port, or use the keyboard for a second player. Check directions and fire buttons as you press them. Swap the C64 ports without losing your saved assignments.</p>
+            <h3>Set up a joystick</h3>
+            <p>On Linux and Windows, <a href="#joystick">assign your keyboard</a> to either joystick port. Windows also supports Xbox and other XInput gamepads. Test directions and fire buttons as you press them, or swap ports without losing your assignments.</p>
           </article>
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="2" width="18" height="28" rx="9"/><path d="M7 13h18M16 2v11"/></svg>
             <h3>Use a mouse in GEOS</h3>
-            <p>Control the GEOS pointer with your Windows mouse through native Commodore 1351 input. Adjust sensitivity, drag icons and draw in geoPaint. Port 2 stays available for your joystick.</p>
+            <p>Control the GEOS pointer with your PC mouse through native Commodore 1351 input. Adjust sensitivity, drag icons and draw in geoPaint. Port 2 stays available for your joystick.</p>
           </article>
           <article>
             <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="3"/><path d="M2 18h28M8 12h16m-3 10h3"/></svg>
@@ -1070,7 +1085,7 @@
     </section>
       </main>
       <nav class="mc-foot" aria-label="Resources">
-        <a class="mc-foot-first" href="#whats-new"><svg aria-hidden="true"><use href="#icon-spark"/></svg>New in 0.18.1<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
+        <a class="mc-foot-first" href="#whats-new"><svg aria-hidden="true"><use href="#icon-spark"/></svg>New in 0.19.0<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
         <a href="#quick-start"><svg aria-hidden="true"><use href="#icon-book"/></svg>Quick start</a>
         <a href="changelog.html">Changelog</a>
         <a href="#user-guide">HTML &amp; PDF guides</a>

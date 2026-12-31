@@ -144,6 +144,8 @@ impl Disks {
 #[derive(Serialize, Deserialize)]
 pub(super) enum Command {
     Focus,
+    #[cfg(target_os = "linux")]
+    Accent(Option<[u8; 3]>),
     Release,
     Visible(bool),
     Close,
@@ -386,6 +388,15 @@ impl Viewer {
 impl MonkeyCommanderApp {
     pub(super) fn poll_viewer(&mut self, ctx: &egui::Context, d: &mut UltimateDialog) {
         let Some(v) = d.viewer.as_mut() else { return };
+        // Follow edits to this login only. Another login may share the same host.
+        #[cfg(target_os = "linux")]
+        if let Some(session) = self.ultimate_sessions.iter()
+            .find(|t| Arc::ptr_eq(&t.client, &v.target.client))
+            && session.accent != v.target.accent
+        {
+            v.target.accent = session.accent;
+            v.send(Command::Accent(session.accent));
+        }
         let target = &v.target;
         if let Some(action) = d.confirm_machine.take() {
             v.send(Command::Confirm(action));

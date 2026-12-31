@@ -50,6 +50,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Keys => tr!("Клавиши", "Keyboard"),
         Source::Mouse(_) => "1351",
         Source::Off => tr!("Выкл.", "Off"),
+        Source::Pad(_) if !source.assignable() => tr!("Только Windows", "Windows only"),
         Source::Pad(i) => ["XInput 1", "XInput 2", "XInput 3", "XInput 4"][i],
     }
 }
@@ -199,6 +200,9 @@ fn rows(screen: &LiveScreen, page: Page, ready: bool, running: bool) -> Vec<Row>
                 Source::Pad(3),
                 Source::Off,
             ] {
+                if !source.assignable() {
+                    continue;
+                }
                 add(
                     Glyph::Joystick,
                     source_name(source),
@@ -483,10 +487,14 @@ pub(super) fn show(screen: &mut LiveScreen, ui: &Ui, ready: bool, running: bool)
             ui.painter().text(
                 foot.center(),
                 Align2::CENTER_CENTER,
-                tr!(
-                    "↑ ↓  Выбор     A / Enter  ОК     B / Esc  Назад",
-                    "↑ ↓  Move     A / Enter  Select     B / Esc  Back"
-                ),
+                if cfg!(windows) {
+                    tr!(
+                        "↑ ↓  Выбор     A / Enter  ОК     B / Esc  Назад",
+                        "↑ ↓  Move     A / Enter  Select     B / Esc  Back"
+                    )
+                } else {
+                    tr!("↑ ↓  Выбор     Enter  ОК     Esc  Назад", "↑ ↓  Move     Enter  Select     Esc  Back")
+                },
                 regular(11.),
                 dim,
             );

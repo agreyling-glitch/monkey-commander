@@ -35,7 +35,7 @@
       },
       {
         "@type": "WebPage",
-        "dateModified": "2026-12-30",
+        "dateModified": "2026-12-31",
         "@id": "https://commander.monkeytactics.com/privacy#webpage",
         "url": "https://commander.monkeytactics.com/privacy",
         "name": "Privacy policy — Monkey Commander",
@@ -90,7 +90,7 @@
     <header>
       <p class="eyebrow"><span class="bars" aria-hidden="true"></span>Monkey Commander</p>
       <h1>Privacy policy</h1>
-      <p class="policy-date">Updated <time datetime="2026-12-30">December 30, 2026</time></p>
+      <p class="policy-date">Updated <time datetime="2026-12-31">December 31, 2026</time></p>
       <p>You can use Monkey Commander without an account. The desktop app processes files on your PC and doesn’t send MonkeyTactics your files, usage statistics or crash reports.</p>
       <p>Opening Game Library or previewing SID music can start downloads automatically. This policy explains when the app goes online, what it saves and how we handle visits to our website.</p>
     </header>
@@ -111,14 +111,14 @@
           <li><strong>Settings and history.</strong> The plain text files <code>settings.txt</code> and <code>settings.bak</code> can contain folder paths, search text, account names, server addresses, SSH key paths, device identifiers and saved commands. Settings exports can contain the same details.</li>
           <li><strong>Passwords.</strong> If you choose to remember a password or key passphrase, the app saves it in Windows Credential Manager or the Linux desktop keyring, separately from settings and exports. This is off by default. Use the password field because commands and addresses can appear in plain text.</li>
           <li><strong>Library and devices.</strong> The app can keep game locations, play history, artwork, playlists, device profiles, game saves and memory snapshots. Recordings and backups may contain screen images, audio or full copies of files.</li>
-          <li><strong>Crashes.</strong> If the app crashes, it can append the time, error message and stack trace to <code>crash.log</code>. Check for private details before sharing it.</li>
+          <li><strong>Crashes.</strong> On Windows and Linux, the app can append the time, error message and stack trace to <code>crash.log</code> in the settings folder. Check for private details before sharing it.</li>
         </ul>
-        <p>Other apps can read files you open with them. Copies of remote or archived files can remain in <code>%TEMP%\monkey-commander-open-*</code> after exit. Screenshots can go to the Windows clipboard. Your sync, clipboard and backup settings apply.</p>
+        <p>Other apps can read files you open with them. Copies of remote or archived files can remain in folders named <code>monkey-commander-open-*</code> under your temporary directory, usually <code>%TEMP%</code> on Windows or <code>/tmp</code> on Linux. Live View can copy screenshots to your desktop clipboard. Your sync, clipboard and backup settings apply.</p>
       </section>
       <section id="connections">
         <h2>Servers and C64 Ultimate</h2>
-        <p>When you browse, preview or transfer files over SMB, SFTP, FTP or FTPS, your chosen server handles sign-in, paths, file operations and transferred contents. Windows can use your current account for SMB. SFTP can try your default SSH keys and record trusted servers in <code>.ssh\known_hosts</code>.</p>
-        <p>The app checks whether connected devices and network storage are still reachable. It can reopen network shares at startup unless you turn off <strong>Reopen folders from the last session</strong> in Settings.</p>
+        <p>When you browse, preview or transfer files over SMB, SFTP, FTP or FTPS, your chosen server handles sign-in, paths, file operations and transferred contents. Leaving both SMB credentials blank uses your current account on Windows and requests guest access on Linux. SFTP can try your default SSH keys and record trusted servers in your SSH <code>known_hosts</code> file.</p>
+        <p>The app checks whether connected devices and network storage are still reachable. On Windows, it can reopen network shares at startup unless you turn off <strong>Reopen folders from the last session</strong> in Settings. On Linux, the app skips SMB shares opened through <strong>Ctrl+K</strong> when restoring tabs.</p>
         <p>Finding an Ultimate broadcasts a request on your local network. Waking one can broadcast its Wi-Fi MAC address. The app can send files, commands, keyboard and joystick input to the Ultimate and read its settings and memory. Live View receives video, audio and optional processor activity. If it switches to multicast, other devices on the network may receive these streams.</p>
         <p><strong>Use a trusted network.</strong> Plain FTP, Ultimate HTTP controls and Telnet lack encryption. Connecting to an Ultimate or testing its addresses can send the device password to both configured addresses, Ethernet and Wi-Fi, before the app confirms they belong to the same machine. Check both addresses first. For other servers, use SFTP or FTPS where supported.</p>
         <p>To pause Ultimate connections, choose <strong>Tools → Ultimate connections → Work offline</strong>. This setting persists across restarts. Other servers and online services remain available.</p>
@@ -146,7 +146,8 @@
         <ol>
           <li>Use <strong>Ctrl+K</strong> to delete an unwanted connection or turn off password saving and save the profile. Check Windows Credential Manager or your Linux desktop keyring for remaining Monkey Commander entries. Profiles can share a credential.</li>
           <li>In Game Library’s <strong>Sources &amp; cache</strong>, choose <strong>Clear cache</strong> to remove downloaded images and synopses. This keeps indexes, saved matches and games.</li>
-          <li>Finish transfers and exit all copies, including the Windows tray app. Back up saves and anything else you want to keep. Review the <a href="#local-data">settings folder</a> and, on Windows, <code>%LOCALAPPDATA%\Monkey Commander\HVSC</code>. Remove only what you no longer need. The app can restore settings from <code>settings.bak</code> or import earlier Quokka settings.</li>
+          <li>Finish transfers and exit all copies, including the Windows tray app. Back up saves and anything else you want to keep. Review the <a href="#local-data">settings folder</a>. The app can restore settings from <code>settings.bak</code> or import earlier Quokka settings.</li>
+          <li>Check the SID timing cache in <code>%LOCALAPPDATA%\Monkey Commander\HVSC</code> on Windows or <code>~/.cache/Monkey Commander/HVSC</code> on Linux. If you set <code>XDG_CACHE_HOME</code> on Linux, look for <code>Monkey Commander/HVSC</code> there. Remove only what you no longer need.</li>
           <li>Review temporary copies, exports, backups and recordings separately. Moving duplicate files can leave a <code>.dupeharbor-journal</code> folder with paths and file hashes in the scanned folder, including on a share. Keep it if you need to undo the move.</li>
         </ol>
       </section>

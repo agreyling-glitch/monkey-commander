@@ -4,11 +4,37 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::time::Duration;
 
+/// Keep the peer used for packet filtering together with the advertised address.
+/// A second DNS lookup during startup could select a different device.
+#[derive(Clone, Copy)]
+pub(super) struct Endpoint {
+    pub peer: Ipv4Addr,
+    pub destination: SocketAddrV4,
+}
+
+#[cfg(target_os = "linux")]
+impl Endpoint {
+    /// Prompt the Ultimate's wired interface to learn the receiver's return path.
+    /// The Linux ping socket supplies the identifier and checksum. No raw socket,
+    /// external command, credentials or changes to the system ARP table are needed.
+    pub fn ping_peer(self) -> io::Result<()> {
+        use socket2::{Domain, Protocol, Socket, Type};
+
+        let ping = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))?;
+        ping.set_nonblocking(true)?;
+        ping.bind(&SocketAddrV4::new(*self.destination.ip(), 0).into())?;
+        let peer = SocketAddrV4::new(self.peer, 0);
+        let echo = [8, 0, 0, 0, 0, 0, 0, 1];
+        ping.send_to(&echo, &peer.into())?;
+        Ok(())
+    }
+}
+
 pub(super) fn bind(
     host: &str,
     stream: &str,
     multicast: bool,
-) -> Result<(UdpSocket, Ipv4Addr, SocketAddrV4), String> {
+) -> Result<(UdpSocket, Endpoint), String> {
     let _guard = super::access::begin().map_err(|e|e.to_string())?;
     let mut addresses = (host, 80)
         .to_socket_addrs()
@@ -23,7 +49,7 @@ pub(super) fn bind(
         .ok_or_else(|| format!("The Ultimate {stream} stream requires an IPv4 device address."))?;
     let (socket, destination) = bind_routed(peer, multicast)
         .map_err(|e| format!("Cannot open the local Ultimate {stream} receiver: {e}"))?;
-    Ok((socket, peer, destination))
+    Ok((socket, Endpoint { peer, destination }))
 }
 
 fn bind_routed(peer: Ipv4Addr, multicast: bool) -> io::Result<(UdpSocket, SocketAddrV4)> {

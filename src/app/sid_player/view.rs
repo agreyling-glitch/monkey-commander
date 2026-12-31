@@ -8,12 +8,15 @@ pub(in crate::app) use controls::{LivePanel, LiveTool};
 #[cfg(any(windows, target_os = "linux"))]
 pub(in crate::app) use controls::{PanelPoll, PanelState};
 
+const PLAYBACK_CONTROLS: &str = if cfg!(windows) { "Tray controls" } else { "Quick controls" };
+const CONTROLS_LOCATION: &str = if cfg!(windows) { "Windows notification area" } else { "SID Player" };
+
 const NAV: [(Page, Glyph, &str); 6] = [
     (Page::Add, Glyph::FolderPlus, "Add music"),
     (Page::Queue, Glyph::Music, "SID queue"),
     (Page::Lists, Glyph::Bookmark, "Playlists"),
     (Page::Live, Glyph::Desktop, "Live View"),
-    (Page::Tray, Glyph::Columns, "Tray controls"),
+    (Page::Tray, Glyph::Columns, PLAYBACK_CONTROLS),
     (Page::Timing, Glyph::Performance, "Auto-advance"),
 ];
 fn tone(t: &UltimateTarget) -> Color32 {
@@ -1304,7 +1307,7 @@ impl Player {
                         if self.status.is_empty() {
                             match self.page {
                                 Page::Timing => "Timers use local elapsed time",
-                                Page::Tray => "Windows notification area",
+                                Page::Tray => CONTROLS_LOCATION,
                                 Page::Live => "Live View · Playback controls",
                                 _ => "Queue changes stay on this PC",
                             }

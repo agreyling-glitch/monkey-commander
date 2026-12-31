@@ -17,6 +17,9 @@ manager for missing dependencies.
 Choose Help → User guide for the bundled instructions. Leave Monkey Commander
 running while reading the guide in your browser. Choose Help → Check for
 updates… to compare this version with the latest release on the website.
+Help → About → Copy build info includes the platform and architecture.
+If Monkey Commander crashes, check ~/.config/Monkey Commander/crash.log.
+If XDG_CONFIG_HOME is set, look in its Monkey Commander folder instead.
 
 Optional desktop launcher
 -------------------------
@@ -32,6 +35,10 @@ desktop-file-utils. Repeat these steps after moving or upgrading the app.
 
 File dialogs and Trash
 ----------------------
+Use F5 to copy files and F6 to move them. Ctrl+C, Ctrl+X and Ctrl+V work
+in text fields. To use desktop file actions such as Properties, open a
+local folder and choose File → Open in file manager.
+
 Open and folder dialogs use Zenity. Save dialogs use the desktop portal
 to suggest an editable filename, then fall back to Zenity if needed.
 For these features, install zenity, xdg-desktop-portal and the portal
@@ -67,6 +74,36 @@ Press Ctrl+K, choose C64 Ultimate and select Find Ultimate devices. Check the
 device ID and choose Use this device. Live View uses the wired Ethernet
 connection. Each C64 opens its own viewer. Press F11 for full screen.
 For video or audio problems, see Stream → Performance diagnostics.
+In Input → Joystick, assign Keyboard keys to a port or use a 1351 mouse
+on port 1. PC gamepads require Windows. Recordings and video clips use
+MKV on Linux. In the SID Player, choose Quick controls for playback.
+HVSC song lengths are cached in ~/.cache/Monkey Commander/HVSC or under
+XDG_CACHE_HOME when set.
+
+REU and GeoRAM
+--------------
+Choose C64 → REU… in the Ultimate FTP pane or Machine → C64 → REU… in Live
+View. Save or load a raw .reu or .georam image in a local folder or on an
+SMB share. For SMB, connect with Ctrl+K first and select the mounted folder
+in the file dialog. Use a new filename to keep earlier copies.
+
+The C64 keeps running. Wait until the software has stopped using expansion
+memory. Export requires FTP and Telnet Remote Menu Service. Loading, clearing
+and restoring also require Ultimate DMA Service. Each write backs up the full
+memory first and verifies it afterwards.
+
+Live video can slow FTP and DMA. In Live View, choose Stream → Stop stream
+and wait for it to stop before transferring. Choose Stream → Start stream
+afterwards.
+
+Cancel transfer waits for the current DMA command. Memory may be partly
+written and there is no automatic rollback. After a timeout or disconnect,
+let any pending write finish and confirm memory is stable before restoring.
+
+To recover, choose Load image… or Load GeoRAM image…, then Saved backups…
+and select a full-size backup for the correct Ultimate and mode. The default
+backup folder is ~/.config/Monkey Commander/REU backups. See C64 Ultimate →
+Back up expansion memory in the user guide for service settings and recovery.
 
 Feedback
 --------

@@ -161,11 +161,17 @@ impl FileDialog {
         cmd
     }
 
-    fn resolve(&self, mut path: PathBuf, confirm: impl FnOnce(&Path) -> bool) -> Result<Option<PathBuf>, String> {
+    // Carry the overwrite decision with the final name. A later existence check
+    // must never turn a new-file selection into permission to replace a file.
+    fn resolve(
+        &self,
+        mut path: PathBuf,
+        confirm: impl FnOnce(&Path) -> bool,
+    ) -> Result<Option<(PathBuf, bool)>, String> {
         let invalid = tr!("Выберите обычный файл", "Choose a regular file");
         let Some(name) = self.save_name else {
             return if path.is_file() {
-                Ok(Some(path))
+                Ok(Some((path, false)))
             } else {
                 Err(invalid.into())
             };
@@ -177,15 +183,14 @@ impl FileDialog {
         if append {
             path.set_extension(Path::new(name).extension().unwrap());
         }
-        match path.symlink_metadata() {
+        let replace = match path.symlink_metadata() {
             Ok(meta) if !meta.is_file() => return Err(invalid.into()),
-            // GTK only asked about the name originally typed, not the new target.
-            Ok(_) if append && !confirm(&path) => return Ok(None),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) if !confirm(&path) => return Ok(None),
+            Ok(_) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(e) => return Err(e.to_string()),
-        }
-        Ok(Some(path))
+        };
+        Ok(Some((path, replace)))
     }
 
     fn select(&self, folder: Option<&Path>) -> Result<Option<PathBuf>, String> {
@@ -201,17 +206,44 @@ impl FileDialog {
     }
 
     fn choose(&self, folder: Option<&Path>) -> Option<PathBuf> {
-        let result = self.select(folder).and_then(|choice| match choice {
-            Some(path) => self.resolve(path, confirm_replace),
-            None => Ok(None),
-        });
-        result.unwrap_or_else(|error| {
-            // The public picker API uses None for cancellation. Surface other errors.
-            eprintln!("{error}");
-            let _ = Command::new("notify-send").args(["Monkey Commander", &error]).status();
-            None
-        })
+        self.select(folder)
+            .and_then(|choice| match choice {
+                // GTK asked about the original name only. Confirm any appended extension.
+                Some(path) => self.resolve(path.clone(), |p| p == path || confirm_replace(p)),
+                None => Ok(None),
+            })
+            .unwrap_or_else(|error| {
+                // The public picker API uses None for cancellation. Surface other errors.
+                eprintln!("{error}");
+                let _ = Command::new("notify-send").args(["Monkey Commander", &error]).status();
+                None
+            })
+            .map(|(path, _)| path)
     }
+}
+
+pub(super) fn expansion_dialog(
+    dialog: Dialog,
+    folder: Option<&Path>,
+) -> Result<Option<(PathBuf, bool)>, String> {
+    let start = if let Some(backups) = folder {
+        if !backups.is_absolute() || !backups.is_dir() {
+            return Err(format!(
+                "Cannot open {}. Monkey Commander creates this folder when it first backs up expansion memory.",
+                backups.display()
+            ));
+        }
+        Some(backups.to_path_buf())
+    } else {
+        home_folder("Documents")
+    };
+    let picker = spec(dialog);
+    let Some(path) = picker.select(start.as_deref())? else {
+        return Ok(None);
+    };
+    // GTK returns only a path. Another client may have created that file
+    // since the dialog closed. Require consent for the exact final image.
+    picker.resolve(path, confirm_replace)
 }
 
 fn confirm_replace(path: &Path) -> bool {
@@ -265,6 +297,35 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn expansion_backup_picker_does_not_fall_back_to_documents() {
+        let root = tempfile::tempdir().unwrap();
+        let backups = root.path().join("REU backups");
+        let error = expansion_dialog(Dialog::OpenExpansion, Some(&backups)).unwrap_err();
+        assert!(error.contains("REU backups"));
+        assert!(!backups.exists());
+        fs::create_dir(&backups).unwrap();
+        for dialog in [Dialog::OpenReu, Dialog::OpenGeoRam, Dialog::OpenExpansion] {
+            let cmd = spec(dialog).command(Some(&backups));
+            assert!(cmd.get_args().any(|arg| arg == backups.join("").as_os_str()));
+        }
+    }
+
+    #[test]
+    fn expansion_save_checks_existing_names_even_with_an_explicit_extension() {
+        let root = tempfile::tempdir().unwrap();
+        for dialog in [Dialog::SaveReu, Dialog::SaveGeoRam] {
+            let picker = spec(dialog);
+            let path = root.path().join(picker.save_name.unwrap());
+            let new = picker.resolve(path.clone(), |_| panic!()).unwrap();
+            fs::write(&path, b"existing").unwrap();
+            assert_eq!(new, Some((path.clone(), false)));
+            assert_eq!(picker.resolve(path.clone(), |_| false).unwrap(), None);
+            assert_eq!(picker.resolve(path.clone(), |_| true).unwrap(), Some((path.clone(), true)));
+            assert_eq!(fs::read(path).unwrap(), b"existing");
+        }
+    }
+
+    #[test]
     fn open_dialogs_filter_files_and_preserve_linux_paths() {
         use Dialog::*;
         let root = tempfile::tempdir().unwrap();
@@ -304,7 +365,7 @@ mod tests {
             assert!(spec.resolve(dir.clone(), |_| panic!()).is_err());
             let file = dir.join(pattern.replace('*', "Test"));
             fs::write(&file, b"test").unwrap();
-            assert_eq!(spec.resolve(file.clone(), |_| panic!()).unwrap(), Some(file));
+            assert_eq!(spec.resolve(file.clone(), |_| panic!()).unwrap(), Some((file, false)));
         }
     }
 
@@ -334,8 +395,8 @@ mod tests {
             let input = dir.join("My game");
             let expected = input.with_extension(ext);
             assert_eq!(
-                spec.resolve(input.clone(), |_| panic!()).unwrap().as_ref(),
-                Some(&expected)
+                spec.resolve(input.clone(), |_| panic!()).unwrap(),
+                Some((expected.clone(), false))
             );
             fs::write(&expected, b"keep").unwrap();
             assert_eq!(
@@ -346,10 +407,10 @@ mod tests {
                 .unwrap(),
                 None
             );
-            assert_eq!(spec.resolve(input, |_| true).unwrap().as_ref(), Some(&expected));
+            assert_eq!(spec.resolve(input, |_| true).unwrap(), Some((expected.clone(), true)));
             assert_eq!(fs::read(expected).unwrap(), b"keep");
             let custom = dir.join("explicit.name");
-            assert_eq!(spec.resolve(custom.clone(), |_| panic!()).unwrap(), Some(custom));
+            assert_eq!(spec.resolve(custom.clone(), |_| panic!()).unwrap(), Some((custom, false)));
         }
     }
 

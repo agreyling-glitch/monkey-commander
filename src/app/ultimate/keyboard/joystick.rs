@@ -261,7 +261,9 @@ impl KeyboardCapture {
             Source::Keys => tr!("Клавиши", "Keys").to_owned(),
             Source::Pad(slot) => {
                 let number = slot + 1;
-                if self.joysticks.pads[slot].state.is_some() {
+                if !source.assignable() {
+                    trf!("XInput {number} (только Windows)", "XInput {number} (Windows only)")
+                } else if self.joysticks.pads[slot].state.is_some() {
                     format!("XInput {number}")
                 } else {
                     trf!("XInput {number} отключён", "XInput {number} offline")
@@ -317,6 +319,9 @@ impl KeyboardCapture {
             mouse,
             Source::Off,
         ] {
+            if !source.assignable() {
+                continue;
+            }
             let (name, status, color, icon) = match source {
                 Source::Mouse(_) => (
                     tr!("Мышь 1351", "1351 mouse").to_owned(),
@@ -448,7 +453,7 @@ impl KeyboardCapture {
 fn input_monitor(ui: &mut Ui, width: f32, port: usize, source: Source, mask: u8) {
     let (r, response) = ui.allocate_exact_size(vec2(width, 87.), Sense::hover());
     let p = ui.painter();
-    let active = source != Source::Off;
+    let active = source != Source::Off && source.assignable();
     let ink = if active { TEXT() } else { MUTED() };
     p.rect(
         r,
@@ -533,6 +538,10 @@ fn input_monitor(ui: &mut Ui, width: f32, port: usize, source: Source, mask: u8)
         Source::Keys => tr!(
             "Стрелки · Пробел / Z / X — огонь 1–3",
             "Arrow keys · Space / Z / X for fire 1–3"
+        ),
+        Source::Pad(_) if !source.assignable() => tr!(
+            "XInput доступен только в Windows. Выберите другой источник выше.",
+            "XInput requires Windows. Choose a different source above."
         ),
         Source::Pad(_) => tr!(
             "Крестовина / левый стик · A / B / X — огонь 1–3",

@@ -10,13 +10,31 @@ use std::sync::{Arc, Mutex, Weak};
 // Match the desktop file name. X11 WM_CLASS is not a UTF-8 window title.
 pub const APP_ID: &str = "monkey-commander";
 
+fn has_wayland(env: &impl Fn(&str) -> Option<OsString>) -> bool {
+    ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+        .iter()
+        .any(|key| env(key).is_some_and(|value| !value.is_empty()))
+}
+
+pub fn live_app_id(profile: &str) -> String {
+    viewer_id(profile, has_wayland(&|key| std::env::var_os(key)))
+}
+
+fn viewer_id(profile: &str, wayland: bool) -> String {
+    // Native Wayland uses the desktop launcher for its icon. On X11 a shared
+    // WM_CLASS can make Cinnamon group the viewers under that same plain icon.
+    if wayland {
+        return APP_ID.to_owned();
+    }
+    let id = egui::Id::new(("live-view", profile)).value();
+    format!("{APP_ID}-live-{id:016x}")
+}
+
 // VirtualBox's VMSVGA can turn whole Wayland surfaces black after minutes
 // of redraws, including the menus in separate Live View processes. Apply
 // the same default before opening any GL context. Keep explicit Mesa choices.
 fn needs_software_gl(sys: &Path, env: impl Fn(&str) -> Option<OsString>) -> bool {
-    let wayland = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-        .iter()
-        .any(|key| env(key).is_some_and(|value| !value.is_empty()));
+    let wayland = has_wayland(&env);
     let explicit_driver = [
         "LIBGL_ALWAYS_SOFTWARE",
         "GALLIUM_DRIVER",
@@ -151,6 +169,17 @@ pub fn deferred_app(ctx: &egui::Context) -> Option<AppHandle> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x11_viewers_have_independent_classes_without_exposing_profile_names() {
+        let profile = "endpoint:studio.local:80";
+        let first = viewer_id(profile, false);
+        assert_ne!(first, APP_ID);
+        assert_eq!(first, viewer_id(profile, false));
+        assert_ne!(first, viewer_id("endpoint:studio.local:8080", false));
+        assert!(first.is_ascii() && !first.contains("studio"));
+        assert_eq!(viewer_id(profile, true), APP_ID);
+    }
 
     #[test]
     fn wayland_ignores_idle_ime_acks_but_preserves_composition_and_typing() {

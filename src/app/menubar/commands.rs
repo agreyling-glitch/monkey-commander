@@ -19,6 +19,47 @@ mod tests {
     }
 
     #[test]
+    fn file_commands_match_platform_in_menus_finder_and_shortcuts() {
+        let (_, mut app) = setup();
+        app.ap().path = std::env::temp_dir();
+        let found = Finder::default().results(&app);
+        let has = |action| found.iter().any(|c| c.action == action);
+        for action in [Action::Properties, Action::ClipboardCopy, Action::ClipboardCut, Action::ClipboardPaste] {
+            assert_eq!(has(action), cfg!(windows));
+        }
+        for action in [Action::Copy, Action::Move, Action::UndoDelete, Action::OpenInExplorer] {
+            assert!(has(action));
+        }
+        let shortcuts = hotkeys::Keymap::defaults();
+        for id in ["properties", "windows_menu"] {
+            assert_eq!(shortcuts.commands.iter().any(|c| c.id == id), cfg!(windows));
+        }
+        let manager = found.iter().find(|c| c.action == Action::OpenInExplorer).unwrap();
+        assert_eq!(manager.label, hotkeys::file_manager_label());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn windows_file_shortcuts_never_open_a_file_or_dispatch_an_unsupported_command() {
+        let (ctx, mut app) = setup();
+        let raw = egui::RawInput {
+            events: vec![
+                egui::Event::Copy,
+                egui::Event::Cut,
+                egui::Event::Paste("text".into()),
+                egui::Event::Key {
+                    key: Key::Enter, physical_key: None, pressed: true, repeat: false,
+                    modifiers: Modifiers::COMMAND | Modifiers::ALT,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |_| app.handle_keys(&ctx));
+        output.textures_delta.clear();
+        assert!(app.actions.is_empty(), "{:?}", app.actions);
+    }
+
+    #[test]
     fn finder_uses_menu_state_and_current_shortcuts() {
         let (_, app) = setup();
         let mut finder = Finder::default();
@@ -191,6 +232,11 @@ impl CommandList {
 
     pub(super) fn group(&mut self, title: &'static str) {
         self.group = title;
+    }
+
+    pub(super) fn for_platform(mut self) -> Self {
+        self.items.retain(|cmd| cmd.action.supported_on_platform());
+        self
     }
 
     pub(super) fn item(

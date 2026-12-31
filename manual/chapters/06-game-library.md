@@ -12,7 +12,7 @@ Set the executable once on this PC. Other games use the same path. You still rev
 
 1. Select a **D64** or **PRG** in the Game Library and choose **Play on…**. You can also right-click the game and choose **Play on… → VICE · This PC…**.
 2. Select **VICE** and check **Version & source**. Pick a local PC file. For an Ultimate or archive, copy the game to a local folder and add that folder to the library first. Working offline is supported.
-3. On first use, choose **Browse…** and select **x64sc.exe** or **x64.exe** from a trusted local VICE installation. Check the folder and choose **Use this executable**. This saves the path on this PC without downloading or starting anything.
+3. On first use, choose **Browse…** and select the application from a trusted local VICE installation. On Linux, choose an executable `x64sc` or `x64`. On Windows, choose `x64sc.exe` or `x64.exe`. Check the folder and choose **Use this executable**. This saves the path on this PC without downloading or starting anything.
 4. For a disk, **Attach only** puts the working copy in Drive 8 and waits for manual input. **Attach & start** starts its loader. A PRG uses **Start program**.
 5. Choose **Review launch…**. Verify the application, source and action. Confirm that you trust both files and choose **Open in VICE**. If either file changes, review it again.
 
@@ -77,7 +77,7 @@ Open **Tools → Game Library…** and click the **Manage** gear at the top, bes
 
 ## Replace OneLoad64 v5 with v6
 
-Extract both collections into separate folders. Keep v5 in its original location. The example below includes the cartridges in **Games** and the alternative formats in **Extras**.
+Extract both collections into separate folders. Keep v5 in its original location. The Windows example below covers **Games** and **Extras**. On Linux, browse to the equivalent folders.
 
 1. **Select the old collection**
    Find `C:\C64\OneLoad64-Games-Collection-v5` under **All folders**. Check its entry count and click **Replace collection…**.
@@ -136,7 +136,7 @@ Before applying a change in **Library Sources**, Monkey Commander backs up the c
 
 ## Find missing files
 
-Deleting a file in Windows leaves its entry on the shelf. If you moved one game, right-click it and choose **Locate replacement…**. For a whole collection, use **Replace collection…** to keep its history. Use **Find missing files…** to review and remove missing entries in bulk. Other versions of the same game remain playable.
+Deleting a file outside Monkey Commander leaves its entry on the shelf. If you moved one game, right-click it and choose **Locate replacement…**. For a whole collection, use **Replace collection…** to keep its history. Use **Find missing files…** to review and remove missing entries in bulk. Other versions of the same game remain playable.
 
 1. **Choose which folders to check**
    Open **Tools → Game Library… → Manage → Library Sources…**. Start from **All folders** to check the whole local library. To check just one collection, click **Choose existing folder…**, pick its folder and click **Show collection**.
@@ -469,14 +469,14 @@ For a compatible local single-load PRG, **Launch with Monkey Freeze** starts a t
 
 **Continue** loads the latest playable save. To choose one visually, open **Continue playing**. It shows the newest compatible save per game. Search by title or save name, then sort by newest save, oldest save or title.
 
-| In Continue playing | Keyboard or gamepad |
+| In Continue playing | Keyboard or Windows gamepad |
 | --- | --- |
 | Move | Arrows or D-pad |
 | Preview | Space or X |
 | Continue | Enter or A |
 | Browse saves | Gamepad Y or **••• → Saved games** |
 
-On Windows, the library uses the first connected XInput controller. Give the library window focus, close any open menus and leave the search field before using the D-pad.
+On Linux, use the keyboard or click the controls. On Windows, the library uses the first connected XInput controller. Give the library window focus, close any open menus and leave the search field before using the D-pad.
 
 ### Find a specific save
 
@@ -601,7 +601,7 @@ Game media, ROMs, native and Action Replay checkpoints, expansion memory and rec
 
 ## Back up the catalogue
 
-On Windows, close Monkey Commander before copying library data from `%APPDATA%\Monkey Commander`. The main app’s **Settings → Export…** saves Assembly64 searches and favourites. Back up these library files separately.
+Close Monkey Commander before copying library data. Open `%APPDATA%\Monkey Commander` on Windows or `~/.config/Monkey Commander` on Linux. See [Find and back up your files](#chapter-11) for custom locations. The main app’s **Settings → Export…** saves Assembly64 searches and favourites. Back up these library files separately.
 
 | File or folder | Contents |
 | --- | --- |

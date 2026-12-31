@@ -1,14 +1,14 @@
 # Hardware and firmware
 
-Which version do I need? Start with the job you want to do. Reading a disk directory on your PC needs no C64. Copying it to an SD card needs a file service. Steering a game from Windows also needs remote input. These are independent tests.
+Which version do I need? Start with the job you want to do. Reading a disk directory on your PC needs no C64. Copying it to an SD card needs a file service. Steering a game from the PC also needs remote input. These are independent tests.
 
-This edition covers Monkey Commander on Windows and the Commodore 64 Ultimate. We checked web status and FTP listings on two C64 Ultimates with firmware **1.2.1**, C64 core **1.50** and REST API **0.1**. The version tables also draw on published firmware changes. Test results for individual games appear separately in **Freeze a game**.
+This edition covers Monkey Commander on Windows and Linux with the Commodore 64 Ultimate. We checked web status and FTP listings on two C64 Ultimates with firmware **1.2.1**, C64 core **1.50** and REST API **0.1**. The version tables also draw on published firmware changes. Test results for individual games appear separately in **Freeze a game**.
 
 ## Identify your hardware
 
 | What you have | Where to start |
 |---|---|
-| Windows PC alone | Inspect files, create D64s, check archives, build a local library and edit settings. Online catalogs need internet access. |
+| Windows or Linux PC | Inspect files, create D64s, check archives, build a local library and edit settings. Online catalogs need internet access. |
 | Commodore 64 Ultimate | Use the C64 Ultimate profile. Follow chapter 01 for network and firewall setup. |
 | Another Ultimate 64 model | Verify the model, REST commands and configuration groups it exposes. Features and version numbers can differ. |
 | Original C64 with an Ultimate peripheral | Check the peripheral’s own manual. Remote file or drive access does not guarantee a C64 video stream or remote keyboard hardware. |
@@ -68,7 +68,7 @@ A number alone can be misleading. **UDP 64** is used for discovery. **TCP 64** c
 
 ### Stream connections
 
-On the reference firmware, match the C64’s wired address and the **remote UDP source** in Windows Firewall. The PC’s local receiving ports change. Use **Stream → Configure firewall…** for each C64. Chapter 01 gives the scope and verification steps.
+On the reference firmware, check incoming UDP from the C64’s wired address and the source ports below. The PC’s local receiving ports change. On Linux, use the desktop firewall controls. On Windows, use **Stream → Configure firewall…** for each C64. See [Allow Live View through the firewall](#chapter-01).
 
 | C64 sends from | What should arrive |
 |---|---|
@@ -112,7 +112,7 @@ Use the drive model expected by the software, especially with custom loaders. Th
 
 Choose the standard the program expects before launching it. A demo timed to PAL may show broken raster effects or play too quickly at NTSC timing. If a game misbehaves, try normal CPU speed and the specified standard before adjusting display effects.
 
-Changing the monitor surround, palette or scanlines changes how the picture looks on Windows. Switching the C64’s video standard changes the machine’s timing. Chapter 12 gives the expected stream dimensions and frame intervals.
+Changing the monitor surround, palette or scanlines changes how the picture looks on your PC. Switching the C64’s video standard changes the machine’s timing. Chapter 12 gives the expected stream dimensions and frame intervals.
 
 ## Match software to a save method
 

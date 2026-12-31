@@ -6,7 +6,7 @@ To connect by IP address, enable FTP and web control on the C64 Ultimate. To let
 
 You can start without a C64. For a first transfer between local folders, see [Try a copy](#chapter-02). To inspect a program without running it, see [Browse a Commodore Lynx archive](#chapter-02).
 
-**Finding a command.** Press **Ctrl+P** to search by name or **F1** to check shortcuts. Hover over a dimmed action for its requirements. This guide covers Monkey Commander 0.18.1. Check **Help → About Monkey Commander** for your installed version.
+**Finding a command.** Press **Ctrl+P** to search by name or **F1** to check shortcuts. Hover over a dimmed action for its requirements. This guide covers Monkey Commander 0.19.0. Check **Help → About Monkey Commander** for your version and platform.
 
 **On the website.** Choose **Windows installer** to install the app or **Portable ZIP** to run it from an extracted folder. On Linux, choose **Linux x86-64**, extract the archive and run `./monkey-commander` from the extracted folder. See `README-Linux.txt` for requirements. **User guide** offers the offline HTML and PDF editions.
 
@@ -66,11 +66,13 @@ Press **RUN/STOP** to return to the main menu and again to exit. Press **Y** if 
 **SID voices** use **Data Streams → Debug Stream Mode → 6510 Only**. Ident only finds the C64. See [Native SID music](#chapter-05) in chapter 05.
 
 > [!WARNING]
-> FTP and HTTP carry data without encryption. Use a trusted LAN. Keep Windows Firewall on and leave router port forwarding off. Enable only the services you use.
+> FTP and HTTP carry data without encryption. Use a trusted LAN. Keep the PC’s firewall on and leave router port forwarding off. Enable only the services you use.
 
-## Create the Windows connection
+## Connect from Windows or Linux
 
-Start Monkey Commander from the installed shortcut or extract the portable ZIP and run `monkey-commander.exe`. Select the pane where the C64 should appear. Press **Ctrl+K** or choose **Tools → Connect to a server…**.
+Start Monkey Commander. On Windows, use the installed shortcut or run `monkey-commander.exe` from the extracted ZIP. On Linux, run `./monkey-commander` from the extracted folder or use the optional desktop launcher.
+
+Select the pane where the C64 should appear. Press **Ctrl+K** or choose **Tools → Connect to a server…**.
 
 One address is enough to get started. Use the addresses you wrote down.
 
@@ -116,9 +118,15 @@ With two addresses, **Preferred** chooses the first route for login. **Auto fall
 
 You’re ready to use files and controls. To connect a second machine and send a program to it, follow [Copy files between C64 Ultimates](#chapter-03) in chapter 03. You can do this before setting up Live View.
 
-## Allow Live View through Windows Firewall
+## Allow Live View through the firewall
 
-The PC starts file and control connections. Live View also needs incoming video and sound from the C64. You can use **Configure firewall after installation** in the MSI or do this for an installed or portable copy.
+The PC starts file and control connections. Live View also needs incoming video and sound from the C64.
+
+**Linux.** Open **C64 → Live View** in the connected pane. If the status bar reports no video packets, check the Ethernet connection and your desktop’s firewall. With the firewall enabled, check incoming UDP from the C64’s wired address using the ports below. Use **Stream → Stop stream**, then **Start stream** to try again. The in-app firewall wizard is available on Windows.
+
+### Allow Live View through Windows Firewall
+
+Use **Configure firewall after installation** in the MSI or follow these steps for an installed or portable Windows copy.
 
 1. **Open Live View**
    In the connected pane choose **C64 → Live View**. If you see **Configure firewall…** on the sunset screen, select it. You can also open **Stream → Configure firewall…** at any time.
@@ -135,7 +143,7 @@ Repeat the firewall setup for each C64’s Ethernet address. Run it again after 
 
 ### If someone else manages your firewall
 
-Ask for inbound UDP rules scoped to this copy of Monkey Commander, the active adapter and profile, and the C64’s wired IP as the remote address. On firmware 1.2.1, use these **remote source ports**.
+Ask your administrator to check incoming UDP from the C64’s Ethernet address on the trusted network. On firmware 1.2.1, the C64 sends from these **remote source ports**.
 
 | Stream from the C64 | UDP port |
 |---|---|
@@ -143,7 +151,7 @@ Ask for inbound UDP rules scoped to this copy of Monkey Commander, the active ad
 | Stereo sound | 54272 |
 | Native SID and CPU tracing | 6510 |
 
-Leave the **local** UDP port set to **Any** for these scoped rules. The PC picks receiving ports each session. The helper creates all three rules in the **Monkey Commander Live screen** group. See [Windows firewall rule options](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule).
+The PC picks local receiving ports each session. On Windows, scope the rules to this program, adapter, network profile and C64 address. Leave the **local** UDP port set to **Any**. The Windows helper creates all three rules in the **Monkey Commander Live screen** group. See [Windows firewall rule options](https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallrule).
 
 If outbound traffic is restricted, the PC needs access to the Ultimate’s TCP 80 for web controls, TCP 21 for FTP commands and the data connections negotiated by FTP. Use your configured ports if different.
 

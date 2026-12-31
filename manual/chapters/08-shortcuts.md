@@ -74,15 +74,15 @@ If a command is disabled, check the active pane, folder type and selection. For 
 
 | Key | Command |
 |---|---|
-| Ctrl+C and Ctrl+X | Copy and cut |
-| Ctrl+V | Paste into this folder |
+| Ctrl+C and Ctrl+X | Copy and cut files on Windows |
+| Ctrl+V | Paste files into this folder on Windows |
 | Ctrl+Z | Undo a supported action |
 | Ctrl+M | Multi-rename |
 | Alt+F5 | Create ZIP |
 | Alt+F6 | Unpack supported general archives. For Lynx, use F5 inside the archive. |
 | Ctrl+Shift+E | Convert images |
 
-Clipboard keys work on text when a text field has focus. For FTP, FTPS, SFTP and portable devices, use **F5** and **F6** to transfer files.
+Clipboard keys work in text fields on both platforms. For files on Linux, use **F5** to copy and **F6** to move. Use the same keys for FTP, FTPS, SFTP and portable devices.
 
 ## Search, view and tools
 
@@ -148,13 +148,15 @@ Choose **Copy & verify** in the review to write files. See [Browse a Commodore L
 
 ## Live View
 
+Controller buttons in this chapter refer to Windows XInput gamepads. On Linux, use the keyboard or on-screen controls.
+
 Click the picture to capture input. **Esc** releases captured input. Focus the file manager again before using file commands. With two Live View windows, check the machine name in the title bar first.
 
 | Key | Live View action |
 |---|---|
 | F11 | Toggle full screen |
 | Ctrl+F11 | Toggle Gaming Mode |
-| Esc or controller Start | Gaming Mode menu |
+| Esc or Windows controller Start | Gaming Mode menu |
 | Alt+F2 | Screen shot |
 | Alt+F3 | Save last 30 seconds when replay is enabled |
 
@@ -187,7 +189,7 @@ Use the arrows, **Enter** for RETURN, **Backspace** for Back and **F1** through 
 
 ### Paused Monkey Freeze PRG
 
-| Key or controller | Action |
+| Key or Windows controller | Action |
 |---|---|
 | 1–9, arrows or D-pad | Choose a slot |
 | Enter or A | Save to an empty slot or load an occupied slot |
@@ -220,12 +222,12 @@ Use these keys with the cover shelf or inspector selected. Click a game to leave
 
 In **Continue playing** and **Saved Games**, leave the search field before using these controls. Check the connected C64 and the selected game before loading.
 
-| Key or controller | Action |
+| Key or Windows controller | Action |
 |---|---|
 | Arrows or D-pad | Choose a game. Use ↑ and ↓ in the save list. |
 | Space or X | Preview a save |
 | Enter or A | Continue or request a load when available |
-| Controller Y | Browse saves from Continue playing |
+| Controller Y or **••• → Saved games** | Browse saves from Continue playing |
 | ← and → | Browse enlarged save screenshots |
 
 ### Assembly64

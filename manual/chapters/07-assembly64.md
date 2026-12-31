@@ -142,6 +142,6 @@ Read the message at the bottom. Hover over it for the full text. **Cancel** stop
 
 **Expected … bytes, received …** means the downloaded size disagrees with the listing. Reopen the release to refresh the file list. Empty and incomplete downloads are rejected. **Unsafe or unsupported filename** can appear for a reserved Windows name or a filename ending in a dot or space. Choose another file or release.
 
-An AQL error (463) means the service rejected the query. For a client ID error (464), use your assigned ID in the Windows environment variable `MONKEY_COMMANDER_ASSEMBLY64_CLIENT_ID` and restart Monkey Commander. Normally the built-in ID is sufficient.
+An AQL error (463) means the service rejected the query. For a client ID error (464), use your assigned ID in the environment variable `MONKEY_COMMANDER_ASSEMBLY64_CLIENT_ID` and restart Monkey Commander. Normally the built-in ID is sufficient.
 
 If file access on the C64 still works, check internet access on the PC. Catalogue requests use HTTPS to `hackerswithstyle.se` and time out after 30 seconds. The Assembly64 client ID is independent of the Ultimate’s password.

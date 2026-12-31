@@ -3,12 +3,15 @@ use crate::config::live_profiles::{Placement, Preferences, Profiles};
 use std::time::{Duration, Instant};
 
 impl UltimateTarget {
-    pub(super) fn live_endpoint(&self) -> String {
-        let host = match &self.live {
+    pub(super) fn live_host(&self) -> &str {
+        match &self.live {
             remote::LiveRoute::Ethernet(host, _) => host,
             _ => &self.site.host,
-        };
-        format!("endpoint:{}:{}", host.to_ascii_lowercase(), self.http_port)
+        }
+    }
+
+    pub(super) fn live_endpoint(&self) -> String {
+        format!("endpoint:{}:{}", self.live_host().to_ascii_lowercase(), self.http_port)
     }
 
     pub(super) fn preferences(&self, settings: &config::Settings) -> Preferences {

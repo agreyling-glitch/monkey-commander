@@ -42,7 +42,7 @@ The game resumes automatically after a successful save by default. If you turned
 
 You can also freeze first, then choose a slot. The panel reopens even if collapsed. Use **Side panel** for a vertical list or **Overlay** for large cards. These controls apply to Monkey Freeze PRGs while paused.
 
-| Key or controller | Action |
+| Key or Windows controller | Action |
 | --- | --- |
 | 1–9, arrows or D-pad | Select a slot |
 | Enter or A | Save to an empty slot or load an occupied one |
@@ -63,7 +63,7 @@ If the save reports **live load only**, start the original PRG through Monkey Fr
 > [!WARNING]
 > A normal load restarts the C64 directly from the snapshot. It makes no backup and needs no freezer press. Save current progress first, or use a live restore with backup.
 
-On the review screen, **Space** or controller **X** enlarges the preview. **F2** or **Y** opens **Advanced options** with the path, folder and hardware details. **Enter** or **A** confirms. **Esc** or **B** goes back.
+On the review screen, **Space** enlarges the preview. **F2** opens **Advanced options** with the path, folder and hardware details. **Enter** confirms. **Esc** goes back. On a Windows XInput controller the corresponding buttons are **X**, **Y**, **A** and **B**.
 
 **Don’t ask again this session** skips later load confirmations until Live View closes. To restore prompts sooner, open the panel’s settings cog and enable **Confirm before restarting to load**.
 
@@ -127,9 +127,9 @@ Expansion checkpoints are experimental. Use the original OneLoad64 v5 releases. 
 With an expansion active, compatible CRTs start directly in RAM. Native saves include the active expansion as `.mcreu` or `.mcgeo`. Restore with the same type and size. Ordinary CRT and Action Replay checkpoints omit expansion memory.
 
 > [!WARNING]
-> Loading an expansion save replaces the entire expansion. Start from idle cartridge-free PAL BASIC or a supported round of the same game. A running round will be reset. Keep the raw backup under **Monkey Commander → REU backups** in your roaming app data.
+> Loading an expansion save replaces the entire expansion. Start from idle cartridge-free PAL BASIC or a supported round of the same game. A running round will be reset. Keep the raw backup in the **REU backups** folder in your Monkey Commander profile.
 
-**Cancel transfer** stops at a safe boundary. A reset and bytes already transferred cannot be undone. If interrupted, use **C64 → REU… → Restore backup…** with the reported file. The final handoff to the game cannot be cancelled.
+**Cancel transfer** stops at a safe boundary. A reset and bytes already transferred cannot be undone. If interrupted, open **C64 → REU…**, choose **Load image…** or **Load GeoRAM image…**, then **Saved backups…** and select the reported file. See [Restore a recovery image](#chapter-04). The final handoff to the game cannot be cancelled.
 
 If GeoRAM capture stops because its visible page changed or cannot be identified, wait for a quieter point in the game. If Wizball stalls after loading, stop other tools that repeatedly read C64 memory. Return to idle cartridge-free PAL BASIC and retry the same checkpoint.
 

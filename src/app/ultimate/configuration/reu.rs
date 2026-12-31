@@ -11,6 +11,10 @@ use std::sync::{
 const MODE: &str = "RAM Expansion Unit";
 const IMAGE: &str = "REU Preload Image";
 const PRELOAD: &str = "REU Preload";
+const FILE_PICKER: bool = cfg!(any(windows, target_os = "linux"));
+const NO_PICKER: &str = "File selection requires Windows or Linux.";
+const DMA_STREAM_HINT: &str = "If writes are slow, try Stream → Stop stream in Live View. This stops video and audio and clears the replay buffer.";
+const DMA_TIMEOUT_HINT: &str = "After a DMA timeout, wait for all pending writes to finish before restoring.";
 const FIELDS: [(&str, &str); 6] = [
     (MODE, "Mode"),
     ("REU Size", "Memory size"),
@@ -191,6 +195,7 @@ impl Editor {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(folder != "/", egui::Button::new("Up"))
+                .on_disabled_hover_text("Already at the top of Ultimate storage.")
                 .clicked()
             {
                 let parent = folder.rsplit_once('/').unwrap().0;
@@ -270,6 +275,7 @@ impl Editor {
         }
         if restore {
             ui.label("Check that this backup belongs to the selected Ultimate. Restoring replaces all expansion memory.");
+            ui.label(DMA_TIMEOUT_HINT);
         }
         ui.strong(format!(
             "Replace {} bytes starting at {label} address $000000.",
@@ -280,6 +286,7 @@ impl Editor {
             "The app backs up all expansion memory, loads the image over DMA and checks every byte through a fresh FTP export.",
         );
         ui.label("Memory beyond the image and all device settings stay unchanged.");
+        ui.small(DMA_STREAM_HINT);
         ui.small(format!("Backup folder: {}", backups.display()));
         ui.horizontal(|ui| {
             if ui.button("Cancel").clicked() {
@@ -327,6 +334,7 @@ impl Editor {
         ui.label(
             "Memory stays cleared. Use Restore backup… or load the saved image to recover it.",
         );
+        ui.small(DMA_STREAM_HINT);
         ui.small(format!("Backup folder: {}", backups.display()));
         ui.horizontal_wrapped(|ui| {
             if ui.button("Cancel").clicked() {
@@ -361,36 +369,29 @@ impl Editor {
                 let Ok(mode) = memory::mode(&state.snapshot) else {
                     return None;
                 };
+                let save_disabled = if dirty { "Apply or discard edits first." } else { NO_PICKER };
                 ui.horizontal_wrapped(|ui| {
                     if mode != Mode::Reu {
                         if ui
                             .add_enabled(
-                                !dirty && cfg!(windows),
+                                !dirty && FILE_PICKER,
                                 egui::Button::new("Save GeoRAM image…"),
                             )
                             .on_hover_text(
                                 "Save raw expansion memory as .georam without switching modes.",
                             )
-                            .on_disabled_hover_text(if dirty {
-                                "Apply or discard edits first."
-                            } else {
-                                "Requires Windows."
-                            })
+                            .on_disabled_hover_text(save_disabled)
                             .clicked()
                         {
                             transfer = Some(Operation::SaveGeoRam);
                         }
                     }
                     if mode != Mode::GeoRam && ui
-                        .add_enabled(!dirty && cfg!(windows), egui::Button::new("Save image…"))
+                        .add_enabled(!dirty && FILE_PICKER, egui::Button::new("Save image…"))
                         .on_hover_text(
                             "Save REU memory to a .reu file through Telnet Remote Menu and FTP.",
                         )
-                        .on_disabled_hover_text(if dirty {
-                            "Apply or discard edits first."
-                        } else {
-                            "Requires Windows."
-                        })
+                        .on_disabled_hover_text(save_disabled)
                         .clicked()
                     {
                         transfer = Some(Operation::Save);
@@ -404,17 +405,19 @@ impl Editor {
                             },
                             |ui| {
                                 if ui
-                                    .add_enabled(
-                                        cfg!(windows),
-                                        egui::Button::new("PC or SMB share…"),
-                                    )
+                                    .add_enabled(FILE_PICKER, egui::Button::new("PC or SMB share…"))
+                                    .on_disabled_hover_text(NO_PICKER)
                                     .clicked()
                                 {
                                     transfer = Some(Operation::OpenLocal);
                                     ui.close();
                                 }
-                                if ui.add_enabled(cfg!(windows),egui::Button::new("Saved backups…")).clicked(){
-                                    transfer=Some(Operation::OpenBackup);
+                                if ui
+                                    .add_enabled(FILE_PICKER, egui::Button::new("Saved backups…"))
+                                    .on_disabled_hover_text(NO_PICKER)
+                                    .clicked()
+                                {
+                                    transfer = Some(Operation::OpenBackup);
                                     ui.close();
                                 }
                                 if ui.button("Ultimate storage…").clicked() {
@@ -771,7 +774,7 @@ impl Configuration {
             };
             let result = match op {
                 Operation::OpenLocal | Operation::OpenBackup => {
-                    match memory::mode(&snapshot).map(|mode| {
+                    match memory::mode(&snapshot).and_then(|mode| {
                         monkey_commander_infra::pick::expansion_open(
                             mode,
                             open_backup.then_some(backups.as_path()),
@@ -808,14 +811,16 @@ impl Configuration {
                     ))
                 }
                 Operation::Save | Operation::SaveGeoRam => {
-                    let (selected, extension) = if matches!(op, Operation::SaveGeoRam) {
-                        (monkey_commander_infra::pick::georam_save(), "georam")
+                    let format = if matches!(op, Operation::SaveGeoRam) {
+                        BackupFormat::GeoRam
                     } else {
-                        (monkey_commander_infra::pick::reu_save(), "reu")
+                        BackupFormat::Reu
                     };
-                    Transfer::Finished(match selected {
-                        None => Ok("Save cancelled.".into()),
-                        Some(path)
+                    let extension = format.extension();
+                    Transfer::Finished(match monkey_commander_infra::pick::expansion_save(format) {
+                        Err(e) => Err(e),
+                        Ok(None) => Ok("Save cancelled.".into()),
+                        Ok(Some((path, replace)))
                             if path
                                 .extension()
                                 .is_some_and(|s| s.eq_ignore_ascii_case(extension)) =>
@@ -825,11 +830,11 @@ impl Configuration {
                                 &target.site,
                                 &snapshot,
                                 &path,
-                                path.exists(),
+                                replace,
                                 monitor,
                             )
                         }
-                        Some(_) => Err(format!("Choose a .{extension} filename.")),
+                        Ok(Some(_)) => Err(format!("Choose a .{extension} filename.")),
                     })
                 }
             };
@@ -857,14 +862,14 @@ impl Configuration {
                 if let Some(step) = editor.step {
                     ui.label(match step {
                         WriteStep::Backup => "1 of 3 · Back up all memory",
-                        WriteStep::Dma => "2 of 3 · Write via DMA",
+                        WriteStep::Dma => "2 of 3 · Write expansion memory via DMA",
                         WriteStep::Verify => "3 of 3 · Verify the full image",
                     });
                 }
             }
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(&self.message);
+                ui.add(egui::Label::new(&self.message).wrap());
             });
             if let Some(editor) = &self.reu
                 && editor.transfer.is_some()
@@ -873,10 +878,24 @@ impl Configuration {
                     ui.add(egui::ProgressBar::new(done as f32 / total as f32).show_percentage());
                     ui.label(format!("{done} of {total} bytes"));
                 }
-                if editor.cancel.load(Ordering::Relaxed) {
-                    ui.label("Cancelling… Waiting for the current command and cleanup. Close any open file picker.");
+                let cancelling = editor.cancel.load(Ordering::Relaxed);
+                if cancelling {
+                    ui.label(match editor.step {
+                        Some(WriteStep::Dma) => "Cancelling… Waiting for the Ultimate to finish any pending DMA writes.",
+                        Some(WriteStep::Backup | WriteStep::Verify) => "Cancelling… Waiting for the current command and cleanup.",
+                        None => "Cancelling… Close any open file picker and wait for cleanup.",
+                    });
                 } else if ui.button("Cancel transfer").clicked() {
                     editor.cancel.store(true, Ordering::Relaxed);
+                }
+                ui.small(match editor.step {
+                    Some(WriteStep::Backup) => "The C64 keeps running. Cancelling here stops before DMA.",
+                    Some(WriteStep::Dma) => "Cancellation takes effect between DMA commands. Memory may be partially written and unverified.",
+                    Some(WriteStep::Verify) => "DMA finished. Cancelling leaves the written memory unverified.",
+                    None => "The C64 keeps running. This operation does not write expansion memory.",
+                });
+                if editor.step == Some(WriteStep::Dma) {
+                    ui.small(if cancelling { DMA_TIMEOUT_HINT } else { DMA_STREAM_HINT });
                 }
                 if editor.backup_ready
                     && let Some(image) = &editor.recovery
@@ -884,12 +903,6 @@ impl Configuration {
                     ui.label(format!("Recovery image · {}", image.source()));
                 }
                 editor.show_diagnostics(ui);
-                ui.small(match editor.step {
-                    Some(WriteStep::Backup)=>"The C64 keeps running. Cancelling here stops before DMA.",
-                    Some(WriteStep::Dma)=>"DMA stops between commands. Memory may be partially written. Restore only when idle.",
-                    Some(WriteStep::Verify)=>"DMA finished. Cancelling leaves the written memory unverified.",
-                    None=>"The C64 keeps running. This operation does not write expansion memory.",
-                });
             }
             return;
         }
@@ -955,13 +968,22 @@ impl Configuration {
                 }
                 if ui
                     .add_enabled(dirty && valid, egui::Button::new("Apply"))
+                    .on_disabled_hover_text(if dirty {
+                        "Choose a valid absolute .reu path on the Ultimate."
+                    } else {
+                        "Edit a setting before applying changes."
+                    })
                     .clicked()
                 {
                     editor.review = Some(Op::Apply);
                 }
                 if ui
                     .add_enabled(supported && !dirty, egui::Button::new("Save to flash…"))
-                    .on_disabled_hover_text("Apply or discard edits first")
+                    .on_disabled_hover_text(if supported {
+                        "Apply or discard edits first."
+                    } else {
+                        "Refresh to check whether the firmware offers expansion settings."
+                    })
                     .clicked()
                 {
                     editor.review = Some(Op::SaveFlash);
@@ -989,8 +1011,8 @@ impl Configuration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn reu_editor_shows_device_choices_and_tracks_only_changes() {
+
+    fn test_device() -> (UltimateTarget, Current) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1033,6 +1055,110 @@ mod tests {
             http_port: port,
             client,
         };
+        (target, state)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_reu_and_georam_file_actions_require_applied_settings() {
+        use egui::{Event, PointerButton};
+
+        let (target, mut state) = test_device();
+        let cat = category(&state, MODE).unwrap().to_owned();
+        for mode in ["Enabled", "GeoRAM Mode", "Disabled"] {
+            state
+                .snapshot
+                .settings
+                .get_mut(&cat)
+                .unwrap()
+                .insert(MODE.into(), mode.into());
+            let load = if mode == "GeoRAM Mode" {
+                "Load GeoRAM image…"
+            } else {
+                "Load image…"
+            };
+            for dirty in [false, true] {
+                let ctx = egui::Context::default();
+                let mut editor = Editor::default();
+                let mut time = 0.;
+                // Collect the requested operation without starting a picker or transfer.
+                let mut frame = |events| {
+                    time += 0.2;
+                    let mut op = None;
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(800., 400.))),
+                            time: Some(time),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            op = editor.transfer_controls(ui, &state, &target, dirty);
+                        },
+                    );
+                    out.textures_delta.clear();
+                    (op, out.shapes)
+                };
+                let mut click = |label: &str| {
+                    frame(vec![]);
+                    let pos = frame(vec![])
+                        .1
+                        .iter()
+                        .find_map(|s| {
+                            let egui::Shape::Text(t) = &s.shape else {
+                                return None;
+                            };
+                            let center = t.pos + t.galley.size() * 0.5;
+                            (t.galley.job.text == label && s.clip_rect.contains(center))
+                                .then_some(center)
+                        })
+                        .unwrap_or_else(|| panic!("Missing {label} in {mode}"));
+                    let button = |pressed| Event::PointerButton {
+                        pos,
+                        pressed,
+                        button: PointerButton::Primary,
+                        modifiers: Default::default(),
+                    };
+                    assert!(
+                        frame(vec![Event::PointerMoved(pos), button(true)])
+                            .0
+                            .is_none()
+                    );
+                    frame(vec![button(false)]).0
+                };
+                if mode != "GeoRAM Mode" {
+                    assert!(matches!(
+                        (dirty, click("Save image…")),
+                        (false, Some(Operation::Save)) | (true, None)
+                    ));
+                }
+                if mode != "Enabled" {
+                    assert!(matches!(
+                        (dirty, click("Save GeoRAM image…")),
+                        (false, Some(Operation::SaveGeoRam)) | (true, None)
+                    ));
+                }
+                assert!(click(load).is_none());
+                if dirty {
+                    assert!(!egui::Popup::is_any_open(&ctx));
+                    continue;
+                }
+                assert!(matches!(
+                    click("PC or SMB share…"),
+                    Some(Operation::OpenLocal)
+                ));
+                assert!(click(load).is_none());
+                assert!(matches!(
+                    click("Saved backups…"),
+                    Some(Operation::OpenBackup)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn reu_editor_shows_device_choices_and_tracks_only_changes() {
+        let (target, state) = test_device();
         let mut p = Configuration::new(target, PathBuf::new());
         let cat = category(&state, MODE).unwrap();
         let mut editor = Editor::default();
@@ -1139,6 +1265,7 @@ mod tests {
         assert!(confirmation.iter().any(|s| s == "Clear all GeoRAM memory?"));
         assert!(confirmation.iter().any(|s| s.contains(".georam recovery")));
         assert!(confirmation.iter().any(|s| s.contains("Action Replay")));
+        assert!(confirmation.iter().any(|s| s.contains("Stream → Stop stream")));
         p.reu.as_mut().unwrap().clear_review = None;
         assert!(geo.iter().any(|s| s.contains("may override GeoRAM")));
         assert!(!geo.iter().any(|s| matches!(
@@ -1200,14 +1327,38 @@ mod tests {
         p.reu.as_mut().unwrap().transfer = Some(rx);
         tx.send(Transfer::Progress(memory::Update::Step(WriteStep::Dma)))
             .unwrap();
+        tx.send(Transfer::Progress(memory::Update::Stage("Writing".into())))
+            .unwrap();
         tx.send(Transfer::Progress(memory::Update::Backup(saved.clone())))
             .unwrap();
         p.poll_transfer(&ctx);
-        assert!(render(&mut p).iter().any(|s| s.contains("2 of 3")));
+        let writing = render(&mut p);
+        assert!(writing.iter().any(|s| s.contains("2 of 3")));
+        assert!(writing.iter().any(|s| s.contains("Stream → Stop stream")));
+        p.reu.as_ref().unwrap().cancel.store(true, Ordering::Relaxed);
+        let waiting = render(&mut p);
+        assert!(p.busy());
+        assert!(waiting.iter().any(|s| s.contains("pending DMA writes")));
+        assert!(waiting.iter().any(|s| s.contains("partially written and unverified")));
+        assert!(!waiting.iter().any(|s| s == "Cancel transfer" || s.contains("file picker")));
+        tx.send(Transfer::Finished(Err("DMA timed out".into()))).unwrap();
+        p.poll_transfer(&ctx);
+        assert!(!p.busy() && p.error);
+        assert_eq!(p.message, "DMA timed out");
+
+        let (tx, rx) = mpsc::channel();
+        let editor = p.reu.as_mut().unwrap();
+        editor.refresh();
+        editor.transfer = Some(rx);
+        p.error = false;
         tx.send(Transfer::Progress(memory::Update::Step(WriteStep::Verify)))
             .unwrap();
+        tx.send(Transfer::Progress(memory::Update::Stage("Verifying".into())))
+            .unwrap();
         p.poll_transfer(&ctx);
-        assert!(render(&mut p).iter().any(|s| s.contains("3 of 3")));
+        let verifying = render(&mut p);
+        assert!(verifying.iter().any(|s| s.contains("3 of 3")));
+        assert!(verifying.iter().any(|s| s.contains("written memory unverified")));
         tx.send(Transfer::Finished(Err("Verification interrupted".into())))
             .unwrap();
         p.poll_transfer(&ctx);
@@ -1219,6 +1370,7 @@ mod tests {
         editor.image = Some(saved);
         let restore = render(&mut p);
         assert!(restore.iter().any(|s| s == "Restore GeoRAM backup?"));
+        assert!(restore.iter().any(|s| s.contains("pending writes to finish before restoring")));
         assert!(restore.iter().any(|s| s.contains("Action Replay")));
     }
 

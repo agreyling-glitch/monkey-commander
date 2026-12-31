@@ -41,6 +41,8 @@ Use an authenticated Wrangler CLI. Run one publisher at a time. Keep older prefi
 - `./website/publish-cloudflare.ps1 -DownloadsOnly` publishes the packages and checksums publicly, leaving the live website and its version manifest unchanged.
 - `./website/publish-cloudflare.ps1` publishes the downloads, then deploys the site. If verification fails, the previous Worker stays live. Verify the failure before retrying. Reverting the Worker to the previous deployment restores its links and version manifest.
 
+After deployment, run `node website/test-home.cjs --public` with Playwright and Edge. This runs the same desktop and mobile checks against the public site. It follows the verified redirects and checks the packages and checksums from R2 against the homepage.
+
 Add new screenshots to the explicit list in `publish-cloudflare.ps1`. Keep `sitemap.xml`, canonical URLs and social links in sync when adding pages. Use the public extensionless URLs there. Local HTML navigation retains file extensions until staging.
 
 When updating the app’s license or attribution files, update the corresponding text on the notices page.

@@ -2,6 +2,8 @@
 //! No local menu, machine input, pause, configuration write or reset fallback.
 mod dma;
 mod settings;
+#[cfg(target_os = "linux")]
+mod smb;
 mod terminal;
 use super::{UltimateClient, configuration::Snapshot};
 use crate::{ftp::Remote, safe_write};
@@ -366,6 +368,19 @@ fn download(
     validate: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     crate::safety::check_file(path, replace).map_err(io::Error::other)?;
+    let before_commit = || {
+        monitor.check().map_err(io::Error::other)?;
+        validate()?;
+        monitor.check().map_err(io::Error::other)
+    };
+    #[cfg(target_os = "linux")]
+    if crate::fsops::linux_smb::on_share(path) {
+        // The capture is bounded by the configured capacity (at most 16 MiB).
+        // Keep FTP read retries separate from writes to the share.
+        let mut bytes = Vec::with_capacity(size as usize);
+        monitor.copy(reader, &mut bytes, size)?;
+        return smb::save(path, replace, &bytes, monitor, before_commit);
+    }
     safe_write::write_staged_checked(
         path,
         replace,
@@ -373,11 +388,7 @@ fn download(
             monitor.copy(reader, &mut *out, size)?;
             out.sync_all()
         },
-        || {
-            monitor.check().map_err(io::Error::other)?;
-            validate()?;
-            monitor.check().map_err(io::Error::other)
-        },
+        before_commit,
     )
 }
 

@@ -69,11 +69,15 @@ For example, start music on Brown Bread Bin, switch the controls to Goldie and p
 
 Choose **Live View** in the player. **Open Live View** starts or focuses the selected Ultimate’s viewer. **Now playing** expands or hides the controls below the picture. Use **Previous** or **Next** for files and **Subtune** for a song within the current file. **Open SID queue** returns to that machine’s list. Review the machine and file in Monkey Commander before confirming a change.
 
-Right-click the Monkey Commander tray icon, choose the Ultimate if more than one is listed, then choose **SID controls…**. The compact panel opens in the main window. You can also open **Tray controls** from the SID player. Changing **Playback device** leaves both machines running. **Start queue** opens a review for the first file.
+In the SID player, open **Quick controls** on Linux or **Tray controls** on Windows. Changing **Playback device** leaves both machines running. **Start queue** opens a review for the first file.
+
+On Windows you can also right-click the Monkey Commander tray icon, choose the Ultimate if more than one is listed, then choose **SID controls…**. The compact panel opens in the main window.
 
 ### Advance at a known song length
 
-Manual advance is the default. To play a sequence, queue at least two files and start the first one manually. Choose **Timing settings** or **Auto-advance**, check the next file and enable **Advance automatically at the HVSC length**. This authorizes subsequent files in that queue without another prompt. The timer continues with the player closed or Monkey Commander hidden in the tray. Turning it off leaves the tune playing. Exiting the app cancels all timers.
+Manual advance is the default. To play a sequence, queue at least two files and start the first one manually. Choose **Timing settings** or **Auto-advance**, check the next file and enable **Advance automatically at the HVSC length**. This authorizes subsequent files in that queue without another prompt.
+
+The timer continues while Monkey Commander is running, even with the player closed. You can minimise the app or hide it in the Windows tray. Turning off auto-advance leaves the tune playing. Exiting the app cancels all timers.
 
 The PC estimates elapsed time from the acknowledged launch. The Ultimate does not report the actual position. A tune can still be playing at the recorded length. Turn the timer off before using another controller or starting a different program directly on the C64. Monkey Commander cannot detect every external change.
 
@@ -160,11 +164,11 @@ Mounting puts the image into a virtual drive. The C64 can then load programs or 
 
 ### Recent mounts
 
-Open **C64 → Drives** in a connected pane or Live View, or open the tray controls for your Ultimate. Select a disk under **Recent mounts** for Drive A or B. Recent disks always open read-only. First save and eject a disk that is writable, temporary or of unknown status.
+Open **C64 → Drives** in a connected pane or **Machine → Drives** in Live View. Windows also offers tray controls for your Ultimate. Select a disk under **Recent mounts** for Drive A or B. Recent disks always open read-only. First save and eject a disk that is writable, temporary or of unknown status.
 
 Monkey Commander keeps up to ten local and on-device image paths for each drive on each verified Ultimate. Mount a disk in Drive A on Ethernet and reconnect over Wi-Fi. You’ll find it in Drive A’s list on the same machine. Drive B and your other C64 have their own lists. One-off memory uploads are excluded.
 
-On Windows, open the shield, click the machine name under **Device locks** and choose **Recent mounts**. In **Drives**, select the machine and drive before picking a disk. Hover over a name to see its path. Choose **Clear this drive’s history** to forget that list on both routes without deleting any files.
+Open the shield, click the machine name under **Device locks** and choose **Recent mounts**. On Linux, choose Drive A or B in the submenu. On Windows, select the machine and drive in **Drives**. Hover over a name to see its path. Choose **Clear this drive’s history** to forget that list on both routes without deleting any files.
 
 Recent mounts are hidden while the ID is unavailable, another machine answers or an older address lock needs review. [Check a device or link an older lock](#chapter-02) first. Older address-based lists remain separate on this PC. Mount a trusted image again to add it to the verified device’s history.
 
@@ -235,7 +239,7 @@ Automatic grouping needs distinct side, disk, disc or part numbers. If a folder 
 
 The set mounts disks read-only. Save changes before leaving a writable disk. When the game asks for the next side, choose **Next disk** or **Previous disk** on Live View’s bottom bar. Click **Disk 1 of 3** or the current position in Drives to pick a specific side.
 
-**Alt+Right** and **Alt+Left** also work in full screen and use Drive A first if both sets are active. You can pick a side from the C64 menu, sidebar or tray. The program keeps running. Follow its prompt after the swap.
+**Alt+Right** and **Alt+Left** also work in full screen and use Drive A first if both sets are active. You can pick a side from the C64 menu, sidebar or Windows tray. The program keeps running. Follow its prompt after the swap.
 
 Sets started or joined from Game Library also appear in **C64 → Disk sets…**. If you already saved a different order under that name on the same drive, the library adds a number to the new name. Mounting a single disk from the library ends the active set on that drive and keeps the saved list.
 
@@ -289,6 +293,8 @@ Open **C64 → Lighting…**. Choose the effect for **Case LEDs** and **Keyboard
 Enter a name of up to 48 characters and choose **Save preset** to store the displayed settings on this PC. Recall them with **Load preset**. Replacing a preset changes it for every linked game. Deleting it removes its links. To link one, right-click **Play** or **Mount & run** in Game Library and choose **Lighting**. See **Game Library** for supported launch modes.
 
 ## Use the Windows tray
+
+On Linux, use the connected pane’s **C64** menu or the sidebar shortcut for that machine. Minimise the file manager to keep work running in the background.
 
 Right-click the Monkey Commander icon and choose a machine. For a disconnected profile, use **Connect**, **Wake & Connect** or **Edit connection…**. **Set up Wake & Connect…** helps when there’s no saved wireless MAC.
 
@@ -420,7 +426,7 @@ This is a read-only view. It cannot apply settings, reset the C64 or write to fl
 
 ## Prepare a firmware update
 
-Open **C64 → Configuration… → Firmware**. This updates the C64 separately from **Help → Check for updates**, which checks the Windows app.
+Open **C64 → Configuration… → Firmware**. This updates the C64 separately from **Help → Check for updates**, which checks for a new version of Monkey Commander.
 
 1. **Read the release notes**
    Use **Check for updates**. Compare **Installed** and **Latest release**. Review **What’s new** and **Changelog**. If a check fails, **Last known** is an earlier result. **Check every 24 hours** enables periodic checks while Configuration is open.
@@ -443,7 +449,9 @@ Look for new, missing and changed settings. **Review a migrated copy** can match
 
 An REU adds expansion RAM. GeoRAM gives compatible software access through a banked memory window. A GEOS RAM disk is one use. Both modes share the same underlying storage. Switching modes won’t create a spare copy.
 
-Open **C64 → REU…**. Pick **Disabled**, **REU** or **GeoRAM** and the memory size supported by your firmware. **Command Interface** allows C64 programs to issue Ultimate commands. Enable it only when needed.
+On Windows or Linux, choose **C64 → REU…** in the connected Ultimate FTP pane or **Machine → C64 → REU…** in Live View. Check the selected Ultimate before continuing.
+
+Pick **Disabled**, **REU** or **GeoRAM** and a memory size supported by your firmware. **Command Interface** allows C64 programs to issue Ultimate commands. Enable it only when needed.
 
 **Preload** selects an image for startup. Enter a path on the Ultimate such as `/SD/GEOS.reu` or use **Browse…** and choose the offset. The startup browser looks for `.reu` even in GeoRAM mode. Use **Load GeoRAM image…** for an immediate transfer of a `.georam` file.
 
@@ -454,9 +462,13 @@ Save work before changing modes or size. **Apply** reviews the settings, saves a
 > [!WARNING]
 > The C64 keeps running during transfers. Wait until your game or GEOS has stopped using the memory. A changing RAM disk can produce an inconsistent backup. Loading or clearing can destroy its contents.
 
-On Windows, export needs FTP and **Telnet Remote Menu Service**, the F1 action menu layout, a remote browser that opens without a password prompt and space in `/Temp` for the full configured size. Use these services on a trusted LAN. A password prompt prevents automated export.
+Export needs FTP and **Telnet Remote Menu Service**. Use the F1 action menu layout and check that the remote browser opens without a password prompt. Leave room in `/Temp` on the Ultimate for the full configured size. Use these services on a trusted LAN.
 
-Choose **Save image…** for a raw `.reu` or **Save GeoRAM image…** for a raw `.georam` file. Pick a PC or SMB location. With expansion disabled, either captures the same storage and leaves expansion off.
+Live video can slow FTP and DMA transfers. In Live View, choose **Stream → Stop stream** and wait for the stream to stop before transferring. Choose **Stream → Start stream** when the transfer finishes.
+
+Choose **Save image…** for a raw `.reu` or **Save GeoRAM image…** for a raw `.georam` file. Pick a local folder or an SMB share. Use a new filename to keep earlier copies. With expansion disabled, either option captures the same storage and leaves expansion off.
+
+To use a share on Linux, connect with **Ctrl+K → SMB** before saving or loading. Choose the mounted folder in the file dialog. Keep the share connected until the transfer finishes. See [Open an SMB share on Linux](#chapter-03).
 
 The firmware may use a temporary `.reu` name for both formats. The app checks the size and download before publishing the file and removing its temporary copy. An expansion image contains memory bytes only. For a resumable game, see **Freeze a game**.
 
@@ -464,12 +476,23 @@ The firmware may use a temporary `.reu` name for both formats. The app checks th
 
 Loading, clearing and restoring also require **Ultimate DMA Service**. Confirm the selected machine, mode, capacity and filename. A cartridge can take precedence over GeoRAM even if the transfer succeeds.
 
-Use **Load image…** or **Load GeoRAM image…**. Choose **PC or SMB share…**, **Ultimate storage…** or **Saved backups…**. Pick the matching format. An image must be nonempty and fit in the configured memory.
+Choose **Load image…** or **Load GeoRAM image…**. Select **PC or SMB share…** for a local or shared file, or **Ultimate storage…** for a file on the C64. Choose a nonempty image that fits in memory. REU accepts `.reu` and GeoRAM accepts `.georam`. With expansion disabled you can load either format.
 
 **Back up, load and verify** saves the entire previous contents before writing at offset zero. A short image leaves the remaining bytes unchanged. Verification reads back the whole expansion. The preload offset, mode and cartridge stay as they were.
 
 **Clear memory…** or **Clear GeoRAM…** writes zeros across the entire capacity after backup. When disabled, select the recovery file format. **Back up, clear and verify** clears the shared storage for both modes.
 
-Use **Cancel transfer** to stop and wait for cleanup. A failed verification or an interrupted write can leave memory changed. Check **Transfer diagnostics** and the reported temporary path. Once safe, use **Restore backup…** for a matching full backup or reopen it through **Saved backups…**.
+Choose **Cancel transfer**, close any open file dialog and wait for cleanup. On Linux, cancellation waits for the current DMA command. Memory may be partly written. Monkey Commander never rolls back automatically.
 
-Recovery images are kept under `%APPDATA%\Monkey Commander\REU backups`. Check the machine and capacity before choosing **Back up, restore and verify**. Keep the original backup until you have checked the result on the C64.
+After a timeout, lost connection or failed verification, keep the backup and check **Transfer diagnostics**. The contents are uncertain. Let any pending write finish and confirm that memory is stable before restoring.
+
+### Restore a recovery image
+
+1. **Choose the backup**
+   Once expansion memory is idle, use **Restore backup…** for the recovery image shown in the window. To browse earlier backups, choose **Load image…** or **Load GeoRAM image…**, then **Saved backups…**.
+2. **Check the machine and size**
+   A raw file has no device ID. Check that it belongs to the selected Ultimate. A restore requires a compatible format and the full configured size.
+3. **Back up, restore and verify**
+   This saves the current memory first, replaces the entire expansion and checks every byte. Keep the original backup until you have checked the result on the C64.
+
+The default recovery folder is `~/.config/Monkey Commander/REU backups` on Linux and `%APPDATA%\Monkey Commander\REU backups` on Windows. See [Find and back up your files](#chapter-11) if you use a different Linux configuration folder.
