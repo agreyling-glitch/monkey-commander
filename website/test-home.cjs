@@ -82,7 +82,11 @@ async function check(page) {
     await page.goto(base + '#in-development');
     await find('#whats-new').waitFor();
     if (hasLinux) {
-        assert.equal(await find('#release-heading').innerText(), 'What’s new in ' + version);
+        const releaseTitle = 'What’s new in ' + version;
+        assert.equal(await find('#release-heading').innerText(), releaseTitle);
+        for (const section of ['.mc-landscape', '.tour-note']) {
+            assert.equal(await find(section + ' a[href="#whats-new"]').textContent(), releaseTitle);
+        }
         assert.equal((await find('.mc-foot-first').textContent()).trim(), 'New in ' + version);
         if (version === '0.18.1') {
             await find('.mc-brand').click();
