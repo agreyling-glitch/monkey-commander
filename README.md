@@ -25,6 +25,10 @@ The Windows executable is `monkey-commander.exe`. For changes since the fork, se
 - **Offline user guide** — choose **Help → User guide** for 15 illustrated chapters. Start with the C64 network menus in chapter 01, copy between two Ultimates in chapter 03 or try a hands-on project in chapter 14. [Edit the Markdown chapters](manual/README.md) and see saved changes in the open guide.
 - **First connection** — on the C64, open **Network Services & Timezone**. Enable **FTP File Service** and **Web Remote Control Service** for a manual connection. **Find Ultimate devices** also needs **Ultimate Ident Service**. Use **Ctrl+K → + New → C64 Ultimate** on the PC. Give each machine its own profile. Set **Accent colour** to **Auto**, choose a preset or mix a custom colour. The sidebar, tab, path and C64 button identify the machine. Hover over its name for connection details or press **Ctrl+L** to copy or edit the FTP address.
 
+### Windows installer fix in 0.18.1
+
+If Windows could not uninstall Monkey Commander because the optional Live screen firewall rules were missing, install 0.18.1 over your existing copy. You can then uninstall it from Windows Settings. You can leave the firewall rules disabled.
+
 ### New in 0.18.0
 
 - Run Monkey Commander on Linux x86-64 with Wayland or X11. Use the desktop Trash, save connection passwords in your keyring and open SMB shares with **Ctrl+K**.

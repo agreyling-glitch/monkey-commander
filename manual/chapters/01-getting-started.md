@@ -6,7 +6,7 @@ To connect by IP address, enable FTP and web control on the C64 Ultimate. To let
 
 You can start without a C64. For a first transfer between local folders, see [Try a copy](#chapter-02). To inspect a program without running it, see [Browse a Commodore Lynx archive](#chapter-02).
 
-**Finding a command.** Press **Ctrl+P** to search by name or **F1** to check shortcuts. Hover over a dimmed action for its requirements. This guide covers Monkey Commander 0.18.0. Check **Help → About Monkey Commander** for your installed version.
+**Finding a command.** Press **Ctrl+P** to search by name or **F1** to check shortcuts. Hover over a dimmed action for its requirements. This guide covers Monkey Commander 0.18.1. Check **Help → About Monkey Commander** for your installed version.
 
 **On the website.** Choose **Windows installer** to install the app or **Portable ZIP** to run it from an extracted folder. On Linux, choose **Linux x86-64**, extract the archive and run `./monkey-commander` from the extracted folder. See `README-Linux.txt` for requirements. **User guide** offers the offline HTML and PDF editions.
 

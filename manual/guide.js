@@ -60,7 +60,7 @@ function cover(back) {
     heading.append(el('br'), 'Commander');
     const badge = el('div', undefined, 'badge');
     const label = el('div', back ? 'End of guide' : 'User’s Guide');
-    label.append(el('span','WINDOWS   +   C64 ULTIMATE','edition'));
+    label.append(el('span','WINDOWS   +   LINUX   +   C64 ULTIMATE','edition'));
     badge.append(label, $('#brand svg').cloneNode(true));
     node.append(heading, el('div','','vista'), badge);
     return node;

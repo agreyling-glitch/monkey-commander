@@ -55,7 +55,7 @@
         "description": "Manage files on your computer and C64 Ultimate with Monkey Commander. Copy between two C64s, organise disk sets and play or record games in Live View.",
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": ["Windows", "Linux"],
-        "softwareVersion": "0.18.0",
+        "softwareVersion": "0.18.1",
         "publisher": {
           "@type": "Organization",
           "name": "Monkey Tactics"
@@ -147,7 +147,8 @@
                 <a class="mc-cta mc-outline" href="#portable"><svg aria-hidden="true"><use href="#icon-package"/></svg>Portable ZIP</a>
                 <a class="mc-cta mc-outline" href="#linux"><svg aria-hidden="true"><use href="#icon-archive"/></svg>Linux</a>
               </div>
-              <div class="mc-meta"><span>v0.18.0</span><b>·</b><span data-platforms>Windows x64 · Linux x86-64</span><b>·</b><span>Free<span class="mc-code-end"> · MIT</span></span></div>
+              <div class="mc-meta"><span>v0.18.1</span><b>·</b><span data-platforms>Windows x64 · Linux x86-64</span><b>·</b><span>Free<span class="mc-code-end"> · MIT</span></span></div>
+              <a class="mc-link" href="#whats-new">Windows uninstall fix<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             </div>
           </div>
           <div class="mc-tour-intro" hidden>
@@ -230,8 +231,10 @@
         </section>
         <section class="mc-view" id="whats-new">
           <a class="mc-back" href="#main"><svg aria-hidden="true"><use href="#icon-back"/></svg>Home</a>
-          <div class="mc-line"><h2 id="release-heading">What’s new in 0.18.0</h2><a class="mc-link" href="changelog.html">Full changelog<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
-          <p class="mc-sub">Monkey Commander now runs on Linux x86-64. Browse SMB shares, save connection passwords in your desktop keyring and restore local files from the Trash with Ctrl+Z.</p>
+          <div class="mc-line"><h2 id="release-heading">What’s new in 0.18.1</h2><a class="mc-link" href="changelog.html">Full changelog<svg aria-hidden="true"><use href="#icon-right"/></svg></a></div>
+          <p class="mc-sub">You can now uninstall Monkey Commander on Windows even if you never added the optional Live screen firewall rules or already removed them.</p>
+          <h3>Linux and C64 highlights from 0.18.0</h3>
+          <p class="mc-sub">On Linux x86-64, browse SMB shares, save connection passwords in your desktop keyring and restore local files from the Trash with Ctrl+Z.</p>
           <p class="mc-sub">On Windows and Linux, see each Ultimate’s Ethernet and Wi-Fi addresses together. Open a separate Live View window for each C64 and let Quick Commands wait for the BASIC prompt before sending RUN.</p>
           <div class="mc-chips">
             <a class="mc-link" href="#install">Install on Linux<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
@@ -311,19 +314,19 @@
             <a class="mc-link" href="#protection">Safe Mode and verified transfers<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#disk-sets">Disk sets<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
             <a class="mc-link" href="#vice">Play in VICE<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
-            <a class="mc-link" href="#download">Get 0.18.0<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
+            <a class="mc-link" href="#download">Get 0.18.1<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
           </div>
         </section>
         <section class="mc-view" id="download">
           <a class="mc-back" href="#main"><svg aria-hidden="true"><use href="#icon-back"/></svg>Home</a>
           <div class="mc-label"><i class="mc-stripes"></i><span data-platforms>Windows x64 · Linux x86-64</span><span class="mc-code-end">· Free · MIT</span></div>
           <h2>Download Monkey Commander</h2>
-          <p class="mc-sub">Version 0.18.0 <b>·</b> Choose a package to see its file details.</p>
+          <p class="mc-sub">Version 0.18.1 <b>·</b> Choose a package to see its file details.</p>
           <div class="mc-options" role="group" aria-label="Choose your package" hidden>
             <button type="button" class="mc-option" aria-pressed="true" aria-controls="package-msi" data-hash="download">
               <svg aria-hidden="true"><use href="#icon-windows"/></svg>
               <strong>Windows installer</strong>
-              <span>MSI · <span data-size="msi">22.6 MiB</span></span>
+              <span>MSI · <span data-size="msi">22.5 MiB</span></span>
               <span>Install Monkey Commander on this Windows PC.</span>
             </button>
             <button type="button" class="mc-option" aria-pressed="false" aria-controls="package-zip" data-hash="portable">
@@ -335,14 +338,15 @@
             <button type="button" class="mc-option" aria-pressed="false" aria-controls="package-linux" data-hash="linux">
               <svg aria-hidden="true"><use href="#icon-archive"/></svg>
               <strong>Linux x86-64</strong>
-              <span>TAR.GZ · <span data-size="tar.gz">28.3 MiB</span></span>
+              <span>TAR.GZ · <span data-size="tar.gz">28.1 MiB</span></span>
               <span>Extract the archive and run ./monkey-commander. Requires glibc 2.35 or later.</span>
             </button>
           </div>
           <div id="package-msi">
+            <p class="mc-sub">If Windows couldn’t uninstall Monkey Commander 0.18.0, run this installer to update your existing copy. You can then uninstall it from Windows Settings.</p>
             <div class="mc-digest">
               <strong><svg aria-hidden="true"><use href="#icon-check"/></svg>monkey-commander-windows-x64.msi</strong>
-              <code>SHA-256  <span data-digest="msi">6cc18c326e854b028f9ab623dc9831adda2ad861f3abff8721cebf32030bbbfe</span></code>
+              <code>SHA-256  <span data-digest="msi">30d8a9f8933d77cc3258af75cb99721b21bb2dc73af17fcc1a4782d3e577ccbd</span></code>
             </div>
             <div class="mc-chips">
               <a class="mc-cta mc-primary" href="downloads/monkey-commander-windows-x64.msi" download><svg aria-hidden="true"><use href="#icon-download"/></svg>Download Windows installer</a>
@@ -352,7 +356,7 @@
           <div id="package-zip">
             <div class="mc-digest" id="portable">
               <strong><svg aria-hidden="true"><use href="#icon-check"/></svg>monkey-commander-windows-x64.zip</strong>
-              <code>SHA-256  <span data-digest="zip">113ee4a40e84970bcf059ddbbdcb2924b9d9f2232d2c5882284bf9f371de2fed</span></code>
+              <code>SHA-256  <span data-digest="zip">9d372a6a43dce621e06a4ec92e75627600ff4d8e34f35d17b88f662609b749fd</span></code>
             </div>
             <div class="mc-chips">
               <a class="mc-cta mc-primary" href="downloads/monkey-commander-windows-x64.zip" download><svg aria-hidden="true"><use href="#icon-download"/></svg>Download portable ZIP</a>
@@ -363,7 +367,7 @@
             <p class="mc-sub">On Linux, you can configure <a href="#expansion-memory">REU and GeoRAM</a> and load images from Ultimate storage. Use Windows to save raw images, load them from your PC or an SMB share, or browse saved backups.</p>
             <div class="mc-digest" id="linux">
               <strong><svg aria-hidden="true"><use href="#icon-check"/></svg>monkey-commander-linux-x86_64.tar.gz</strong>
-              <code>SHA-256  <span data-digest="tar.gz">f7a0b2fc46e48fc548652a36d6489f4e20c567f4c93804be8b408e9c8ba4c97d</span></code>
+              <code>SHA-256  <span data-digest="tar.gz">f8e51b247c0a0d93d0cb7f98266c5a8998f804dd8b1d818d1f929068711010a9</span></code>
             </div>
             <div class="mc-chips">
               <a class="mc-cta mc-primary" href="downloads/monkey-commander-linux-x86_64.tar.gz" download><svg aria-hidden="true"><use href="#icon-download"/></svg>Download Linux archive</a>
@@ -433,7 +437,7 @@
         </section>
         <section class="mc-view" id="user-guide">
           <a class="mc-back" href="#main"><svg aria-hidden="true"><use href="#icon-back"/></svg>Home</a>
-          <div class="mc-label"><i class="mc-stripes"></i>15 chapters · Version 0.18.0</div>
+          <div class="mc-label"><i class="mc-stripes"></i>15 chapters · Version 0.18.1</div>
           <h2>Monkey Commander User Guide</h2>
           <p class="mc-sub">Read the illustrated guide in your browser or save a copy for offline use. In Monkey Commander, choose <strong>Help → User guide</strong> for the edition included with your app.</p>
           <div class="mc-options">
@@ -832,7 +836,7 @@
       <div class="wrap">
         <a class="mc-back" href="#features"><svg aria-hidden="true"><use href="#icon-back"/></svg>Features</a>
         <h2>Explore the workspace<span>.</span></h2>
-        <p class="tour-note"><strong>New in 0.18.0</strong> · <a href="#whats-new">Linux support, C64 discovery and Live View updates</a> · <a href="changelog.html">Full release notes</a></p>
+        <p class="tour-note"><strong>New in 0.18.1</strong> · <a href="#whats-new">Windows uninstall fix</a> · <a href="changelog.html">Full release notes</a></p>
         <div class="tour">
           <div class="tour-controls" aria-label="Feature previews">
             <a href="#two-ultimates" class="tour-choice"><svg width="21" height="20" viewBox="0 0 22 20" aria-hidden="true"><path d="M2 6h18l-5-5M20 14H2l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>Two C64 Ultimates</a>
@@ -1066,7 +1070,7 @@
     </section>
       </main>
       <nav class="mc-foot" aria-label="Resources">
-        <a class="mc-foot-first" href="#whats-new"><svg aria-hidden="true"><use href="#icon-spark"/></svg>New in 0.18.0<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
+        <a class="mc-foot-first" href="#whats-new"><svg aria-hidden="true"><use href="#icon-spark"/></svg>New in 0.18.1<svg aria-hidden="true"><use href="#icon-right"/></svg></a>
         <a href="#quick-start"><svg aria-hidden="true"><use href="#icon-book"/></svg>Quick start</a>
         <a href="changelog.html">Changelog</a>
         <a href="#user-guide">HTML &amp; PDF guides</a>
@@ -1088,9 +1092,12 @@
     <a href="third-party-notices.html">Third-party notices</a>
     <a href="downloads/Monkey-Commander-User-Guide.html">User Guide (HTML)</a>
     <a href="downloads/Monkey-Commander-User-Guide.pdf">User Guide (PDF)</a>
-    <a href="downloads/monkey-commander-windows-x64.msi.sha256" download>MSI checksum</a>
-    <a href="downloads/monkey-commander-windows-x64.zip.sha256" download>ZIP checksum</a>
-    <a href="downloads/monkey-commander-linux-x86_64.tar.gz.sha256" download>Linux checksum</a>
+    <div class="footer-checksums">
+      <span aria-hidden="true">Checksums</span>
+      <a href="downloads/monkey-commander-windows-x64.msi.sha256" download aria-label="MSI checksum">MSI<span> checksum</span></a>
+      <a href="downloads/monkey-commander-windows-x64.zip.sha256" download aria-label="ZIP checksum">ZIP<span> checksum</span></a>
+      <a href="downloads/monkey-commander-linux-x86_64.tar.gz.sha256" download aria-label="Linux checksum">Linux<span> checksum</span></a>
+    </div>
   </div></nav>
   <footer id="site-footer">
     <div class="mt-foot-wrap">

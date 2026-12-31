@@ -114,6 +114,7 @@ fn is_original_chapter(name: &str, source: &str) -> bool {
         .chain(include_str!("../../manual/0.15.0.sha256").lines())
         .chain(include_str!("../../manual/0.16.0.sha256").lines())
         .chain(include_str!("../../manual/0.17.0.sha256").lines())
+        .chain(include_str!("../../manual/0.18.0.sha256").lines())
         .any(|line| line == entry)
 }
 

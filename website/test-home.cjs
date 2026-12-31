@@ -84,7 +84,14 @@ async function check(page) {
     if (hasLinux) {
         assert.equal(await find('#release-heading').innerText(), 'What’s new in ' + version);
         assert.equal((await find('.mc-foot-first').textContent()).trim(), 'New in ' + version);
-        assert.match(await find('#whats-new > .mc-sub').first().innerText(), /Linux x86-64/);
+        if (version === '0.18.1') {
+            await find('.mc-brand').click();
+            await find('.mc-landscape a[href="#whats-new"]').click();
+            await find('#whats-new').waitFor();
+            assert.match(await find('#whats-new > .mc-sub').first().innerText(), /uninstall.*Windows.*firewall rules/);
+            assert.match(await find('#whats-new > h3').first().innerText(), /0\.18\.0/);
+        }
+        assert.match(await find('#whats-new').innerText(), /Linux x86-64/);
         for (const [id, detail] of [
             ['install', 'Linux x86-64'],
             ['connect', 'Scan again'],
@@ -106,6 +113,10 @@ async function check(page) {
         const button = find('[aria-controls="package-' + panel + '"]');
         await details.waitFor();
         assert.equal(await button.getAttribute('aria-pressed'), 'true');
+        if (version === '0.18.1') {
+            const fix = find('#download p').filter({ hasText: 'uninstall Monkey Commander 0.18.0' });
+            assert.equal(await fix.isVisible(), panel === 'msi');
+        }
         if (hasLinux) {
             const note = find('#download p').filter({ hasText: 'REU and GeoRAM' });
             assert.equal(await note.isVisible(), panel === 'linux');
@@ -141,10 +152,13 @@ async function check(page) {
         assert(await find('#package-' + next.panel).isVisible());
     }
 
-    await page.goto(base + '?installed=' + (hasLinux ? '0.17.0' : version) + '#download');
+    const installed = version === '0.18.1' ? '0.18.0' : hasLinux ? '0.17.0' : version;
+    await page.goto(base + '?installed=' + installed + '#download');
     await find('#package-msi').waitFor();
     const message = hasLinux ? 'Monkey Commander ' + version + ' is available' : "You're up to date";
     await find('#update-status').filter({ hasText: message }).waitFor();
+    await page.goto(base + '?installed=' + version + '#download');
+    await find('#update-status').filter({ hasText: "You're up to date with Monkey Commander " + version }).waitFor();
 
     await page.setViewportSize({ width: 320, height: 760 });
     await page.goto(base + '#' + packages.at(-1).hash);
@@ -180,10 +194,39 @@ async function checkAssembly64(page) {
     await page.locator('#assembly').waitFor();
 }
 
+async function checkResourceLinks(page) {
+    const strip = page.locator('.product-links');
+    const viewport = page.viewportSize();
+    const checksums = strip.locator('.footer-checksums a[download]');
+    assert.deepEqual(await checksums.evaluateAll(links => links.map(link => link.href)),
+        ['windows-x64.msi', 'windows-x64.zip', 'linux-x86_64.tar.gz'].map(file =>
+            base + 'downloads/monkey-commander-' + file + '.sha256'));
+    for (const width of [320, 390, 430, 740, 741, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        const links = await strip.locator('a').evaluateAll(nodes =>
+            nodes.map(link => link.getBoundingClientRect().toJSON()));
+        const [brand, credit, log, notices, html, pdf, msi, zip, linux] = links;
+        assert(links.every(link => link.left >= 0 && link.right <= width), 'Resource strip at ' + width);
+        assert.equal(html.top, pdf.top);
+        assert.equal(msi.top, zip.top);
+        assert.equal(zip.top, linux.top);
+        if (width <= 740) {
+            assert(links.every(link => link.height >= 44 && link.width >= 44));
+            assert(brand.bottom <= credit.top && credit.bottom <= log.top);
+            assert.equal(log.top, notices.top);
+            assert.equal(log.left, html.left);
+            assert.equal(notices.left, pdf.left);
+            assert(log.bottom <= html.top && html.bottom <= msi.top);
+        }
+    }
+    await page.setViewportSize(viewport);
+}
+
 async function checkPrivacy(page) {
     for (const path of ['', 'changelog', 'third-party-notices', 'privacy']) {
         const response = await page.goto(base + path);
         assert.equal(response.status(), 200, path);
+        await checkResourceLinks(page);
         const links = page.locator('#site-footer .mt-foot-privacy, #site-footer nav[aria-label="Legal"] a:text-is("Privacy")');
         const targets = await links.evaluateAll(nodes => nodes.map(a => a.href.replace(/\.html$/, '')));
         assert.deepEqual(targets, [base + 'privacy', base + 'privacy'], path);
